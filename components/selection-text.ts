@@ -25,7 +25,7 @@ export interface TextChunk {
 export type BoundaryPoint = { node: Node; offset: number };
 
 function isFormula(element: Element): boolean {
-	return element.classList.contains("katex");
+	return element.classList.contains("katex") || element.classList.contains("lh-inline-number");
 }
 
 function isBlock(element: Element): boolean {

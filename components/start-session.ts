@@ -1,6 +1,8 @@
 import { clearOpeningPrompt, OPENING_PROMPT_FAILURE, stashOpeningPrompt } from "./opening-prompt";
+import type { ChatSettings } from "@/src/core";
 
 interface SessionCreation {
+	settings?: ChatSettings;
 	title: string;
 	kind?: "practice";
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };

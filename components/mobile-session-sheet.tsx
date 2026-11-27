@@ -23,7 +23,7 @@ import { DockSettingsContext } from "./dock-input-controls";
 import { formatProviderName } from "./model-catalog";
 import { SessionModelMenu } from "./session-model-menu";
 import { HostDialog } from "@/components/host-dialog";
-import { catalogLimits, useSessionModelState } from "@/components/model-picker";
+import { catalogLimits, useSessionModelState, type DraftModelSelection } from "@/components/model-picker";
 import { contextLimitForModel, formatContextMeasurement } from "@/components/stats-bar";
 import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { THINKING_LABEL } from "@/components/thinking-default";
@@ -87,6 +87,7 @@ export function groupModelsByProvider(
 }
 
 export interface MobileSessionSheetBodyProps {
+	strongOption?: { modelName: string; selected: boolean; onPick: () => void };
 	chatId?: string;
 	title?: string;
 	models: readonly ModelCatalogEntry[] | undefined;
@@ -233,6 +234,7 @@ export function shouldCommitSheetDismiss(opts: {
 
 /** Pure fullscreen T3-Code-inspired session settings body (exportable for SSR/unit tests). */
 export function MobileSessionSheetBody({
+	strongOption,
 	chatId,
 	title,
 	models,
@@ -344,9 +346,7 @@ export function MobileSessionSheetBody({
 
 	const speeds = supportedModelSpeeds(effectiveProvider ?? "", effectiveId ?? "");
 	const effectiveSpeed = resolveModelSpeed(effectiveProvider ?? "", effectiveId ?? "", speedValue ?? inheritedSpeed);
-	const speedSummary = effectiveSpeed
-		? (speedValue === undefined && chatId ? `${SPEED_LABEL[effectiveSpeed]} · Strong` : SPEED_LABEL[effectiveSpeed])
-		: null;
+	const speedSummary = effectiveSpeed ? SPEED_LABEL[effectiveSpeed] : null;
 	const thinkingSummary = effectiveLevel === undefined
 		? (levels.length === 0 ? "None" : "Default")
 		: (THINKING_LABEL[effectiveLevel] ?? effectiveLevel);
@@ -500,24 +500,8 @@ export function MobileSessionSheetBody({
 										</button>
 										{expandedOption === "speed" && (
 											<div className="border-t border-border/50 bg-background/50 px-2 py-1.5">
-												{chatId && (
-													<button
-														type="button"
-														data-testid="mobile-speed-option-inherit"
-														onClick={() => {
-															onPickSpeed(undefined);
-															setExpandedOption(null);
-														}}
-														className={`flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-sm transition-colors ${
-															speedValue === undefined ? "bg-accent font-medium text-foreground" : "text-foreground/90 active:bg-accent"
-														}`}
-													>
-														<span>Use Strong</span>
-														{speedValue === undefined && <CheckIcon className="size-4 text-foreground" />}
-													</button>
-												)}
 												{speeds.map((speed) => {
-													const active = speedValue === speed || (!chatId && effectiveSpeed === speed);
+													const active = effectiveSpeed === speed;
 													return (
 														<button
 															key={speed}
@@ -547,8 +531,17 @@ export function MobileSessionSheetBody({
 					{/* Provider-grouped model list (T3 Code IMG_1027 style) */}
 					<section data-testid="mobile-session-models" className="flex flex-col gap-2.5">
 						<div className="px-1 text-xs font-medium text-muted-foreground">
-							{chatId ? "Session model" : "Default model (Strong)"}
+							Session model
 						</div>
+						{strongOption && (!query.trim() || `Use Strong ${strongOption.modelName}`.toLowerCase().includes(query.trim().toLowerCase())) && (
+							<button type="button" data-testid="mobile-model-option-strong" aria-pressed={strongOption.selected}
+								onClick={strongOption.onPick}
+								className="flex min-h-12 items-center gap-2 rounded-2xl border border-border/70 bg-card px-4 py-2.5 text-left text-sm active:bg-accent aria-pressed:bg-accent/55">
+								<span>Use Strong</span>
+								<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{strongOption.modelName}</span>
+								{strongOption.selected && <CheckIcon aria-label="Selected" className="size-4 shrink-0" />}
+							</button>
+						)}
 						{models === undefined ? (
 							<div className="rounded-2xl border border-border/70 bg-card px-4 py-6 text-center text-sm text-muted-foreground">
 								Loading models…
@@ -577,7 +570,7 @@ export function MobileSessionSheetBody({
 										{open && (
 											<div className="overflow-hidden rounded-2xl border border-border/70 bg-card divide-y divide-border/50">
 												{group.models.map((m) => {
-													const active = m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider);
+													const active = !strongOption?.selected && m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider);
 													return (
 														<button
 															key={`${m.provider}/${m.id}`}
@@ -651,6 +644,7 @@ const serverViewport = () => false;
 /** Session settings for the active input on every screen size. */
 export function MobileSessionControl({
 	chatId,
+	draft,
 	turns = [],
 	contextTokens = null,
 	cliContextWindow = null,
@@ -661,6 +655,7 @@ export function MobileSessionControl({
 }: {
 	children?: React.ReactNode;
 	chatId?: string;
+	draft?: DraftModelSelection;
 	turns?: readonly TurnUsage[];
 	contextTokens?: number | null;
 	cliContextWindow?: ReturnType<typeof cliContextWindowOf>;
@@ -689,7 +684,7 @@ export function MobileSessionControl({
 	const {
 		catalog,
 		refresh,
-		session,
+		speedValue,
 		strong,
 		effectiveId,
 		effectiveProvider,
@@ -700,14 +695,18 @@ export function MobileSessionControl({
 		apply,
 		pickModel,
 		pickSpeed,
-	} = useSessionModelState({ chatId, onModelChange });
+		pickStrong,
+		followsStrong,
+		readRecord,
+	} = useSessionModelState({ chatId, draft, onModelChange });
 
 	const handleOpen = useCallback(() => {
 		setError(null);
 		// Avoid hammering /api/models mid-turn when the catalog is already hydrated.
 		if (!catalog) refresh();
+		readRecord(true);
 		setOpen(true);
-	}, [catalog, refresh, setError]);
+	}, [catalog, refresh, readRecord, setError]);
 
 	useEffect(() => {
 		const openPicker = () => {
@@ -736,9 +735,16 @@ export function MobileSessionControl({
 		? `${prettyModel(effectiveId)}${effectiveLevel ? `, ${THINKING_LABEL[effectiveLevel] ?? effectiveLevel}` : ""}`
 		: "Choose model";
 
+	const strongModel = strong?.model;
+	const strongName = catalog?.models.find(m => m.id === strongModel?.id && m.provider === strongModel?.provider)?.name;
 	const menuProps = {
+		strongOption: strongModel ? {
+			modelName: strongName ?? prettyModel(strongModel.id),
+			selected: followsStrong,
+			onPick: () => saveSelection(pickStrong),
+		} : undefined,
 		chatId, models: catalog?.models, effectiveId, effectiveProvider, effectiveLevel, levels, error,
-		speedValue: chatId ? session?.settings?.speed : strong?.speed,
+		speedValue,
 		inheritedSpeed: strong?.speed,
 		onPickModel: (model: ModelCatalogEntry) => saveSelection(() => pickModel(model)),
 		onPickThinking: (level: ThinkingLevel) => saveSelection(() => apply(effectiveProvider ?? "", effectiveId ?? "", level)),

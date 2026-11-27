@@ -40,6 +40,13 @@ const htmlWithSource: Plugin<[], Root> = function () {
 		for (const { parent, index, tex } of sources) {
 			const result = parent.children[index];
 			if (result?.type !== "element") continue;
+			// Plain numerals in prose share the body typeface and baseline.
+			// Keep the TeX for citations, and leave display math in KaTeX.
+			if (hasClass(result, "katex") && /^[+-]?\d+(?:[.,]\d+)?$/u.test(tex.trim())) {
+				result.properties = { className: ["lh-inline-number"], dataTex: tex };
+				result.children = [{ type: "text", value: tex.trim() }];
+				continue;
+			}
 			const formula = hasClass(result, "katex-display")
 				? result.children.find((child): child is Element => child.type === "element" && hasClass(child, "katex"))
 				: result;

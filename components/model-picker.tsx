@@ -1,16 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ChatSettings, ModelCatalogEntry, ModelCatalogResponse, ModelsSettings, UserSettings } from "@/src/core";
+import type { ChatSettings, ModelCatalogEntry, ModelCatalogResponse, ModelsSettings } from "@/src/core";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { prettyModel } from "@/components/usage-format";
 import { ModelMenuList, ThinkingMenuList } from "@/components/settings/model-menu";
-import { composeSlotModel } from "@/components/settings/agent-section";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { isInputShortcutScopeEligible } from "@/components/plugin-input-focus";
 import { Hint } from "@/components/ui/hint";
-import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
+import { useSettingsSaved } from "@/components/settings-signal";
 import { fetchSettingsSwr, fetchSwr, getSwrData, setSwrData, SWR_KEYS, type SettingsApiPayload } from "@/components/client-swr";
 import { useModelCatalog } from "@/components/model-catalog";
 import { resolveModelSpeed } from "@/src/core";
@@ -26,34 +25,28 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
 	return new Map(catalog.models.flatMap((m) => m.contextWindow === null ? [] : [[`${m.provider}:${m.id}`, m.contextWindow] as const]));
 }
 
-/**
- * THE CONVERSATION MODEL CONTROL — dual-bound (owner, per-session models,
- * 2026-09-28). WITH a chatId (the in-session stats bar): the pills bind
- * THE SESSION'S OWN record — reads GET /api/chats/:id (its settings field;
- * a legacy unstamped record falls back to the strong slot's display,
- * exactly what the engine resolves), writes PUT /api/chats/:id/settings
- * (validated + level-clamped server-side). The session owns its model +
- * thinking level from birth; the strong slot never reaches it again.
- *
- * WITHOUT a chatId (the draft surfaces — home + /chat/new): the pills
- * bind the STRONG SLOT (reads the raw models section, GET /api/settings;
- * writes PUT /api/settings/models via composeSlotModel — the same seam
- * the settings Agent section and the SetupDialog write): picking there IS
- * changing the new-session default. Unpicked reads "—" (the
- * no-factory-fallback language: the UI never presents a default model).
- */
 const CHAT_SETTINGS_SAVED_EVENT = "lh:chat-settings-saved";
 
+export interface DraftModelSelection {
+	settings: ChatSettings;
+	onChange: (next: ChatSettings) => void;
+}
+
+/** An empty selection follows all three Strong preferences at turn time. */
 export function useSessionModelState({
 	chatId,
+	draft,
 	onModelChange,
 	onSaved,
 }: {
 	chatId?: string;
+	draft?: DraftModelSelection;
 	onModelChange?: (model: string | undefined) => void;
 	onSaved?: () => void;
 }) {
 	const { catalog, refresh } = useModelCatalog();
+	const onDraftChange = draft?.onChange;
+	const [localDraft, setLocalDraft] = useState<ChatSettings>({});
 	const [models, setModels] = useState<ModelsSettings>();
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
@@ -111,57 +104,30 @@ export function useSessionModelState({
 	}, [chatId]);
 
 	const strong = models?.strong;
-	const override: ChatSettings | undefined = chatId
-		? session ? {
-				model: session.settings?.model ?? strong?.model,
-				thinkingLevel: session.settings?.thinkingLevel ?? strong?.thinkingLevel,
-				speed: session.settings?.speed ?? strong?.speed,
-			} : undefined
-		: strong;
-	const effectiveId = override?.model?.id;
-	const effectiveProvider = override?.model?.provider;
+	const selection = chatId ? session?.settings : draft?.settings ?? localDraft;
+	const loaded = !chatId || !!session;
+	const model = loaded ? selection?.model ?? strong?.model : undefined;
+	const effectiveId = model?.id;
+	const effectiveProvider = model?.provider;
 	useEffect(() => {
 		onModelChange?.(effectiveProvider && effectiveId ? `${effectiveProvider}:${effectiveId}` : undefined);
 	}, [effectiveProvider, effectiveId, onModelChange]);
-	const storedLevel = override?.thinkingLevel;
+	const storedLevel = loaded ? selection?.thinkingLevel ?? strong?.thinkingLevel : undefined;
+	const followsStrong = loaded && !selection?.model && !selection?.thinkingLevel && !selection?.speed;
 	const entry = catalog?.models.find(
 		(m) => m.id === effectiveId && m.provider === effectiveProvider,
 	);
 	const levels = entry?.supportedLevels ?? [];
 	const effectiveLevel = storedLevel ?? (entry ? defaultOrderLevel(levels) : undefined);
 
-	const save = useCallback(
-		async (next: ModelsSettings) => {
-			setError(null);
-			try {
-				const res = await fetch("/api/settings/models", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify(next),
-				});
-				if (!res.ok) {
-					const body = (await res.json().catch(() => ({}))) as { error?: string };
-					setError(body.error ?? `settings rejected (${res.status})`);
-					return;
-				}
-				const payload = (await res.json().catch(() => null)) as { settings?: UserSettings; fileAccessError?: string | null } | null;
-				const stored = payload?.settings?.models;
-				if (payload?.settings) {
-					setSwrData<SettingsApiPayload>(SWR_KEYS.settings, { settings: payload.settings, fileAccessError: payload.fileAccessError ?? null });
-				}
-				setModels(stored ?? next);
-				onSaved?.();
-				notifySettingsSaved("models");
-			} catch {
-				setError("Could not reach the server — try again.");
-			}
-		},
-		[onSaved],
-	);
-
-	const saveChat = useCallback(
+	const saveSelection = useCallback(
 		async (next: ChatSettings) => {
 			setError(null);
+			if (!chatId) {
+				(onDraftChange ?? setLocalDraft)(next);
+				onSaved?.();
+				return;
+			}
 			try {
 				const res = await fetch(`/api/chats/${chatId}/settings`, {
 					method: "PUT",
@@ -176,41 +142,33 @@ export function useSessionModelState({
 				const stored = (await res.json().catch(() => null)) as { settings?: ChatSettings } | null;
 				const nextSettings = stored?.settings ?? next;
 				setSession({ settings: nextSettings });
-				if (chatId) {
-					setSwrData(SWR_KEYS.chatSettings(chatId), { settings: nextSettings }, { persist: true });
-				}
-				if (typeof window !== "undefined" && chatId) {
-					window.dispatchEvent(new CustomEvent(CHAT_SETTINGS_SAVED_EVENT, { detail: { chatId, settings: nextSettings } }));
-				}
+				setSwrData(SWR_KEYS.chatSettings(chatId), { settings: nextSettings }, { persist: true });
+				window.dispatchEvent(new CustomEvent(CHAT_SETTINGS_SAVED_EVENT, { detail: { chatId, settings: nextSettings } }));
 				onSaved?.();
 			} catch {
 				setError("Could not reach the server — try again.");
 			}
 		},
-		[chatId, onSaved],
+		[chatId, onSaved, onDraftChange],
 	);
 
 	const apply = useCallback(
 		(provider: string, id: string, level: ThinkingLevel | undefined) => {
-			if (chatId) {
-				return saveChat({ model: { provider, id }, thinkingLevel: level, ...(session?.settings?.speed !== undefined ? { speed: resolveModelSpeed(provider, id, session.settings.speed) } : {}) });
-			} else {
-				return save(composeSlotModel(models, "strong", provider, id, level ?? ""));
-			}
+			const speed = resolveModelSpeed(provider, id, selection?.speed ?? strong?.speed);
+			return saveSelection({ model: { provider, id }, thinkingLevel: level, speed });
 		},
-		[chatId, models, session, save, saveChat],
+		[selection?.speed, strong?.speed, saveSelection],
 	);
 
 	const pickModel = useCallback((m: ModelCatalogEntry) => {
-		const nextLevel = populateLevel(storedLevel, m.supportedLevels);
+		const nextLevel = populateLevel(!chatId && storedLevel && !m.supportedLevels.includes(storedLevel) ? undefined : storedLevel, m.supportedLevels);
 		return apply(m.provider, m.id, nextLevel);
-	}, [storedLevel, apply]);
+	}, [chatId, storedLevel, apply]);
 
 	const pickSpeed = useCallback((speed: ChatSettings["speed"]) => {
-		if (chatId) return saveChat({ ...session?.settings, ...(speed !== undefined ? { speed } : { speed: undefined }) });
-		if (strong?.model) return save({ ...models, strong: { ...strong, speed } });
-		return Promise.resolve();
-	}, [chatId, session, strong, models, save, saveChat]);
+		if (!model) return Promise.resolve();
+		return saveSelection({ model, thinkingLevel: effectiveLevel, speed });
+	}, [model, effectiveLevel, saveSelection]);
 
 	return {
 		catalog,
@@ -220,6 +178,10 @@ export function useSessionModelState({
 		strong,
 		effectiveId,
 		effectiveProvider,
+		followsStrong,
+		pickStrong: () => saveSelection({}),
+		speedValue: selection?.speed,
+		readRecord,
 		storedLevel,
 		entry,
 		levels,
@@ -238,7 +200,9 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	const {
 		catalog,
 		refresh,
-		session,
+		speedValue,
+		pickStrong,
+		followsStrong,
 		strong,
 		effectiveId,
 		effectiveProvider,
@@ -372,8 +336,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			</Hint>
 
 			<SpeedControl provider={effectiveProvider} modelId={effectiveId}
-				value={chatId ? session?.settings?.speed : strong?.speed}
-				inherited={strong?.speed} inheritLabel={chatId ? "Strong" : undefined}
+				value={speedValue}
+				inherited={strong?.speed}
 				testid="stats-speed" compact onOpen={() => setOpen(null)}
 				onPick={pickSpeed}
 			/>
@@ -389,9 +353,13 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					menuClass="flex w-[22rem] flex-col rounded-xl border bg-card p-2 text-xs shadow-xl"
 				>
 					{error && <div className="mb-1.5 text-destructive">{error}</div>}
+					{strong?.model && <button type="button" aria-pressed={followsStrong} onClick={pickStrong}
+						className="rounded-lg px-2 py-1.5 text-left hover:bg-muted aria-pressed:bg-accent">
+						Use Strong · {prettyModel(strong.model.id)}
+					</button>}
 					<ModelMenuList
 						models={catalog?.models}
-						effectiveId={effectiveId}
+						effectiveId={followsStrong ? undefined : effectiveId}
 						effectiveProvider={effectiveProvider}
 						onPick={pickModel}
 						footer={

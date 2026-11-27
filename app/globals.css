@@ -357,6 +357,27 @@ body {
 	max-width: none;
 	overflow: visible;
 }
+/* An inline number and adjacent punctuation share the prose baseline. */
+[data-session-surface] .lh-nobreak:has(.lh-inline-number):not(:has(.katex, [data-streamdown="inline-code"])) {
+	display: inline;
+}
+/* Let the collapsed question row align its label with the preview's first line. */
+[data-testid="question-dock-bar"] [data-question-preview] {
+	display: grid;
+	align-items: center;
+}
+[data-testid="question-dock-bar"] [data-preview-line] {
+	position: static;
+	translate: none;
+	align-items: baseline;
+}
+[data-testid="question-dock-bar"] [data-streamdown="inline-code"] {
+	display: inline;
+	padding-block: 0;
+	vertical-align: baseline;
+	font-size: 1em;
+	line-height: inherit;
+}
 /* Fit code labels and their punctuation inside the surrounding reading line. */
 :is(.lh-transcript-column, [data-testid="question-dock"]) .lh-prose [data-streamdown="inline-code"] {
 	font-size: 1em;

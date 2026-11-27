@@ -50,10 +50,11 @@ describe("startDraftSession — the create-on-send contract", () => {
 		assert.deepEqual(calls[0]!.body, { title: "teach me orbital mechanics" });
 	});
 
-	it("no settings PUT on create — the server stamps the newborn (per-session models, owner 2026-09-28)", async () => {
+	it("draft model overrides are sent in the initial create request", async () => {
 		const { f, calls } = fakeFetch("c_3");
-		await startDraftSession("hello", f);
-		assert.equal(calls.length, 1, "a single create call — the birth stamp is server-side");
+		const settings = { model: { provider: "chatgpt", id: "gpt-6.2-sol" }, thinkingLevel: "high", speed: "fast" } as const;
+		await startDraftSession("hello", f, undefined, undefined, undefined, settings);
+		assert.deepEqual(calls.map(call => call.body), [{ title: "hello", settings }]);
 	});
 
 	it("a long opening text stays out of the URL and is stashed for the chat page", async () => {

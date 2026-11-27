@@ -19,6 +19,7 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { SidebarToggle } from "@/components/sidebar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import type { ChatSettings } from "@/src/core";
 import { SessionStarter } from "@/components/start-session";
 import { openingTextDraftKey, transferOpeningTextDraft } from "./text-draft-storage";
 import { useTextDraft } from "./use-text-draft";
@@ -65,6 +66,7 @@ export function Home({
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
+	const [draftSettings, setDraftSettings] = useState<ChatSettings>({});
 	const [startError, setStartError] = useState(false);
 	/* Run end focuses the topic input (owner, 2026-10-01): the hands are on
 	 * the keyboard from the stop. Falling edge only; this surface's only
@@ -161,8 +163,8 @@ export function Home({
 			setSetupOpen(true);
 			return;
 		}
-		const strong = catalog?.slots.strong?.model;
-		if (selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
+		const selectedModel = draftSettings.model ?? catalog?.slots.strong?.model;
+		if (selectedModelUnavailable(catalog, selectedModel ? `${selectedModel.provider}:${selectedModel.id}` : undefined)) {
 			openModelPicker();
 			return; // Preserve the draft and never create an orphan session.
 		}
@@ -177,12 +179,14 @@ export function Home({
 			// chains among them); the prompt stays the learner's own words.
 			const target = await starterRef.current.start({
 				title: t,
+				settings: draftSettings,
 				...(mode === "practice" ? { kind: "practice" } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
-			}, fetch, JSON.stringify(catalog?.slots.strong));
+			}, fetch);
 			const createdId = target.replace(/^\/chat\//, "");
 			if (createdId) transferOpeningTextDraft(draftKey, createdId, originalText);
 			if (images.length > 0 && createdId) stashOpeningImages(createdId, images);
+			setDraftSettings({});
 			router.push(target);
 		} catch {
 			startingRef.current = false;
@@ -310,7 +314,7 @@ export function Home({
 							placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
 							mobilePlaceholder={mode === "practice" ? "What to practice?" : "What to learn?"}
 							dictation={dictation}
-							mobileSessionControl={<MobileSessionControl />}
+							mobileSessionControl={<MobileSessionControl draft={{ settings: draftSettings, onChange: setDraftSettings }} />}
 							pendingImages={pendingImages}
 							onAttachImages={handleAttachImages}
 							onRemoveImage={handleRemoveImage}

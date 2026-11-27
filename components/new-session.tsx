@@ -6,6 +6,7 @@ import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
 import { joinDictation, useDictation } from "@/components/dictation";
+import type { DraftModelSelection } from "./model-picker";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
 import { preparePendingImages, stashOpeningImages, type PendingImage } from "@/components/mobile-image-attachments";
 import { useFieldCycle } from "@/components/field-cycle";
@@ -33,9 +34,7 @@ export type DraftPick = { id: string; name: string; statement: string };
  * the session's title (the exact create-then-redirect contract the home
  * composer established). Visually identical to a fresh chat: same header
  * (title + probe chip), the same empty state, the same composer blob +
- * stats dock. The draft's model control binds the strong slot (the
- * new-session default); the created session is stamped from it
- * server-side (per-session models, owner 2026-09-28).
+ * stats dock. The draft follows Strong until the learner selects a session preference.
  */
 
 const DOCK = "mx-auto w-full max-w-(--lh-chat-max-width) px-3 md:px-4";
@@ -52,7 +51,7 @@ export async function startDraftSession(
 	mode?: "practice",
 	picks?: readonly DraftPick[],
 	starter = new SessionStarter(),
-	settingsIdentity?: string,
+	settings?: ChatSettings,
 ): Promise<string | null> {
 	const t = text.trim();
 	if (!t) return null;
@@ -61,11 +60,12 @@ export async function startDraftSession(
 	// same contract as the home screen's practice send (the marker with
 	// [id] name: statement lines, target validation's truth set).
 	return starter.start(
-		mode === "practice"
-			? { title: t, kind: "practice", ...(picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}) }
-			: { title: t },
+		{
+			title: t, settings,
+			...(mode === "practice" ? { kind: "practice" } : {}),
+			...(mode === "practice" && picks?.length ? { graphContext: { propositions: picks } } : {}),
+		},
 		fetchLike,
-		settingsIdentity,
 	);
 }
 
@@ -75,6 +75,7 @@ export async function startDraftSession(
  * dictation instance); the truth of the text stays in the parent, whose
  * send reads a REF mirror — see NewSession below. */
 export function DraftShell({
+	draftSelection,
 	busy,
 	text,
 	onChange,
@@ -91,6 +92,7 @@ export function DraftShell({
 	onRemoveImage,
 	imageError,
 }: {
+	draftSelection?: DraftModelSelection;
 	busy: boolean;
 	text: string;
 	onChange: (v: string) => void;
@@ -223,7 +225,7 @@ export function DraftShell({
 										placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
 										mobilePlaceholder={mode === "practice" ? "What to practice?" : "What to learn?"}
 										dictation={dictation}
-										mobileSessionControl={<MobileSessionControl />}
+										mobileSessionControl={<MobileSessionControl draft={draftSelection} />}
 										pendingImages={pendingImages}
 										onAttachImages={onAttachImages}
 										onRemoveImage={onRemoveImage}
@@ -257,6 +259,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
+	const [draftSettings, setDraftSettings] = useState<ChatSettings>({});
 	const [startError, setStartError] = useState(false);
 	// THE PICK BAR (owner round 10): the draft's lifted pick set + the
 	// snapshot the standalone chain-table picker reads. Lazy — the graph
@@ -338,8 +341,8 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 			setSetupOpen(true);
 			return;
 		}
-		const strong = catalog?.slots.strong?.model;
-		if (selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
+		const selectedModel = draftSettings.model ?? catalog?.slots.strong?.model;
+		if (selectedModelUnavailable(catalog, selectedModel ? `${selectedModel.provider}:${selectedModel.id}` : undefined)) {
 			openModelPicker();
 			return; // The learner replaces it explicitly, then sends again.
 		}
@@ -347,12 +350,13 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		setBusy(true);
 		setStartError(false);
 		void startDraftSession(draft, fetch, mode === "practice" ? "practice" : undefined, mode === "practice" ? picksRef.current : undefined,
-			starterRef.current, JSON.stringify(catalog?.slots.strong))
+			starterRef.current, draftSettings)
 			.then((target) => {
 				if (target) {
 					const createdId = target.replace(/^\/chat\//, "");
 					if (createdId) transferOpeningTextDraft(draftKey, createdId, originalText);
 					if (images.length > 0 && createdId) stashOpeningImages(createdId, images);
+					setDraftSettings({});
 					router.push(target);
 				} else { startingRef.current = false; setBusy(false); }
 			})
@@ -361,11 +365,12 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				setBusy(false);
 				setStartError(true);
 			});
-	}, [router, configured, zeroKeys, catalog, mode, draftKey, textRef]);
+	}, [router, configured, zeroKeys, catalog, mode, draftKey, textRef, draftSettings]);
 
 	return (
 		<>
 			<DraftShell
+				draftSelection={{ settings: draftSettings, onChange: setDraftSettings }}
 				busy={busy}
 				startError={startError}
 				text={text}

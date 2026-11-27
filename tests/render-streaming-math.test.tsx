@@ -40,6 +40,13 @@ for (const [name, surface] of Object.entries(surfaces)) describe(`streaming math
 		assert.equal(document.querySelectorAll(".katex-error").length, 0);
 	});
 
+	it("sets inline numbers in prose while preserving TeX source, powers and display math", () => {
+		const document = documentFor(surface("Серия была $2$. Attempts — $1$, streak — $3$. $x^2$\n\n$$\n2\n$$"));
+		assert.deepEqual([...document.querySelectorAll(".lh-inline-number")].map(n => [n.textContent, n.getAttribute("data-tex")]),
+			[["2", "2"], ["1", "1"], ["3", "3"]]);
+		assert.deepEqual(annotations(document), ["x^2", "2"]);
+	});
+
 	it("retains probability brackets, both formulas, and the following question", () => {
 		const source = String.raw`$F_X(2)=0.60$이라고 하자. $P[-1<X\le2]$는 얼마일까?`;
 		const document = documentFor(surface(source));
