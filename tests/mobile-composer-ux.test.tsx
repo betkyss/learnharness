@@ -257,7 +257,9 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		);
 		assert.ok(recordingHtml.includes('data-recording="true"'));
 		assert.ok(recordingHtml.includes('data-testid="mobile-dictation-indicator"'), "active dictation must render inline indicator inside the pill");
-		assert.ok(recordingHtml.includes("Recording…"), "inline dictation should show compact status label");
+		assert.match(recordingHtml, /<span role="status" class="sr-only">Recording…<\/span>/);
+		assert.ok(recordingHtml.includes("animate-pulse rounded-full bg-destructive"), "recording keeps the pulsing dot");
+		assert.equal(recordingHtml.match(/w-\[2\.5px\] shrink-0 rounded-full/g)?.length, 10, "recording keeps the input level meter");
 		assert.ok(!recordingHtml.includes('data-testid="mobile-attach-button"'), "attach button hides during active recording");
 		assert.ok(!recordingHtml.includes('data-testid="mock-mobile-model"'), "model trigger hides during active recording");
 

@@ -1056,7 +1056,7 @@ export function InlineDictationIndicator({
 			className="flex h-11 min-w-0 flex-1 items-center gap-2.5 pl-2.5 pr-1 text-sm font-medium text-foreground"
 		>
 			<span className="size-2 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />
-			<span className="shrink-0 truncate">{statusText}</span>
+			<span role="status" className={phase === "recording" ? "sr-only" : "shrink-0 truncate"}>{statusText}</span>
 			<div className="flex h-4 min-w-0 flex-1 items-center gap-[3px] max-w-24" aria-hidden>
 				{levels.map((v, i) => (
 					<span
