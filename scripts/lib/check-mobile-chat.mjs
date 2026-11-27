@@ -81,7 +81,8 @@ export async function checkMobileChat(page, predictionUrl) {
 	await checkPosition(reveal);
 	const optionType = await page.$eval('[data-question-options] [role="radio"] p', paragraph => {
 		const code = paragraph.querySelector("code");
-		const number = paragraph.querySelector(".katex .mord");
+		const number = paragraph.querySelector(".lh-inline-number");
+		if (!number) throw new Error("Expected an inline numeral in the Check option");
 		const range = document.createRange();
 		range.selectNodeContents(paragraph.firstChild);
 		const text = range.getBoundingClientRect();
