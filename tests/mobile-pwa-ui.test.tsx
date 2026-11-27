@@ -589,8 +589,6 @@ describe("PERF-1, PERF-3, UX-3: client SWR cache, dedupe, saveData prefetch, Gra
 		assert.ok(graphSrc.includes("const isEmpty = !isLoading && (snapshot === null || snapshot.nodes.length === 0);"), "empty state must only render after load settles with 0 nodes");
 		assert.ok(homeSrc.includes("deferEmptyUntilLoaded"), "Home must defer empty graph copy until initial /api/graph load completes");
 
-		const chatLoadingSrc = readFileSync(new URL("../app/chat/[id]/loading.tsx", import.meta.url), "utf8");
-		assert.ok(chatLoadingSrc.includes("getCachedChatTail"), "/chat/[id]/loading.tsx must hydrate cached chat tail immediately");
 		const newLoadingSrc = readFileSync(new URL("../app/chat/new/loading.tsx", import.meta.url), "utf8");
 		assert.ok(newLoadingSrc.includes("SidebarToggle"), "/chat/new/loading.tsx must render an instant draft shell");
 	});

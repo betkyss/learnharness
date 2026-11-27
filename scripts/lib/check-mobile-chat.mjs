@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+
+// The caller supplies a mobile page with a long lesson and a pending teach check.
+export async function checkMobileChat(page, predictionUrl) {
+	const side = "[data-session-sidebar]";
+	const reveal = '[data-testid="teach-check-reveal"]';
+	const hide = '[data-testid="question-dock-collapse"]';
+
+	// Include the pre-click position and each paint through the dock morph and
+	// the transcript's resize spring. A final-position check misses a jump back.
+	async function transition(button, sidebar = false) {
+		return page.evaluate(async (button, sidebar) => {
+			const dock = document.querySelector(".lh-dock-block");
+			const panel = document.querySelector("[data-session-sidebar]");
+			const top = document.querySelector("[role=log]").getBoundingClientRect().top;
+			const paragraph = [...document.querySelectorAll("[data-session-find-root] .lh-prose p")].find(el => {
+				const rect = el.getBoundingClientRect();
+				return rect.top >= top && rect.bottom < dock.getBoundingClientRect().top;
+			});
+			if (!sidebar && !paragraph) throw new Error("No visible paragraph to track");
+			const sample = () => sidebar
+				? panel.getBoundingClientRect().left
+				: paragraph.getBoundingClientRect().top;
+			const frames = [sample()];
+			const dockPositions = [dock.getBoundingClientRect().top];
+			document.querySelector(button).click();
+			const start = performance.now();
+			await new Promise(resolve => {
+				function next() {
+					frames.push(sample());
+					dockPositions.push(dock.getBoundingClientRect().top);
+					if (performance.now() - start >= 650) resolve();
+					else requestAnimationFrame(next);
+				}
+				requestAnimationFrame(next);
+			});
+			return { frames, dockPositions };
+		}, button, sidebar);
+	}
+	async function panel(button, opening) {
+		const width = await page.$eval(side, el => el.getBoundingClientRect().width);
+		const { frames } = await transition(button, true);
+		assert.deepEqual([frames[0], frames.at(-1)], opening ? [-width, 0] : [0, -width]);
+		assert.ok(frames.some(x => x > Math.min(...frames) + 1 && x < Math.max(...frames) - 1), "sidebar slid between its endpoints");
+	}
+	await panel('[aria-label="Open sidebar"]', true);
+	const gaps = () => page.$eval('[data-testid="activity-section"]', section => {
+		const header = section.firstElementChild.getBoundingClientRect();
+		const bounds = section.getBoundingClientRect();
+		const row = section.querySelector("[data-activity-id] button");
+		return [header.top - bounds.top - section.clientTop, (row?.getBoundingClientRect().top ?? bounds.bottom) - header.bottom];
+	});
+	assert.deepEqual(await gaps(), [8, 8], "idle activity heading");
+	await page.setRequestInterception(true);
+	const fixture = request => new URL(request.url()).pathname === "/api/activity"
+		? request.respond({ contentType: "application/json", body: JSON.stringify({ jobs: [], extractions: [
+			{ id: "mobile-row", chatId: "mobile-row", title: "Fixture", phase: "running", startedAt: Date.now() },
+		] }) })
+		: request.continue();
+	page.on("request", fixture);
+	try {
+		await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+		await page.waitForSelector("[data-activity-id=mobile-row]");
+		assert.deepEqual(await gaps(), [8, 8], "activity heading above a row");
+	} finally {
+		page.off("request", fixture);
+		await page.setRequestInterception(false);
+	}
+	await panel('[aria-label="Close sidebar"]', false);
+	assert.equal(await page.$eval(side, el => el.inert && !el.contains(document.elementFromPoint(20, 20))), true);
+	await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+	assert.equal(await page.$eval(side, el => parseFloat(getComputedStyle(el).transitionDuration)), 0);
+	await page.emulateMediaFeatures([]);
+
+	const scrollBy = distance => page.$eval("[role=log] > div", (el, value) => { el.scrollTop += value; }, distance);
+	async function checkPosition(button) {
+		const { frames, dockPositions } = await transition(button);
+		assert.ok(Math.max(...frames) - Math.min(...frames) <= 1, `paragraph moved during ${button}: ${frames.join(", ")}`);
+		assert.ok(Math.max(...dockPositions) - Math.min(...dockPositions) > 10, "dock still moves");
+	}
+	await checkPosition(reveal);
+	await scrollBy(100000); // Hide from the bottom of the expanded question.
+	await checkPosition(hide);
+	await scrollBy(-350);
+	await checkPosition('[data-testid="question-dock-bar"]');
+	await checkPosition(hide);
+
+	// Predictions arrive expanded. Hide and reopen use the same reading
+	// position rule as a teach check without changing the arrival behavior.
+	await page.goto(predictionUrl, { waitUntil: "domcontentloaded" });
+	await page.waitForSelector(hide, { visible: true });
+	await page.waitForFunction(() => {
+		const el = document.querySelector("[role=log] > div");
+		return el && el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+	});
+	await checkPosition(hide);
+	await scrollBy(-350);
+	await checkPosition('[data-testid="question-dock-bar"]');
+}

@@ -53,3 +53,24 @@ export function zoomedGraphView(
 	const k = zoom / view.zoom;
 	return { zoom, x: focus.x - (focus.x - view.x) * k, y: focus.y - (focus.y - view.y) * k };
 }
+
+type Point = { x: number; y: number };
+
+/** Move one finger of a pinch. The original midpoint's diagram coordinate
+ * follows the new midpoint, even when the fingers rotate or zoom is capped. */
+export function pinchedGraphView(
+	view: Viewport,
+	from: Point,
+	to: Point,
+	other: Point,
+	floor: number,
+	box: { w: number; h: number },
+	viewport: { w: number; h: number },
+): Viewport {
+	const span = Math.hypot(from.x - other.x, from.y - other.y);
+	const factor = span > 0 ? Math.hypot(to.x - other.x, to.y - other.y) / span : 1;
+	const midpoint = { x: (from.x + other.x) / 2, y: (from.y + other.y) / 2 };
+	const zoomed = zoomedGraphView(view, factor, floor, midpoint, box, viewport);
+	if (zoomed.zoom <= floor) return zoomed;
+	return { ...zoomed, x: zoomed.x + (to.x - from.x) / 2, y: zoomed.y + (to.y - from.y) / 2 };
+}

@@ -4,7 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefO
 import { flushSync } from "react-dom";
 import { MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { fitGraphView, fitZoomFor, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
+import { fitGraphView, fitZoomFor, pinchedGraphView, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
 import {
 	blockLayout,
 	chartMeasure,
@@ -590,8 +590,11 @@ const POPUP_PAD = GLOW_REACH;
  * territory. Surface 80% + blur (owner decision): the transcript ghosts
  * through while the focus owns the session area.
  */
-export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessage[]; onClose: () => void }) {
-	const tree = useMemo(() => latestTree(messages), [messages]);
+export function PlanPopup({ messages, tree = latestTree(messages), onClose }: {
+	messages: readonly PopupMessage[];
+	tree?: PlanTree | null;
+	onClose: () => void;
+}) {
 	const statuses = useMemo(
 		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
 		[tree, messages],
@@ -671,32 +674,38 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 	// current computed value, so chained wheel ticks stay fluid). Panning is
 	// per-frame — the transition is off while dragging or it rubber-bands.
 	const [panning, setPanning] = useState(false);
-	const dragRef = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+	const pointers = useRef(new Map<number, { x: number; y: number; type: string }>());
+	const pointInView = (e: React.PointerEvent<HTMLDivElement>) => {
+		const rect = e.currentTarget.getBoundingClientRect();
+		return { x: e.clientX - rect.left, y: e.clientY - rect.top, type: e.pointerType };
+	};
 	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-		if (e.button !== 0) return;
-		if ((e.target as HTMLElement).closest("button")) return;
-		if (atFloor) return;
-		dragRef.current = { px: e.clientX, py: e.clientY, x: view.x, y: view.y, moved: false };
-		setPanning(true);
-		e.currentTarget.classList.add("cursor-grabbing");
+		if (e.button !== 0 || (e.target as Element).closest("button")) return;
+		const active = pointers.current;
+		const first = active.values().next().value;
+		if (first && (active.size >= 2 || first.type !== "touch" || e.pointerType !== "touch")) return;
+		if (atFloor && e.pointerType !== "touch") return;
+		active.set(e.pointerId, pointInView(e));
 		e.currentTarget.setPointerCapture(e.pointerId);
+		setPanning(true);
 	};
 	const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-		const d = dragRef.current;
-		if (!d) return;
-		d.moved = true;
-		setView((v) =>
-			v.zoom <= fitZoom + 1e-9 ? v : { ...v, x: d.x + (e.clientX - d.px), y: d.y + (e.clientY - d.py) },
-		);
+		const active = pointers.current;
+		const from = active.get(e.pointerId);
+		if (!from) return;
+		const to = pointInView(e);
+		active.set(e.pointerId, to);
+		const other = active.size === 2 ? [...active.values()].find(point => point !== to) : undefined;
+		setView(v => {
+			if (other) return pinchedGraphView(v, from, to, other, fitZoom, box, size);
+			if (v.zoom <= fitZoom + 1e-9) return v;
+			return { ...v, x: v.x + to.x - from.x, y: v.y + to.y - from.y };
+		});
 	};
 	const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-		const d = dragRef.current;
-		if (d) {
-			dragRef.current = null;
-			if (d.moved) userAdjustedRef.current = true;
-		}
-		setPanning(false);
-		e.currentTarget.classList.remove("cursor-grabbing");
+		if (!pointers.current.delete(e.pointerId)) return;
+		userAdjustedRef.current = !atFloor;
+		setPanning(pointers.current.size > 0);
 	};
 	const stepZoom = (factor: number) => {
 		userAdjustedRef.current = true;
@@ -715,6 +724,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 		<div
 			ref={rootRef}
 			data-testid="plan-popup"
+			data-sidebar-swipe-ignore=""
 			// SESSION-SCOPED (absolute, not fixed): the chat page mounts this
 			// INSIDE the session-area div — below the drag bar, right of the
 			// sidebar. 80% + blur: the transcript ghosts through.
@@ -746,12 +756,13 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 				ref={viewportRef}
 				className={cn(
 					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border select-none",
-					atFloor ? "cursor-default" : "cursor-grab",
+					atFloor ? "cursor-default" : panning ? "cursor-grabbing" : "cursor-grab",
 				)}
 				onPointerDown={startDrag}
 				onPointerMove={moveDrag}
 				onPointerUp={endDrag}
 				onPointerCancel={endDrag}
+				onLostPointerCapture={endDrag}
 			>
 				{tree ? (
 					<>
@@ -784,14 +795,14 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 						</div>
 						<PlanLayoutProbe probe={plan.probe} />
 						<div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-2">
-							<span className="text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>
+							<span className="text-xs text-muted-foreground/60">Drag to pan · <span className="md:hidden">pinch</span><span className="hidden md:inline">scroll</span> to zoom</span>
 							<div className="flex gap-1">
 								<Hint label="Zoom out" side="bottom">
 <button
 									type="button"
 									aria-label="Zoom out"
 									onClick={() => stepZoom(1 / 1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto hidden md:flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
 								>
 									<MinusIcon className="size-3.5" />
 								</button>
@@ -812,7 +823,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 									type="button"
 									aria-label="Zoom in"
 									onClick={() => stepZoom(1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto hidden md:flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
 								>
 									<PlusIcon className="size-3.5" />
 								</button>

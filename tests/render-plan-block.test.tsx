@@ -395,6 +395,11 @@ describe("plan popup (live derivation)", () => {
 		assert.ok(!/stroke-white|fill-white/.test(html), "no hardcoded white ink");
 	});
 
+	it("opens the session tree when the plan tool result is outside the loaded messages", () => {
+		const html = renderToStaticMarkup(<PlanPopup tree={CHAIN} messages={messages().slice(1)} onClose={() => {}} />);
+		assert.match(html, /data-testid="plan-node-b" data-status="current"/);
+	});
+
 	it("renders the empty state when the session has no plan", () => {
 		const html = renderToStaticMarkup(<PlanPopup messages={[{ parts: [] }]} onClose={() => {}} />);
 		assert.match(html, /No plan in this session yet\./);

@@ -15,11 +15,16 @@
  *   Node tests swapping `globalThis.fetch` per test never leak stale memory state.
  */
 
+import { useSyncExternalStore } from "react";
+import { activeProblemOf, pendingPluginQuestionOf, pendingQuestionOf } from "@/src/core";
 import type { ChatListItem, ChatSettings, LhMessage, Phase3, PlanTree, SessionPricing, UserSettings } from "@/src/core";
 
 const STORAGE_PREFIX = "lh:swr:v1:";
 const MAX_STORAGE_ENTRY_CHARS = 192_000;
 const MAX_CACHED_CHAT_TAILS = 8;
+const MAX_IDLE_IMAGES = 4;
+const IMAGE_HANDOFF_MS = 1500;
+const imageReaders = new Map<string, { count: number; release?: ReturnType<typeof setTimeout> }>();
 
 interface CacheEntry<T = unknown> {
 	data: T;
@@ -114,14 +119,14 @@ function notifyKey(key: string): void {
 	}
 }
 
-function pruneChatTailCache(): void {
+function pruneCache(prefix: string, limit: number, retained?: ReadonlyMap<string, unknown>): void {
 	const chatEntries: Array<{ key: string; updatedAt: number }> = [];
 	for (const [key, entry] of memoryCache.entries()) {
-		if (key.startsWith("chat:")) chatEntries.push({ key, updatedAt: entry.updatedAt });
+		if (key.startsWith(prefix) && !retained?.has(key)) chatEntries.push({ key, updatedAt: entry.updatedAt });
 	}
-	if (chatEntries.length <= MAX_CACHED_CHAT_TAILS) return;
+	if (chatEntries.length <= limit) return;
 	chatEntries.sort((a, b) => a.updatedAt - b.updatedAt);
-	const excess = chatEntries.length - MAX_CACHED_CHAT_TAILS;
+	const excess = chatEntries.length - limit;
 	for (let i = 0; i < excess; i++) {
 		const victim = chatEntries[i]!.key;
 		memoryCache.delete(victim);
@@ -158,8 +163,24 @@ export function setSwrData<T>(key: string, data: T, options?: { persist?: boolea
 	if (options?.persist !== false) {
 		writeStorage(key, data, updatedAt);
 	}
-	if (key.startsWith("chat:")) pruneChatTailCache();
+	if (key.startsWith("chat:")) pruneCache("chat:", MAX_CACHED_CHAT_TAILS);
+	if (key.startsWith("image:")) pruneCache("image:", MAX_IDLE_IMAGES, imageReaders);
 	notifyKey(key);
+}
+
+/** Keep mounted pictures available across the route's preview→live remount. */
+export function retainImageSnapshot(key: string): () => void {
+	const entry = imageReaders.get(key) ?? { count: 0 };
+	imageReaders.set(key, entry);
+	clearTimeout(entry.release);
+	entry.count++;
+	return () => {
+		if (--entry.count > 0) return;
+		entry.release = setTimeout(() => {
+			imageReaders.delete(key);
+			pruneCache("image:", MAX_IDLE_IMAGES, imageReaders);
+		}, IMAGE_HANDOFF_MS);
+	};
 }
 
 export function invalidateSwr(key: string): void {
@@ -249,6 +270,17 @@ export const SWR_KEYS = {
 	chatSettings: (id: string) => `chat:settings:${id}`,
 } as const;
 
+/** GET /api/chats includes the header hint; older stored sidebar lists omit it. */
+export type SidebarChatItem = ChatListItem & { hasPlan?: boolean };
+
+const subscribeChatList = (notify: () => void) => subscribeSwr(SWR_KEYS.chats, notify);
+const readChatList = () => getSwrData<SidebarChatItem[]>(SWR_KEYS.chats);
+const emptyChatList = () => undefined;
+
+export function useCachedChatList() {
+	return useSyncExternalStore(subscribeChatList, readChatList, emptyChatList);
+}
+
 export interface SettingsApiPayload {
 	settings: UserSettings | null;
 	fileAccessError?: string | null;
@@ -268,6 +300,8 @@ export function fetchSettingsSwr(options?: { force?: boolean; freshMs?: number }
 }
 
 export interface CachedChatTail {
+	/** Measured spacer for the dock as it will reopen on the next visit. */
+	dockReserve?: number;
 	id: string;
 	title?: string;
 	kind?: "teach" | "practice";
@@ -292,6 +326,12 @@ export function getCachedChatTail(id: string): CachedChatTail | undefined {
 	return getSwrData<CachedChatTail>(SWR_KEYS.chatTail(id));
 }
 
+/** A refreshed tail can reuse a measured opening geometry only for the same dock. */
+function openingDock(tail: CachedChatTail): string {
+	const owner = pendingPluginQuestionOf(tail.messages) ?? pendingQuestionOf(tail.messages) ?? activeProblemOf(tail.messages);
+	return JSON.stringify([tail.kind ?? "teach", Boolean(tail.turnInFlight), tail.turnError, owner]);
+}
+
 /** Lightweight tail prefetch (respects saveData + dedupes in-flight + skips fresh entries). */
 export function prefetchChatTail(id: string, meta?: Pick<ChatListItem, "title" | "kind">): void {
 	if (!id || !canSpeculativelyPrefetch()) return;
@@ -301,7 +341,7 @@ export function prefetchChatTail(id: string, meta?: Pick<ChatListItem, "title" |
 			const res = await fetch(`/api/chats/${encodeURIComponent(id)}?tail=12`, { cache: "no-store" });
 			if (!res.ok) throw new Error(`chat prefetch ${res.status}`);
 			const body = (await res.json()) as Partial<CachedChatTail> & { messages?: LhMessage[] };
-			return {
+			const refreshed = {
 				id,
 				title: body.title ?? meta?.title,
 				kind: body.kind ?? meta?.kind,
@@ -316,6 +356,11 @@ export function prefetchChatTail(id: string, meta?: Pick<ChatListItem, "title" |
 				turnInFlight: body.turnInFlight,
 				turnError: body.turnError,
 			};
+			const previous = getCachedChatTail(id);
+			if (previous?.dockReserve !== undefined && openingDock(previous) === openingDock(refreshed)) {
+				return { ...refreshed, dockReserve: previous.dockReserve };
+			}
+			return refreshed;
 		},
 		{ freshMs: 25_000, persist: true },
 	).catch(() => {
@@ -348,6 +393,8 @@ export function prefetchSettingsBundle(options?: { force?: boolean }): void {
 
 /** Clear all in-memory & sessionStorage SWR state (tests only). */
 export function _resetSwrCacheForTests(): void {
+	for (const reader of imageReaders.values()) clearTimeout(reader.release);
+	imageReaders.clear();
 	memoryCache.clear();
 	inflightMap.clear();
 	generations.clear();

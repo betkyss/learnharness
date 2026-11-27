@@ -11,6 +11,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
+import { checkChatSwitching, seedChatSwitching, waitForDesktopSidebar } from "./lib/check-chat-switching.mjs";
+import { checkMobileChat } from "./lib/check-mobile-chat.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const testHome = fs.mkdtempSync(path.join(os.tmpdir(), "lh-appearance-"));
@@ -21,14 +23,18 @@ fs.writeFileSync(path.join(testHome, "auth.json"), "{}\n");
 fs.mkdirSync(path.join(testHome, "data/chats"));
 const assistant = (id, content) => ({ id, role: "assistant", content, api: "openai-completions", provider: "fixture", model: "synthetic", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 1 });
 const lesson = "## Учимся рассуждать\n\nПрочитайте пример и объясните ход мысли своими словами. The same type scale supports both languages.\n\n| Понятие | Значение |\n| --- | --- |\n| Функция | Повторяемое действие |\n\n`const answer = 42;`";
-fs.writeFileSync(path.join(testHome, "data/chats/typography.json"), JSON.stringify({
-	version: 1, id: "typography", title: "Typography · Размеры текста", kind: "teach", createdAt: "2026-11-02T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z",
-	messages: [
-		assistant("probe", [{ type: "toolCall", id: "probe", name: "probe_done", arguments: { assessment: { strands: [{ strand: "Functions", assessment: "Ready for a check." }] } } }]),
-		{ id: "probe-result", role: "toolResult", toolCallId: "probe", toolName: "probe_done", content: [{ type: "text", text: "ok" }], details: { ok: true }, isError: false, timestamp: 2 },
-		assistant("lesson", [{ type: "text", text: lesson }, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type: "check", nodeId: "functions", question: "Что возвращает эта функция? What does it return?", options: [{ value: "42", label: "42" }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
-	],
-}));
+for (const type of ["check", "predict"]) {
+	const id = type === "check" ? "typography" : "prediction";
+	fs.writeFileSync(path.join(testHome, "data/chats", id + ".json"), JSON.stringify({
+		version: 1, id, title: "Typography · Размеры текста", kind: "teach", createdAt: "2026-11-02T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z",
+		messages: [
+			assistant("probe", [{ type: "toolCall", id: "probe", name: "probe_done", arguments: { assessment: { strands: [{ strand: "Functions", assessment: "Ready for a check." }] } } }]),
+			{ id: "probe-result", role: "toolResult", toolCallId: "probe", toolName: "probe_done", content: [{ type: "text", text: "ok" }], details: { ok: true }, isError: false, timestamp: 2 },
+			assistant("lesson", [{ type: "text", text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}. Read the next example.`).join("\n\n") + "\n\n" + lesson }, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type, nodeId: "functions", question: "Что возвращает эта функция? What does it return?", options: [{ value: "42", label: "42" }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
+		],
+	}));
+}
+seedChatSwitching(path.join(testHome, "data"), "typography");
 // Next's supported font fixture avoids external font downloads in this check.
 const require = createRequire(path.join(root, "package.json"));
 const { getFontAxes } = require("next/dist/compiled/@next/font/dist/google/get-font-axes.js");
@@ -121,7 +127,14 @@ function checkTypography(actual, proseSize = 16, scale = 1){
 	assert.equal(actual.paragraph.leading, proseSize * 1.5);
 }
 async function screenshot(name){if(process.env.LH_TEST_SCREENSHOTS){fs.mkdirSync(process.env.LH_TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:path.join(process.env.LH_TEST_SCREENSHOTS,name+'.png')});}}
-async function openSettings(){if(!await page.$(q('settings-nav-appearance')))await page.click(q('settings-entry'));await page.waitForSelector(q('settings-nav-appearance'));await page.click(q('settings-nav-appearance'));await page.waitForSelector(q('interface-font-trigger'));}
+async function openSettings() {
+	if (!await page.$(q('settings-nav-appearance'))) {
+		await waitForDesktopSidebar(page);
+		await page.locator(q('settings-entry')).click();
+	}
+	await page.locator(q('settings-nav-appearance')).click();
+	await page.waitForSelector(q('interface-font-trigger'));
+}
 async function edit(id,value){await page.$eval(q(id),e=>{e.focus();e.select();});await page.keyboard.press('Backspace');if(value)await page.type(q(id),value);await page.keyboard.press('Enter');}
 async function waitVar(name,value){await page.waitForFunction((n,v)=>document.documentElement.style.getPropertyValue(n)===v,{},name,value);}
 async function styles(){await new Promise(r=>setTimeout(r,350));return page.evaluate(()=>{const get=(s)=>getComputedStyle(document.querySelector(s));return {body:get('body').fontFamily,background:get('body').backgroundColor,sidebar:get('.bg-sidebar').backgroundColor,control:get('[data-testid="interface-font-trigger"]').fontFamily,radius:get('[data-testid="interface-font-trigger"]').borderRadius,panel:get('[data-testid="settings-dialog"]').backgroundColor,panelRadius:get('[data-testid="settings-dialog"]').borderRadius,border:get('[data-testid="settings-dialog"]').borderColor,muted:get('[data-testid="settings-close"]').color,title:get('.font-title').fontWeight,prose:get('.lh-input').fontFamily,label:get('[data-testid="row-interface-font"] .font-ui').fontFamily,overflow:document.documentElement.scrollWidth>innerWidth,contentOverflow:document.querySelector('[data-testid="settings-content"]').scrollWidth>document.querySelector('[data-testid="settings-content"]').clientWidth};});}
@@ -159,5 +172,8 @@ for (const width of [1440, 390]) {
 	assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`overflow at ${width}`);
 	await screenshot(`lesson-${width}`);
 }
+await checkMobileChat(page, origin + "/chat/prediction");
+for (const width of [390, 1200]) await checkChatSwitching(browser, origin, "prediction", width);
+assert.deepEqual(errors, [], "chat reloads and mobile interactions complete without browser errors");
 console.log(JSON.stringify({defaults,defaultTypography,largerReading,changed,narrow,saved,reset:'restored styles and cleared overrides',reload:'persisted',rootScaling:'12/14px scaled to 15/17.5px',viewports:[1440,640,390]},null,2));
 } catch (error) { console.error(logs); throw error; } finally { await browser?.close(); await stop(); fs.rmSync(testHome,{recursive:true,force:true}); }

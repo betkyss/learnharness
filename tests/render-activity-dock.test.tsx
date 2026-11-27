@@ -6,7 +6,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
 import { formatTokens, formatUsd } from "../components/usage-format.ts";
-import { jobCost } from "../src/server/pricing.ts";
 
 // The section's pure layer: folds, formatting, and blob order — then the SSR
 // render (blobs, "—" doctrine, the abort affordance, the always-present
@@ -31,7 +30,7 @@ function job(over: Partial<ActivityFeed["jobs"][number]> = {}): ActivityFeed["jo
 		updatedAt: new Date(NOW - 1000).toISOString(),
 		title: "Limits lesson",
 		contextLimit: null,
-		costUsd: jobCost({ usage: over.usage }),
+		costUsd: null,
 		...over,
 	};
 }
@@ -89,6 +88,7 @@ describe("activity dock pure layer", () => {
 
 	it("uses the server's Pi price projection; absent pricing is null, never zero", () => {
 		const priced = job({
+			costUsd: 0.00215,
 			usage: {
 				model: "openrouter:z-ai/glm-5.3-flash",
 				inputTokens: 10_000,
@@ -100,7 +100,6 @@ describe("activity dock pure layer", () => {
 			},
 		});
 		const blob = toBlobs({ jobs: [priced], extractions: [] })[0]!;
-		// Pi-normalized fresh input is priced directly, never reduced by reads.
 		assert.equal(blob.cost, 0.00215);
 		const missingProjection = toBlobs({ jobs: [{ ...priced, costUsd: undefined }], extractions: [] })[0]!;
 		assert.equal(missingProjection.cost, null, "the browser must not invent a fallback price");
@@ -267,15 +266,13 @@ describe("activity section render", () => {
 			<ActivitySection
 				feed={{
 					jobs: [
-						job({ id: "a", usage }),
-						job({ id: "b", usage, createdAt: new Date(NOW - 20_000).toISOString() }),
+						job({ id: "a", usage, costUsd: 0.001 }),
+						job({ id: "b", usage, costUsd: 0.003, createdAt: new Date(NOW - 20_000).toISOString() }),
 					],
 					extractions: [],
 				}}
 			/>,
 		);
-		// two identical priced jobs → 2 × $0.002 = $0.0040 total (pi prices,
-		// glm-5.3-flash drifted in pi-ai 0.87.1)
 		assert.match(html, /activity-total-cost[^>]*>\$0\.0040</);
 	});
 

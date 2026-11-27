@@ -135,7 +135,7 @@ test("a model change during grading preserves the admitted model and applies onl
 	t.after(() => release.resolve(true));
 	const f = await fixture(t, async context => { gradingSignal = context.signal; started.resolve(); return release.promise; });
 	const response = f.post(); await f.waitStarted(started.promise, response);
-	const nextSettings = { model: { provider: "openai", id: "gpt-4" } };
+	const nextSettings = { model: { provider: "openai", id: "gpt-6.2-sol" } };
 	chatStore.saveSettings(f.chat.id, nextSettings);
 	assert.equal(gradingSignal.aborted, false);
 	release.resolve(true); await f.settle(await response);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type { ModelCatalogRefreshResponse, ModelCatalogResponse } from "@/src/core";
 import { onSettingsSaved } from "@/components/settings-signal";
 import { getSwrData, invalidateSwr, setSwrData, SWR_KEYS } from "@/components/client-swr";
@@ -66,25 +66,36 @@ export async function refreshRemoteModelCatalog() {
 	return outcome;
 }
 
-export function useModelCatalog(): { catalog: ModelCatalogResponse | undefined; failed: boolean; refresh: () => void } {
-	const [snapshot, setSnapshot] = useState(() => ({ catalog: readCachedCatalog(), failed: catalogError }));
-	useEffect(() => {
-		const first = catalogReaders.size === 0;
-		const read = () => setSnapshot({ catalog: readCachedCatalog(), failed: catalogError });
-		catalogReaders.add(read);
-		if (first) {
-			stopCatalogSignals = onSettingsSaved((section) => {
-				if (section === "keys" || section === "claudeCode") {
-					catalogGeneration++; catalogInflight = undefined; catalogCache = undefined;
-					invalidateSwr(SWR_KEYS.models);
-					fetchCatalog();
-				} else if (section === "models") fetchCatalog(true);
-			});
-			fetchCatalog(true);
-		} else fetchCatalog();
-		read();
-		return () => { catalogReaders.delete(read); if (!catalogReaders.size) { stopCatalogSignals?.(); stopCatalogSignals = undefined; } };
-	}, []);
+function subscribeCatalog(read: () => void) {
+	const first = catalogReaders.size === 0;
+	catalogReaders.add(read);
+	if (first) {
+		stopCatalogSignals = onSettingsSaved((section) => {
+			if (section === "keys" || section === "claudeCode") {
+				catalogGeneration++; catalogInflight = undefined; catalogCache = undefined;
+				invalidateSwr(SWR_KEYS.models);
+				fetchCatalog();
+			} else if (section === "models") fetchCatalog(true);
+		});
+		fetchCatalog(true);
+	} else fetchCatalog();
+	return () => { catalogReaders.delete(read); if (!catalogReaders.size) { stopCatalogSignals?.(); stopCatalogSignals = undefined; } };
+}
+
+type CatalogSnapshot = { catalog: ModelCatalogResponse | undefined; failed: boolean };
+const serverSnapshot: CatalogSnapshot = { catalog: undefined, failed: false };
+const getServerSnapshot = () => serverSnapshot;
+let lastSnapshot = serverSnapshot;
+function getSnapshot(): CatalogSnapshot {
+	const catalog = readCachedCatalog();
+	if (catalog !== lastSnapshot.catalog || catalogError !== lastSnapshot.failed) {
+		lastSnapshot = { catalog, failed: catalogError };
+	}
+	return lastSnapshot;
+}
+
+export function useModelCatalog(): CatalogSnapshot & { refresh: () => void } {
+	const snapshot = useSyncExternalStore(subscribeCatalog, getSnapshot, getServerSnapshot);
 	const refresh = useCallback(() => fetchCatalog(true), []);
 	return { ...snapshot, refresh };
 }

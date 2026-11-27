@@ -17,8 +17,10 @@ export interface PlacedPluginAction {
 	busy: boolean;
 }
 
+type SessionPlacement = Pick<Extract<PluginActionContext, { placement: "top-bar"; surface: "session" }>, "placement" | "surface" | "kind">;
+
 /** Registration is not placement. View targets always belong to the placing plugin. */
-export function placedPluginActions(plugins: readonly FrontendPlugin[], context: PluginActionContext): PlacedPluginAction[] {
+export function placedPluginActions(plugins: readonly FrontendPlugin[], context: PluginActionContext | SessionPlacement): PlacedPluginAction[] {
 	return plugins.flatMap(plugin => {
 		if (!plugin.info.enabled || plugin.phase !== "active") return [];
 		return plugin.placements.flatMap(placement => {
@@ -48,7 +50,7 @@ function ActionIcon({ action }: { action: PluginAction }) {
 
 function ActionButton({ item, context, captureContext, className, iconOnly = false, menuItem = false, onRun }: {
 	item: PlacedPluginAction;
-	context: PluginActionContext;
+	context?: PluginActionContext;
 	captureContext?: () => PluginActionContext | undefined;
 	className: string;
 	iconOnly?: boolean;
@@ -56,11 +58,11 @@ function ActionButton({ item, context, captureContext, className, iconOnly = fal
 	onRun?: () => void;
 }) {
 	const { manager } = usePlugins();
-	return <Hint label={item.action.name} side={context.placement === "graph" ? "right" : "bottom"}>
+	return <Hint label={item.action.name} side={context?.placement === "graph" ? "right" : "bottom"}>
 		<button type="button" role={menuItem ? "menuitem" : undefined} data-plugin-action={item.key} title={item.action.name} aria-label={item.action.name}
-			disabled={item.busy || pluginActionDisabled(item.action, context)} aria-busy={item.busy || undefined}
+			disabled={!context || item.busy || pluginActionDisabled(item.action, context)} aria-busy={item.busy || undefined}
 			className={`${className} disabled:pointer-events-none disabled:opacity-40`}
-			onClick={() => { void manager?.runAction(item.pluginId, item.action, () => { const captured = captureContext ? captureContext() : context; if (captured) onRun?.(); return captured; }); }}>
+			onClick={() => { if (!context) return; void manager?.runAction(item.pluginId, item.action, () => { const captured = captureContext ? captureContext() : context; if (captured) onRun?.(); return captured; }); }}>
 			<ActionIcon action={item.action} />
 			{!iconOnly && <span className="min-w-0 truncate">{item.action.name}</span>}
 		</button>
@@ -110,7 +112,8 @@ export function fitPluginTopBarActions(widths: readonly number[], available: num
 }
 
 /** Draft notifications refresh action predicates, not the owning session transcript. */
-export function PluginSessionTopBarActions({ readContext, captureContext, refreshRef }: {
+export function PluginSessionTopBarActions({ readContext, captureContext, refreshRef, kind }: {
+	kind?: SessionPlacement["kind"];
 	readContext: () => Extract<PluginActionContext, { placement: "top-bar"; surface: "session" }> | undefined;
 	captureContext: () => PluginActionContext | undefined;
 	refreshRef: RefObject<(() => void) | null>;
@@ -123,12 +126,29 @@ export function PluginSessionTopBarActions({ readContext, captureContext, refres
 	}, [refreshRef]);
 	// Each render needs a new context: its lazy view getter caches a snapshot.
 	const context = readContext();
-	return context ? <PluginTopBarActions context={context} captureContext={captureContext} /> : null;
+	return context ? <PluginTopBarActions context={context} captureContext={captureContext} />
+		: kind ? <PendingSessionActions kind={kind} /> : null;
 }
 
-export function PluginTopBarActions({ context, captureContext }: { context: Extract<PluginActionContext, { placement: "top-bar" }>; captureContext?: () => PluginActionContext | undefined }) {
+type TopBarContext = Extract<PluginActionContext, { placement: "top-bar" }>;
+type CaptureAction = () => PluginActionContext | undefined;
+
+export function PluginTopBarActions({ context, captureContext }: { context: TopBarContext; captureContext?: CaptureAction }) {
+	return <TopBarActionList placement={context} context={context} captureContext={captureContext} />;
+}
+
+/** A destination has a known placement before it owns a live view or any action callbacks. */
+export function PendingSessionActions({ kind }: { kind: SessionPlacement["kind"] }) {
+	return <TopBarActionList placement={{ placement: "top-bar", surface: "session", kind }} />;
+}
+
+function TopBarActionList({ placement, context, captureContext }: {
+	placement: TopBarContext | SessionPlacement;
+	context?: TopBarContext;
+	captureContext?: CaptureAction;
+}) {
 	const { snapshot } = usePlugins();
-	const actions = placedPluginActions(snapshot.plugins, context);
+	const actions = placedPluginActions(snapshot.plugins, placement);
 	const root = useRef<HTMLDivElement>(null);
 	const probes = useRef<HTMLDivElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
@@ -195,7 +215,7 @@ export function PluginTopBarActions({ context, captureContext }: { context: Extr
 		</div>
 		{actions.slice(0, count).map(item => <ActionButton key={item.key} item={item} context={context} captureContext={captureContext} className={TOP_BUTTON} />)}
 		{excess.length > 0 && <Hint label="More plugin actions" side="bottom"><button ref={trigger} type="button" title="More plugin actions" aria-label="More plugin actions"
-			aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}
+			aria-haspopup="menu" aria-expanded={menuOpen} disabled={!context} onClick={() => setMenuOpen(open => !open)}
 			className="flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"><EllipsisIcon className="size-4" /></button></Hint>}
 		{menuOpen && excess.length > 0 && <MenuShell anchorRef={trigger} testid="plugin-top-bar-menu" onClose={(reason) => { setMenuOpen(false); if (reason === "escape") trigger.current?.focus(); return "closed"; }} preferredSide="down" align="right"
 			menuClass="lh-no-drag w-64 rounded-xl border border-border bg-popover p-1 shadow-lg">

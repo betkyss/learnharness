@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { FIT_ZOOM_MAX, ZOOM_MAX, fitGraphView, fitZoomFor, zoomedGraphView } from "../components/pan-zoom.ts";
+import { FIT_ZOOM_MAX, ZOOM_MAX, fitGraphView, fitZoomFor, pinchedGraphView, zoomedGraphView } from "../components/pan-zoom.ts";
 
 describe("fitZoomFor", () => {
 	it("binds on the axis that runs out of room (wide box → width)", () => {
@@ -68,5 +68,24 @@ describe("zoomedGraphView", () => {
 		const view = { x: -37, y: 12, zoom: 1 };
 		const out = zoomedGraphView(view, 1, floor, { x: 0, y: 0 }, box, viewport);
 		assert.equal(out, view);
+	});
+});
+
+describe("pinchedGraphView", () => {
+	const box = { w: 800, h: 400 };
+	const size = { w: 400, h: 300 };
+	const floor = fitZoomFor(box, size);
+	const view = { x: 0, y: 0, zoom: 1 };
+	const fixed = { x: 0, y: 20 };
+
+	it("keeps the point between the fingers under their moving midpoint", () => {
+		// The span doubles and rotates. The point (20, 20) ends up at (0, 60).
+		const zoomed = pinchedGraphView(view, { x: 40, y: 20 }, { x: 0, y: 100 }, fixed, floor, box, size);
+		assert.deepEqual(zoomed, { zoom: 2, x: -40, y: 20 });
+	});
+
+	it("centers the plan when a closing pinch reaches the fit floor", () => {
+		const fit = pinchedGraphView(view, { x: 40, y: 20 }, fixed, fixed, floor, box, size);
+		assert.deepEqual(fit, fitGraphView(box, size, floor));
 	});
 });

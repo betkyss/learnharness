@@ -42,6 +42,16 @@ describe("chatStore listChats & graphCosts cache", () => {
 		assert.equal(afterSecond.hits, afterFirst.hits + 2);
 	});
 
+	it("supplies plan availability to the sidebar without embedding trees in session lists", () => {
+		const chat = chatStore.createChat("Plan hint");
+		const sidebarItem = () => chatStore.listChats({ includePlan: true }).find(c => c.id === chat.id);
+		assert.equal(sidebarItem()?.hasPlan, false);
+		chatStore.saveTree(chat.id, { nodes: [{ id: "a", title: "First step" }], edges: [], version: 1 });
+		assert.equal(sidebarItem()?.hasPlan, true);
+		assert.equal(Object.hasOwn(sidebarItem()!, "tree"), false);
+		assert.equal(Object.hasOwn(chatStore.listChats().find(c => c.id === chat.id)!, "hasPlan"), false);
+	});
+
 	it("updates cache immediately on mutations and serves graphCosts() from cache with 0 misses", () => {
 		const chat = chatStore.createChat("Initial Title");
 		chatStore.renameChat(chat.id, "Renamed Title");

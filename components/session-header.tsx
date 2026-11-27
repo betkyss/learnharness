@@ -1,0 +1,82 @@
+"use client";
+
+import { DumbbellIcon, WaypointsIcon } from "lucide-react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { BrailleSpinner } from "./braille-spinner";
+import { ConnectionStatusPill } from "./server-events";
+import { getSwrData, subscribeSwr, SWR_KEYS, type SettingsApiPayload } from "./client-swr";
+import { resolveSettings } from "@/src/core";
+import { Hint } from "./ui/hint";
+import { PhaseChip } from "./phase-divider";
+import { blurAfterPointerClick } from "./focus-hygiene";
+import type { Phase3 } from "@/src/core";
+
+export function SessionTitle({ title, onRename, loading }: { title: string; onRename?: () => void; loading?: boolean }) {
+	return (
+		<>
+			<Hint label="Rename session" action="rename-session" side="bottom">
+				<button
+					type="button"
+					disabled={!onRename}
+					onClick={onRename}
+					title={title}
+					data-plugin-chrome-title
+					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-lg sm:text-3xl tracking-tight transition-colors enabled:cursor-text enabled:hover:bg-accent"
+				>
+					{title}
+					{loading && <BrailleSpinner label="Loading session" className="absolute bottom-0.5 right-1 h-2 text-muted-foreground" />}
+				</button>
+			</Hint>
+			<div className="hidden sm:block sm:min-w-4 sm:flex-1" aria-hidden="true" />
+		</>
+	);
+}
+
+function SessionPlanChip({ onOpen }: { onOpen?: () => void }) {
+	return (
+		<Hint label="Open the full plan" side="bottom">
+			<button
+				type="button"
+				data-testid="plan-chip"
+				aria-label="Open the full plan"
+				disabled={!onOpen}
+				onClick={(event) => { blurAfterPointerClick(event); onOpen?.(); }}
+				className="lh-no-drag flex shrink-0 items-center justify-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 max-md:min-h-9 max-md:min-w-9 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors enabled:cursor-pointer enabled:hover:border-border enabled:hover:text-foreground"
+			>
+				<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
+				<span className="hidden sm:inline">Plan</span>
+			</button>
+		</Hint>
+	);
+}
+
+function SessionPhase({ kind, phase }: { kind?: "practice" | "teach"; phase?: Phase3 }) {
+	if (kind !== "practice") return phase ? <PhaseChip phase={phase} /> : null;
+	return (
+		<span data-testid="phase-chip" data-phase="practice" aria-hidden="true"
+			className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+			<DumbbellIcon className="size-3" />
+			Practice
+		</span>
+	);
+}
+
+const subscribeSettings = (notify: () => void) => subscribeSwr(SWR_KEYS.settings, notify);
+const readGraphEnabled = () => resolveSettings(getSwrData<SettingsApiPayload>(SWR_KEYS.settings)?.settings ?? null).graph.enabled;
+const defaultGraphEnabled = () => resolveSettings(null).graph.enabled;
+
+export function SessionHeaderDetails({ kind, phase, hasPlan, onOpenPlan, coverage, actions }: {
+	kind?: "practice" | "teach"; phase?: Phase3; hasPlan: boolean; onOpenPlan?: () => void;
+	coverage?: ReactNode; actions?: ReactNode;
+}) {
+	const graphEnabled = useSyncExternalStore(subscribeSettings, readGraphEnabled, defaultGraphEnabled);
+	return (
+		<>
+			<ConnectionStatusPill className="lh-no-drag inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-card/90 px-2 py-0.5 text-xs text-muted-foreground" />
+			{hasPlan && <SessionPlanChip onOpen={onOpenPlan} />}
+			{kind === "teach" && graphEnabled && <div className="size-5 shrink-0">{coverage}</div>}
+			<SessionPhase kind={kind} phase={phase} />
+			{actions}
+		</>
+	);
+}

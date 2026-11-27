@@ -351,7 +351,9 @@ export function failedOutputCallIds(messages: readonly LhMessage[]): ReadonlySet
 
 /** The app-wide message id shape (same as the UIMessage-era mint). */
 export function newMessageId(): string {
-	return `msg_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
+	// The client also creates optimistic messages on a phone's LAN HTTP origin.
+	const random = crypto.getRandomValues(new Uint32Array(1))[0]!;
+	return `msg_${Date.now().toString(36)}_${random.toString(16).padStart(8, "0")}`;
 }
 
 // ─── constructors (the input-event → native append mapping lives in

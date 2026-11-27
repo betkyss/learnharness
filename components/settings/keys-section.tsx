@@ -31,6 +31,7 @@ import {
 	CUSTOM_PROVIDER,
 	normalizeBaseUrl,
 	type AuthKeyStatus,
+	type AuthProviderInfo,
 	type CustomModel,
 	type CustomModelOverride,
 } from "@/src/core";
@@ -47,11 +48,7 @@ import { DictationLanguageSetting } from "@/components/dictation-language";
 
 /** One pi-ai provider with plain API-key auth (the Platform seam —
  *  derived from pi-ai's own env-key table; no drift possible). */
-export interface ProviderKeyInfo {
-	id: string;
-	envVar: string;
-	label: string;
-}
+export type ProviderKeyInfo = AuthProviderInfo;
 
 interface KeysResponse {
 	keys: AuthKeyStatus[];
@@ -111,7 +108,6 @@ export function classifyKeys(
 } {
 	const byId = new Map(statuses.map((s) => [s.id, s]));
 	const isTool = (id: string) => (TOOL_IDS as readonly string[]).includes(id);
-	const providerEnv = new Set((providers ?? []).map((p) => p.envVar));
 	const synth = (id: string): AuthKeyStatus => ({
 		id,
 		info: null,
@@ -128,7 +124,7 @@ export function classifyKeys(
 		// section), so it never shows here — not as a provider row, not as an
 		// "other stored variable".
 		if (s.id === CUSTOM_PROVIDER.envVar) continue;
-		if (providerEnv.has(s.id) || (!s.info && providers === undefined)) providerRows.push(s);
+		if (providerKeyLabel(s.id, providers) || (!s.info && providers === undefined)) providerRows.push(s);
 		else if (!s.info) unknownRows.push(s);
 		// (pre-interlude catalogs: a curated-but-unclassified status still
 		// renders as a provider row so nothing disappears)
@@ -145,8 +141,9 @@ export function classifyKeys(
 /** A key row names its credential, not whichever provider sorts first.
  * Pi exposes Zen and Go separately but both read OPENCODE_API_KEY. */
 export function providerKeyLabel(id: string, providers: readonly ProviderKeyInfo[] | undefined): string | undefined {
-	const matches = providers?.filter((p) => p.envVar === id);
+	const matches = providers?.filter((p) => p.envVar === id || p.legacyEnvVar === id);
 	if (matches?.some((p) => p.id === "opencode") && matches.some((p) => p.id === "opencode-go")) return "OpenCode (Zen / Go)";
+	if (matches?.some(p => p.legacyEnvVar === id)) return matches.map(p => p.label).join(" / ");
 	return matches?.[0]?.label;
 }
 

@@ -6,6 +6,7 @@ import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
 import { submissionImages, type BuiltinSubmissionCapture, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
+import { SessionImageChatId } from "./artifacts/use-image-snapshot";
 import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
@@ -37,7 +38,6 @@ import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
-import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
 import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
@@ -53,8 +53,8 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext } from "@/components/jobs-context";
 import { StatsBar } from "@/components/stats-bar";
-import { ConnectionStatusPill, useServerEvent, useServerResync } from "@/components/server-events";
-import { cacheChatTail } from "@/components/client-swr";
+import { useServerEvent, useServerResync } from "@/components/server-events";
+import { cacheChatTail, getCachedChatTail, type CachedChatTail } from "@/components/client-swr";
 import {
 	isProviderKeyRefusal,
 	firstSourceTextParts,
@@ -73,7 +73,7 @@ import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, MessageCircleQuestionIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -100,6 +100,7 @@ import { PluginProblemSubmitted } from "./plugin-problem-submitted";
 import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
 import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
+import { SessionTitle, SessionHeaderDetails } from "./session-header";
 import { TopBar } from "@/components/top-bar";
 import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
@@ -107,7 +108,7 @@ import { createPluginSessionActionContext, type PluginSessionViewInput } from "@
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
 import type { JobRecord, LhViewMessage, Phase3, PlanTree, QuestionAnswerData, QuestionFormDraft, TurnUsage, SessionPricing } from "@/src/core";
 import { isSubagentSteer, newestLearnerTurnFrom } from "./transcript-rows";
-import { PhaseChip, PhaseDivider } from "@/components/phase-divider";
+import { PhaseDivider } from "@/components/phase-divider";
 import {
 	CompactionCutDivider,
 	CompactionMomentDivider,
@@ -117,6 +118,8 @@ import { CoverageRing } from "@/components/extraction-coverage";
 import { Button } from "@/components/ui/button";
 import {
 	CLIENT_DEFAULT_TAIL_GROUPS,
+	projectView,
+	sliceChatTailForClient,
 	activeProblemOf,
 	pendingQuestionOf,
 	malformedQuestionsOf,
@@ -284,6 +287,22 @@ export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
 			<Shimmer duration={1}>{evaluating ? "EVALUATING…" : "THINKING…"}</Shimmer>
 		</span>
 	);
+}
+
+function SideEntryButton({ sourceMessageId, hasHistory = false, onOpen }: {
+	sourceMessageId: string;
+	hasHistory?: boolean;
+	onOpen?: (element: HTMLButtonElement) => void;
+}) {
+	return <div className="mt-1 flex justify-end">
+		<Button type="button" variant="ghost" size="icon-xs" data-testid="side-conversation-button" data-side-segment-id={sourceMessageId}
+			data-has-history={hasHistory} aria-label={hasHistory ? "Open side conversation" : "Ask a side question"}
+			title={hasHistory ? "Open side conversation" : "Ask a side question"}
+			className={cn("max-md:size-9", hasHistory ? "border border-border/60 text-muted-foreground" : "text-muted-foreground/40 hover:text-muted-foreground")}
+			disabled={!onOpen} onClick={event => onOpen?.(event.currentTarget)}>
+			<MessageCircleQuestionIcon aria-hidden className="size-3.5" fill="currentColor" fillOpacity={hasHistory ? 0.12 : 0} />
+		</Button>
+	</div>;
 }
 
 /** Memoized transcript row so streaming tokens on the last assistant message
@@ -461,6 +480,44 @@ const TranscriptRow = memo(function TranscriptRow({
 		</>
 	);
 });
+
+/** Paint the same read-only rows while the new route checks the live turn and session gates. */
+export function CachedTranscript({ snapshot }: { snapshot: CachedChatTail }) {
+	const messages = useMemo(() => projectView(snapshot.messages), [snapshot.messages]);
+	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
+	const phases = useMemo(() => phaseTimeline(messages, snapshot.initialPhase), [messages, snapshot.initialPhase]);
+	const sideEntries = useMemo(() => sideEntryPoints(snapshot.messages, messages), [snapshot.messages, messages]);
+	const malformedQuestions = useMemo(() => malformedQuestionsOf(snapshot.messages), [snapshot.messages]);
+	const newestTurn = newestLearnerTurnFrom(messages);
+	const start = Math.max(0, messages.length - INITIAL_VISIBLE_MESSAGES);
+	return (
+		<SessionImageChatId.Provider value={snapshot.id}>
+		<div inert className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+			<div className="flex min-h-full shrink-0 flex-col">
+				<div className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
+					{messages.slice(start).map((m, index) => {
+						const mi = start + index;
+						const submission = readPluginProblemSubmission(m.parts.find(p => p.type === "data-plugin-problem-submission")?.data);
+						return (
+							<div key={m.id} data-transcript-row-id={m.id} className="flex flex-col gap-4">
+								<TranscriptRow m={m} mi={mi} chatId={snapshot.id} phase={phases[mi]}
+									prevPhase={mi > 0 ? phases[mi - 1] : snapshot.initialPhase} isOlderRow={mi < newestTurn}
+									sourceTextParts={sourceTextParts} activeMessageId={null} sideEntryMap={sideEntries.get(m.id)}
+									renderSideEntry={id => id ? <SideEntryButton sourceMessageId={id} /> : null}
+									problemSnapshot={submission ? pluginProblemById(snapshot.messages, submission.problemId) : null}
+									busy={Boolean(snapshot.turnInFlight)} compacting={false} hasPending={false} malformedQuestions={malformedQuestions}
+									onOpenPlan={() => {}} onRetryMalformed={() => {}} />
+							</div>
+						);
+					})}
+				</div>
+				{/* StickToBottom stops one pixel short of the native maximum. */}
+				<div aria-hidden style={{ height: (snapshot.dockReserve ?? 136) - 1 }} />
+			</div>
+		</div>
+		</SessionImageChatId.Provider>
+	);
+}
 
 /**
  * The teaching session. All chat state lives in useChat; the server persists
@@ -1581,15 +1638,8 @@ export function Chat({
 	const renderSideEntry = (sourceMessageId?: string) => {
 		if (!sourceMessageId) return null;
 		const hasHistory = sideThread.threads.some((thread) => thread.anchor.messageId === sourceMessageId && thread.messages.length > 0);
-		return <div className="mt-1 flex justify-end">
-			<Button type="button" variant="ghost" size="icon-xs" data-testid="side-conversation-button" data-side-segment-id={sourceMessageId}
-				data-has-history={hasHistory} aria-label={hasHistory ? "Open side conversation" : "Ask a side question"}
-				title={hasHistory ? "Open side conversation" : "Ask a side question"}
-				className={cn("max-md:size-9", hasHistory ? "border border-border/60 text-muted-foreground" : "text-muted-foreground/40 hover:text-muted-foreground")}
-				onClick={(event) => openSideThread({ sourceMessageId, anchor: { kind: "element", element: event.currentTarget } })}>
-				<MessageCircleQuestionIcon aria-hidden className="size-3.5" fill="currentColor" fillOpacity={hasHistory ? 0.12 : 0} />
-			</Button>
-		</div>;
+		return <SideEntryButton sourceMessageId={sourceMessageId} hasHistory={hasHistory}
+			onOpen={element => openSideThread({ sourceMessageId, anchor: { kind: "element", element } })} />;
 	};
 	const sideThreadOpenRef = useRef(false);
 	sideThreadOpenRef.current = sideThread.state !== null;
@@ -2142,24 +2192,35 @@ export function Chat({
 		})();
 	});
 
-	// Persist the sanitized tail into the client SWR cache so returning to
-	// this session from the sidebar paints immediately while RSC streams.
+	// Keep complete turn groups, including tools and their results, in the return preview.
+	const cachedTail = useMemo(() => {
+		const tail = sliceChatTailForClient(canonicalMessages, INITIAL_VISIBLE_MESSAGES);
+		const startPhase = tail.omittedMessages
+			? phaseAt3(projectView(canonicalMessages.slice(0, tail.omittedMessages)), undefined, sessionStartPhase)
+			: sessionStartPhase;
+		return { ...tail, startPhase };
+	}, [canonicalMessages, sessionStartPhase]);
+	const openingDockReserve = useRef(136);
+	const recordDockReserve = useCallback((current: number, openingHeight?: number) => {
+		if (openingHeight !== undefined) openingDockReserve.current = openingHeight;
+		setDockReserve(current);
+	}, []);
+	// Only persist a size-only change on departure. Typing and dock resizing
+	// shouldn't serialize the transcript on every measurement.
+	useLayoutEffect(() => () => {
+		const saved = getCachedChatTail(chatId);
+		if (saved && saved.dockReserve !== openingDockReserve.current) {
+			cacheChatTail(chatId, { ...saved, dockReserve: openingDockReserve.current });
+		}
+	}, [chatId]);
 	useEffect(() => {
-		if (canonicalMessages.length === 0) return;
 		cacheChatTail(chatId, {
-			id: chatId,
-			title: titleText,
-			kind,
-			messages: canonicalMessages.slice(-48),
-			totalMessages: totalMessageCount,
-			omittedViewGroups,
-			truncated: hasEarlierMessages,
-			initialPhase: sessionStartPhase,
-			tree: serverPlanTree,
-			pricing,
-			turnInFlight: busy,
+			id: chatId, title: titleText, kind, messages: cachedTail.messages,
+			totalMessages: totalMessageCount, omittedViewGroups: omittedViewGroups + cachedTail.omittedViewGroups,
+			truncated: hasEarlierMessages || cachedTail.truncated, initialPhase: cachedTail.startPhase,
+			tree: planTree, pricing, turnInFlight: busy, dockReserve: openingDockReserve.current,
 		});
-	}, [chatId, titleText, kind, canonicalMessages, totalMessageCount, omittedViewGroups, hasEarlierMessages, sessionStartPhase, serverPlanTree, pricing, busy]);
+	}, [chatId, titleText, kind, cachedTail, totalMessageCount, omittedViewGroups, hasEarlierMessages, planTree, pricing, busy]);
 
 	const handleOpenPlan = useCallback(() => setPlanOpen(true), []);
 	const handleRetryMalformed = useCallback((malformed: { messageId: string; contentIndex: number; toolCallId: string }) => {
@@ -2226,6 +2287,7 @@ export function Chat({
 	usePluginShortcutPage(`/chat/${encodeURIComponent(chatId)}`, captureActionContext);
 
 	return (
+		<SessionImageChatId.Provider value={chatId}>
 		<ChatActionsContext.Provider
 			value={{
 				chatId,
@@ -2306,76 +2368,15 @@ export function Chat({
 							<div className="hidden sm:block sm:min-w-4 sm:flex-1" aria-hidden="true" />
 						</>
 					) : (
-					<>
-						<Hint
-							// F2 renames (registry) — surfaced on the hover.
-							label="Rename session"
-							action="rename-session"
-							side="bottom"
-						>
-<button
-							type="button"
-														onClick={() => {
-								setTitleDraft(titleText);
-								setRenaming(true);
-							}}
-							title={titleText}
-							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 min-w-0 flex-1 shrink cursor-text truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-lg sm:text-3xl tracking-tight transition-colors hover:bg-accent"
-						>
-							{titleText}
-							</button>
-						</Hint>
-							{/* flex-1 spacer: keeps the chips at the right edge AND stays a
-							    drag surface (no carve-out) — the freed bar is grippable. */}
-							<div className="hidden sm:block sm:min-w-4 sm:flex-1" aria-hidden="true" />
-					</>
+						<SessionTitle title={titleText} onRename={() => {
+							setTitleDraft(titleText);
+							setRenaming(true);
+						}} />
 					)}
-					<ConnectionStatusPill className="lh-no-drag inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-card/90 px-2 py-0.5 text-xs text-muted-foreground" />
-					{/* The plan chip (owner, plan-placement round): session-level
-					    structure beside the phase chip — access to the full-DAG popup
-					    at every width; the marginalia is the wide-screen glance view. */}
-					{planTree && (
-						<Hint label="Open the full plan" side="bottom">
-<button
-							type="button"
-							data-testid="plan-chip"
-							aria-label="Open the full plan"
-							onClick={(e) => {
-								blurAfterPointerClick(e);
-								setPlanOpen(true);
-							}}
-							className="lh-no-drag flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 max-md:min-h-9 max-md:min-w-9 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:border-border hover:text-foreground"
-						>
-							<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
-							<span className="hidden sm:inline">Plan</span>
-						</button>
-</Hint>
-					)}
-					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
-					    with uncovered vs the chunk threshold, pulses while a run is in
-					    flight, vanishes when the graph is off. Click → the exact
-					    numbers. Before the phase label — the chips cluster right. */}
-					{/* Practice (owner, 2026-10-04): the coverage ring hides —
-				    practice never extracts, so an ever-filling ring with no
-				    run behind it would lie. */}
-					{kind !== "practice" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
-					{/* Practice sessions: no phase arc — a quiet Practice tag
-					    instead of the phase chip. */}
-					{kind === "practice" ? (
-						<span
-							data-testid="phase-chip"
-							data-phase="practice"
-							aria-hidden="true"
-							className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
-						>
-							<DumbbellIcon className="size-3" />
-							Practice
-						</span>
-					) : (
-						<PhaseChip phase={phases.at(-1) ?? "probe"} />
-					)}
-					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
+					<SessionHeaderDetails kind={kind} phase={phases.at(-1) ?? "probe"} hasPlan={Boolean(planTree)} onOpenPlan={handleOpenPlan}
+						coverage={<CoverageRing chatId={chatId} refreshKey={coverageTick} />}
+						actions={<PluginSessionTopBarActions kind={kind === "practice" ? "practice" : "teaching"} readContext={actionContext}
+							captureContext={captureActionContext} refreshRef={refreshPluginActions} />} />
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={showAllMessages} />
@@ -2567,7 +2568,7 @@ export function Chat({
 					cliContextWindow={cliContextWindowOf(nativeMessages)}
 					pricing={pricing}
 					onOpenStatsDetail={syncTurns}
-					onReserve={setDockReserve}
+					onReserve={recordDockReserve}
 					dictation={dictation}
 					dictationDisabled={pluginOwnsDock && !pluginMicAvailable}
 					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
@@ -2707,7 +2708,7 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{planOpen && <PlanPopup messages={messages} tree={planTree} onClose={() => setPlanOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
@@ -2747,6 +2748,7 @@ export function Chat({
 			}}
 		/>
 		</ChatActionsContext.Provider>
+		</SessionImageChatId.Provider>
 	);
 }
 
@@ -2974,7 +2976,7 @@ export function DockOverlay({
 	onModelChange: (model: string | undefined) => void;
 	/** Reports the dock's settled height (block + gradient) — ChatView's
 	 *  dockReserve state feeds the transcript's spacer from it. */
-	onReserve: (h: number) => void;
+	onReserve: (height: number, openingHeight?: number) => void;
 	/** The plan marginalia's content (the bare diagram) — rendered only
 	 *  while a question owns the band. Null until a plan exists. */
 	plan?: React.ReactNode;
@@ -2996,7 +2998,7 @@ export function DockOverlay({
 	setupCta?: React.ReactNode;
 }) {
 	const controller = useOptionalInteractionLayers();
-	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
+	const { isAtBottom, scrollToBottom, stopScroll, scrollRef } = useStickToBottomContext();
 	// Render-fresh bottom state (flicker round): the arrival block below reads
 	// it DURING RENDER — the same value the after-paint effect used to read a
 	// frame too late. Assigned per render like the other refs below.
@@ -3195,15 +3197,36 @@ export function DockOverlay({
 	// practice problem owns the dock: shrinking flow space could pin a nearby
 	// learner back to the bottom. Composer mode may give space back.
 	const reserveRef = useRef(0);
+	// Hide may give back only the tail below the current viewport. Otherwise
+	// the browser clamps scrollTop and visibly moves the last lesson paragraphs.
+	const collapsedTailRef = useRef<{ contentHeight: number; dockHeight: number } | null>(null);
 	const offer = useCallback((blockH: number) => {
-		const next = blockH + GRADIENT_H;
-		if (next <= reserveRef.current + 0.5 && pendingRef.current && !manualCollapsedRef.current) return;
+		let next = blockH + GRADIENT_H;
+		const tail = collapsedTailRef.current;
+		const scroller = scrollRef.current;
+		if (tail && manualCollapsedRef.current && scroller && window.innerWidth < 768) {
+			tail.dockHeight = blockH;
+			// The scroll controller targets one pixel above the native maximum.
+			const visibleTail = Math.min(reserveRef.current, Math.ceil(scroller.scrollTop + scroller.clientHeight + 1 - tail.contentHeight));
+			if (visibleTail > next) next = visibleTail;
+			else collapsedTailRef.current = null;
+		} else {
+			collapsedTailRef.current = null;
+		}
+		// Reopening a Check uses the invitation's natural size, even when the live
+		// scroller must retain a larger spacer to keep a paragraph in place.
+		const opensInThisLayout = requiresRevealRef.current ? !expandedRef.current && !revealedRef.current : expandedRef.current;
+		const openingHeight = opensInThisLayout ? blockH + GRADIENT_H : undefined;
+		if (next <= reserveRef.current + 0.5 && pendingRef.current && !manualCollapsedRef.current) {
+			if (openingHeight !== undefined) onReserve(reserveRef.current, openingHeight);
+			return;
+		}
 		// Stamp growth at the source, including child-only field resizes, so
 		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
 		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
 		reserveRef.current = next;
-		onReserve(next);
-	}, [onReserve]);
+		onReserve(next, openingHeight);
+	}, [onReserve, scrollRef]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:
@@ -3293,23 +3316,30 @@ export function DockOverlay({
 			expandIntentRef.current = false;
 		});
 	};
+	const quizDock = pending?.tool === "quiz" || pending?.tool === "explain" || Boolean(pluginQuestion);
 	const expandAndReveal = () => {
 		manualCollapsedRef.current = false;
+		// The mobile question opens over the lesson. Release the resize spring
+		// before growing the spacer, so the reader can scroll there at will.
+		const keepReadingPosition = window.innerWidth < 768 && quizDock;
+		if (keepReadingPosition) stopScroll();
 		setRevealed(true); // the teach-check invitation was accepted (W5)
 		setExpanded(true);
-		void suppressFoldDuringReveal();
+		if (!keepReadingPosition) void suppressFoldDuringReveal();
 	};
 	const collapseDock = useCallback(() => {
 		manualCollapsedRef.current = true;
+		const scroller = scrollRef.current;
+		if (quizDock && scroller && window.innerWidth < 768) {
+			stopScroll();
+			collapsedTailRef.current = { contentHeight: scroller.scrollHeight - reserveRef.current, dockHeight: 0 };
+		}
 		const active = document.activeElement;
 		if (active instanceof HTMLElement && blockRef.current?.contains(active)) {
 			active.blur();
 		}
-		// Release the tall expanded bottom spacer so the lesson transcript immediately
-		// reappears above the collapsed bar instead of leaving empty black spacer void.
-		reserveRef.current = 0;
 		setExpanded(false);
-	}, []);
+	}, [scrollRef, stopScroll, quizDock]);
 	const expandAndRevealRef = useRef(expandAndReveal);
 	expandAndRevealRef.current = expandAndReveal;
 
@@ -3426,6 +3456,8 @@ export function DockOverlay({
 		ro.observe(el);
 		const onScroll = () => {
 			if (!pendingRef.current) return;
+			const tail = collapsedTailRef.current;
+			if (tail && tail.dockHeight > 0) offer(tail.dockHeight);
 			// Resize mute (owner, resize round): a geometry change re-clamps
 			// scrollTop and the browser emits the clamp as a scroll event —
 			// reading the transient position folded the box to the bar for a
@@ -3459,7 +3491,7 @@ export function DockOverlay({
 			ro.disconnect();
 			el.removeEventListener("scroll", onScroll);
 		};
-	}, [scrollRef, scrollToBottom]);
+	}, [scrollRef, scrollToBottom, offer]);
 
 	// The settled block height (gradient excluded), offered to the spacer.
 	// Only ever called with NATURAL heights — never the animated mid-morph

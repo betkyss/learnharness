@@ -57,11 +57,12 @@ interface ChatCacheEntry {
 	size: number;
 	ino: number;
 	summary: ChatSummary | null;
+	hasPlan: boolean;
 	title: string;
 	extractions: ExtractionRunUsage[];
 }
 
-const CHAT_CACHE_SYMBOL = Symbol.for("learnharness.chatSummaryCache");
+const CHAT_CACHE_SYMBOL = Symbol.for("learnharness.chatSummaryCache.v2");
 interface ChatSummaryCacheState {
 	entries: Map<string, ChatCacheEntry>;
 	hits: number;
@@ -102,6 +103,7 @@ function buildCacheEntry(record: ChatRecord, stat: { mtimeMs: number; size: numb
 		size: stat.size,
 		ino: stat.ino,
 		summary,
+		hasPlan: Boolean(record.tree),
 		title: record.title ?? record.id,
 		extractions: extractions?.length ? [...extractions] : [],
 	};
@@ -195,11 +197,13 @@ function getChat(id: string): ChatRecord | null {
 	return parsed as ChatRecord;
 }
 
-function listChats(): ChatSummary[] {
+function listChats(options?: { includePlan?: boolean }): (ChatSummary & { hasPlan?: boolean })[] {
 	return readCachedEntries()
-		.map((entry) => entry.summary)
-		.filter((s): s is ChatSummary => s !== null)
-		.map(cloneSummary)
+		.flatMap(({ summary, hasPlan }) => {
+			if (!summary) return [];
+			const item = cloneSummary(summary);
+			return [options?.includePlan ? { ...item, hasPlan } : item];
+		})
 		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 

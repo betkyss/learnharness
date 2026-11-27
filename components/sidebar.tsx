@@ -1,8 +1,9 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useOptimistic, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { SessionPending } from "./session-pending";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
@@ -27,7 +28,7 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
-import { canSpeculativelyPrefetch, getSwrData, prefetchChatTail, setSwrData, SWR_KEYS } from "@/components/client-swr";
+import { canSpeculativelyPrefetch, getSwrData, prefetchChatTail, setSwrData, SWR_KEYS, useCachedChatList } from "@/components/client-swr";
 import { PluginWidgets } from "@/components/plugins";
 import { PluginSidebarActions } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
@@ -235,7 +236,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	return (
 		<SidebarContext.Provider value={{ open: narrow ? (!IS_ELECTRON && drawerOpen) : open, toggle, overlay: narrow && !IS_ELECTRON, openOverlay: () => setDrawerOpen(true), close: () => setDrawerOpen(false) }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
-			<div className={cn("lh-app-root flex h-[var(--vvh,var(--lh-app-height,100dvh))]", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform]")}>{children}</div>
+			<div className={cn("lh-app-root flex h-[var(--vvh,var(--lh-app-height,100dvh))]", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform,translate]")}>{children}</div>
 		</SidebarContext.Provider>
 	);
 }
@@ -496,18 +497,17 @@ export function shouldSkipTurnSettledRefresh(
 export type SessionKindFilter = "teach" | "all" | "practice";
 const KIND_FILTER_KEY = "lh:session-kind-filter";
 
-function SessionsSidebar() {
+function setChats(value: ChatListItem[] | ((previous: ChatListItem[] | null) => ChatListItem[] | null)) {
+	const previous = getSwrData<ChatListItem[]>(SWR_KEYS.chats) ?? null;
+	const next = typeof value === "function" ? value(previous) : value;
+	if (next && next !== previous) setSwrData(SWR_KEYS.chats, next);
+}
+
+function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem) => void }) {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
 	const { open, toggle, overlay, close } = useSidebar();
-	const [chats, setChats] = useState<ChatListItem[] | null>(() => getSwrData<ChatListItem[]>(SWR_KEYS.chats) ?? null);
-	const updateChats = useCallback((updater: ChatListItem[] | null | ((prev: ChatListItem[] | null) => ChatListItem[] | null)) => {
-		setChats((prev) => {
-			const next = typeof updater === "function" ? updater(prev) : updater;
-			if (next) setSwrData(SWR_KEYS.chats, next, { persist: true });
-			return next;
-		});
-	}, []);
+	const chats = useCachedChatList() ?? null;
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
 	useEffect(() => {
@@ -576,14 +576,14 @@ function SessionsSidebar() {
 		try {
 			const res = await fetch("/api/chats", { cache: "no-store" });
 			const d = (await res.json()) as { chats: ChatListItem[] };
-			updateChats(d.chats);
+			setChats(d.chats);
 		} catch {
 			// a transient failure keeps the last snapshot
 			setChats((prev) => prev ?? []);
 		} finally {
 			refreshInFlightRef.current = false;
 		}
-	}, [updateChats]);
+	}, []);
 
 	// Lightweight prefetch (UX-3): warm /chat/new and top 4 visible recent
 	// sessions (route chunk + tail JSON) when sidebar opens or on pointerDown,
@@ -913,7 +913,7 @@ function SessionsSidebar() {
 							onOpen={() => {
 								setKbdIndex(null);
 								if (overlay) close();
-								router.push(`/chat/${c.id}`);
+								onOpenSession(c);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
 						/>
@@ -971,7 +971,8 @@ function SessionsSidebar() {
 				overlay
 					? cn(
 						"fixed inset-0 z-40 w-full",
-						open ? "translate-x-0 visible pointer-events-auto" : "-translate-x-full invisible pointer-events-none",
+						"motion-reduce:duration-0",
+						open ? "translate-x-0 pointer-events-auto" : "-translate-x-full pointer-events-none",
 					)
 					: open
 						? "w-72"
@@ -1095,7 +1096,8 @@ function SessionsSidebar() {
 									const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
 									if (!target) return;
 									e.preventDefault();
-									router.push(`/chat/${target.id}`);
+									if (overlay) close();
+									onOpenSession(target);
 									setKbdIndex(null);
 									e.currentTarget.blur();
 								}
@@ -1373,6 +1375,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
    const touch = event.touches[0]!;
    const isOpen = openRef.current;
    if (!isOpen) {
+    if (event.target instanceof Element && event.target.closest("[data-sidebar-swipe-ignore]")) return;
     const hasModal = Boolean(document.querySelector('[role="dialog"]:not([data-session-sidebar])'));
     if (!shouldStartEdgeSidebarSwipe({ clientX: touch.clientX, overlay: true, open: false, hasModalDialog: hasModal })) return;
     gesture = { mode: "open", startX: touch.clientX, startY: touch.clientY, startTime: Date.now(), lastX: touch.clientX, lastY: touch.clientY, locked: false };
@@ -1466,13 +1469,47 @@ export function AppShell({ children }: { children: React.ReactNode }) {
  }, [open, overlay]);
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 	const pathname = usePathname();
+	const router = useRouter();
+	const [destination, setDestination] = useOptimistic<ChatListItem | null>(null);
+	const [arrival, setArrival] = useState<ChatListItem | null>(null);
+	const routeContent = useRef<HTMLDivElement>(null);
+	const preview = destination ?? (arrival && pathname === `/chat/${encodeURIComponent(arrival.id)}` ? arrival : null);
+	// The URL can commit a frame before Next inserts the destination content.
+	// Keep the same preview through that empty interval, including on slower phones.
+	useLayoutEffect(() => {
+		const root = routeContent.current;
+		if (!arrival || destination || !root) return;
+		const reveal = () => {
+			if (!preview || root.querySelector(":scope > :not(script, style, link, template, [hidden])")) {
+				setArrival(null);
+				return true;
+			}
+			return false;
+		};
+		if (reveal()) return;
+		const observer = new MutationObserver(reveal);
+		observer.observe(root, { childList: true, attributes: true, subtree: true, attributeFilter: ["hidden"] });
+		return () => observer.disconnect();
+	}, [arrival, destination, preview]);
+	const openSession = (chat: ChatListItem) => {
+		const href = `/chat/${encodeURIComponent(chat.id)}`;
+		startTransition(() => {
+			const next = pathname === href ? null : chat;
+			setDestination(next);
+			setArrival(next);
+			router.push(href);
+		});
+	};
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
 			<InteractionLayersProvider><SettingsDialogProvider>
 				{overlay && open && <button type="button" tabIndex={-1} aria-label="Close sidebar backdrop" onClick={close} className="fixed inset-0 z-40 bg-background/70" />}
-				<SessionsSidebar />
-				<div inert={overlay && open} className="relative isolate h-full min-w-0 flex-1"><FilePathDropZone className="h-full" onContentRoot={setContentRoot}>{children}</FilePathDropZone></div>
+				<SessionsSidebar onOpenSession={openSession} />
+				<div inert={overlay && open} className="relative isolate h-full min-w-0 flex-1"><FilePathDropZone className="h-full" onContentRoot={setContentRoot}>
+					{preview && <div className="absolute inset-0 z-10 bg-background"><SessionPending key={preview.id} id={preview.id} selection={preview} /></div>}
+					<div ref={routeContent} inert={Boolean(preview)} className="h-full">{destination ? null : children}</div>
+				</FilePathDropZone></div>
 				{/* The single document-level keydown listener (keyboard wave A) —
 				    after the content in the tree, but it's window-level so order only
 				    matters for the events it dispatches, never for DOM priority. */}

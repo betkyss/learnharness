@@ -7,8 +7,9 @@ import { parseSettingsBody, parseAgentSettingsBody, parseModelsSettingsBody } fr
 import { chatGPTPayload } from "../src/agent/chatgpt-stream.ts";
 
 test("speed restrictions use both subscription provider and exact model ID", () => {
-	for (const id of ["gpt-6-astra", "gpt-6.1-sol"]) {
+	for (const id of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]) {
 		assert.deepEqual(supportedModelSpeeds("chatgpt", id), ["standard", "fast", "ultrafast"]);
+		assert.equal(resolveModelSpeed("chatgpt", id), "standard");
 		assert.equal(resolveModelSpeed("chatgpt", id, "ultrafast"), "ultrafast");
 	}
 	assert.deepEqual(supportedModelSpeeds("chatgpt", "gpt-5"), ["standard", "fast"]);

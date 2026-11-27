@@ -10,6 +10,7 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 import { AgentSection } from "../components/settings/agent-section.tsx";
 import { providerKeyLabel, classifyKeys } from "../components/settings/keys-section.tsx";
 import { useModelCatalog } from "../components/model-catalog.ts";
+import { _resetSwrCacheForTests } from "../components/client-swr.ts";
 import { notifySettingsSaved } from "../components/settings-signal.ts";
 import { useModelSetup, savedSlotsConfigured, selectedModelUnavailable, openModelPicker } from "../components/setup-cta.tsx";
 import { StatsBar } from "../components/stats-bar.tsx";
@@ -67,6 +68,7 @@ async function warm(body = catalog()) { await render(<Reader />); await answer(0
 
 afterEach(async () => {
 	await act(async () => root?.unmount()); host?.remove(); root = undefined; host = undefined;
+	_resetSwrCacheForTests();
 	globalThis.fetch = originalFetch;
 });
 
@@ -374,4 +376,13 @@ test("OpenCode's saved shared credential names both Pi providers without changin
 	assert.equal(providerKeyLabel("OPENCODE_API_KEY", [...providers].reverse()), "OpenCode (Zen / Go)");
 	assert.equal(providerKeyLabel("FIXTURE_KEY", [provider]), "Fixture");
 	assert.equal(classifyKeys([{ id: "OPENCODE_API_KEY", info: null, present: true, masked: "…fake", source: "file", shadowedByEnv: false }], providers).addable.length, 0);
+});
+
+test("a saved regional Qwen key names both plans that can still use it", () => {
+	const legacyEnvVar = "QWEN_TOKEN_PLAN_CN_API_KEY";
+	const providers = [
+		{ id: "qwen-token-plan-cn", envVar: "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", label: "Qwen Token Plan Team CN", legacyEnvVar },
+		{ id: "qwen-token-plan-individual-cn", envVar: "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", label: "Qwen Token Plan Individual CN", legacyEnvVar },
+	];
+	assert.equal(providerKeyLabel(legacyEnvVar, providers), "Qwen Token Plan Team CN / Qwen Token Plan Individual CN");
 });

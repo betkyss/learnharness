@@ -96,3 +96,20 @@ test("PERF-4: refreshConnectionCatalog serves fresh TTL hits without IPC, revali
  await forced;
  assert.equal(chatGPTModels()[0]?.name, "Forced Model");
 });
+
+test("the account chooses which GPT-6.2 models appear with bundled Responses capabilities", async () => {
+ for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+  const refresh = refreshConnectionCatalog("chatgpt", { force: true });
+  reply(pending.at(-1), { ...value("B", 13, "B", 3), models: [{ id, name: "Account model" }] });
+  await refresh;
+  assert.deepEqual(chatGPTModels().map(m => m.id), [id]);
+  const upstream = piModels().getModel("openai", id);
+  const [subscription] = chatGPTModels();
+  assert(upstream && subscription);
+  assert.equal(subscription.api, "openai-responses");
+  assert.equal(subscription.contextWindow, upstream.contextWindow);
+  assert.equal(subscription.maxTokens, upstream.maxTokens);
+  assert.deepEqual(subscription.input, upstream.input);
+  assert.deepEqual(subscription.thinkingLevelMap, upstream.thinkingLevelMap);
+ }
+});

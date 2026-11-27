@@ -393,8 +393,8 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 	// rows match the session rows' hover. Empty means empty: the header sits
 	// alone (the cost span is population, not decoration).
 	return (
-		<section data-testid="activity-section" className="border-t border-border px-3 pb-3 pt-2">
-			<div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-widest text-muted-foreground/70">
+		<section data-testid="activity-section" className="border-t border-border px-3 pb-3 pt-2 max-md:pb-2">
+			<div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-widest text-muted-foreground/70 max-md:mb-0.5 max-md:last:mb-0">
 				<ActivityIcon className="size-3" />
 				Background agents
 				{blobs.length > 0 && (

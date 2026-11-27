@@ -31,6 +31,14 @@ test("native text and steer inputs accept image-only explicit data but never inf
 	assert.deepEqual(inputAppends({ messages: [] }, parsed)[0]!.content, [image]);
 });
 
+test("creates a learner image message on a LAN HTTP origin", (t) => {
+	const lanCrypto = { getRandomValues: crypto.getRandomValues.bind(crypto) };
+	t.mock.getter(globalThis, "crypto", () => lanCrypto);
+	const message = newUserMessage("Diagram", [image]);
+	assert.match(message.id, /^msg_[a-z0-9]+_[a-f0-9]{8}$/);
+	assert.deepEqual(message.content, [{ type: "text", text: "Diagram" }, image]);
+});
+
 test("builtin images require exact occurrence while legacy text answers remain compatible", () => {
 	const answer = { ...dismissedAnswer("ask", "Why?"), images: { answer: [image], thinking: [] } };
 	assert.throws(() => parseChatInput({ type: "answer", toolCallId: "call", answer }));

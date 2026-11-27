@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatSettings, ModelCatalogEntry, ModelCatalogResponse, ModelsSettings, UserSettings } from "@/src/core";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { prettyModel } from "@/components/usage-format";
@@ -54,15 +54,17 @@ export function useSessionModelState({
 	onSaved?: () => void;
 }) {
 	const { catalog, refresh } = useModelCatalog();
-	const [models, setModels] = useState<ModelsSettings | undefined>(
-		() => getSwrData<SettingsApiPayload>(SWR_KEYS.settings)?.settings?.models ?? undefined,
-	);
+	const [models, setModels] = useState<ModelsSettings>();
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
-	const [session, setSession] = useState<{ settings?: ChatSettings } | undefined>(() =>
-		chatId ? getSwrData<{ settings?: ChatSettings }>(SWR_KEYS.chatSettings(chatId)) : undefined,
-	);
+	const [session, setSession] = useState<{ settings?: ChatSettings }>();
 	const [error, setError] = useState<string | null>(null);
+
+	// Hydrate the same markup as the server, then restore the saved selection before paint.
+	useLayoutEffect(() => {
+		setModels(getSwrData<SettingsApiPayload>(SWR_KEYS.settings)?.settings?.models);
+		setSession(chatId ? getSwrData<{ settings?: ChatSettings }>(SWR_KEYS.chatSettings(chatId)) : undefined);
+	}, [chatId]);
 
 	const readRecord = useCallback((force = false) => {
 		if (chatId) {

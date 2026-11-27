@@ -60,7 +60,7 @@ export interface ChatStore {
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): ChatRecord | null;
 	/** All sessions, newest activity first (the sidebar's list view). */
-	listChats(): ChatSummary[];
+	listChats(options?: { includePlan?: boolean }): (ChatSummary & { hasPlan?: boolean })[];
 	/** Cached extraction-run usage per session for graph cost summaries. */
 	listChatExtractions?(): Array<{ id: string; title: string; extractions: ExtractionRunUsage[] }>;
 	/** Persist the full native message list (the record IS the agent

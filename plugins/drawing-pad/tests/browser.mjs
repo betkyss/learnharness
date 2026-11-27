@@ -235,18 +235,51 @@ try {
   await page.focus(".drawing-pad-viewport"); await page.keyboard.down("Control"); await page.keyboard.press("z"); await page.keyboard.up("Control"); assert.equal(await ink(), 0);
   group("whole-stroke erase, full erasure sends nothing, Undo and local keyboard Undo");
 
-  await button("Pen"); const beforeTouch = await ink();
-  await run(() => { const canvas = document.querySelector(".drawing-pad-ink"), rect = canvas.getBoundingClientRect();
-    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 900, pointerType: "touch", button: 0, buttons: 1, pressure: .8, clientX: rect.x + 100, clientY: rect.y + 100 })); });
-  assert.equal(await ink(), beforeTouch);
-  await page.mouse.click(700, 700, { button: "right" }); assert.equal(await ink(), beforeTouch);
-  const cdp = await page.createCDPSession(); const box = await (await page.$(".drawing-pad-ink")).boundingBox();
+  const cdp = await page.createCDPSession();
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const fingerDrag = async (x, y, dx, dy) => {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + dx, y: y + dy }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  // Safari draws to a 2D context without exposing the context-loss query.
+  await run(() => {
+    window.fixture.contextLossQuery = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "isContextLost");
+    delete CanvasRenderingContext2D.prototype.isContextLost;
+  });
+  for (const kind of ["teaching", "practice"]) {
+    await call("navigate", `finger-${kind}`, kind, kind === "teaching" ? question : { type: "text" }); await open();
+    const box = await (await page.$(".drawing-pad-ink")).boundingBox();
+    const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+    await fingerDrag(x, y, 90, 20);
+    const drawn = await ink(); assert.ok(drawn > 0, `${kind}: a finger draws a stroke`);
+    await button("Eraser"); await fingerDrag(x, y, 90, 20); assert.equal(await ink(), 0);
+    await button("Undo"); assert.equal(await ink(), drawn);
+    await button("Hand");
+    const reference = await referenceMetrics(); await fingerDrag(x, y, 40, -20);
+    if (kind === "teaching") {
+      const panned = await referenceMetrics();
+      assert.equal(panned.centerOffset, reference.centerOffset + 40);
+      assert.equal(panned.bottomGap, reference.bottomGap + 20);
+    }
+    await close(); await call("setInput", { type: "text" });
+    const message = await call("submit");
+    assert.equal(message.type, "text"); assert.equal(message.content.text, "message");
+    assert.equal(images(message).length, 1); assert.equal(images(message)[0].mimeType, "image/png");
+    assert.equal(images(await call("submit")).length, 0);
+  }
+  await run(() => { Object.defineProperty(CanvasRenderingContext2D.prototype, "isContextLost", window.fixture.contextLossQuery); });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  group("finger Pen, Eraser, Undo and Hand; ordinary teaching and practice submissions each carry one PNG");
+  await call("navigate", "teach", "teaching", question); await open(); await button("Pen");
+  const beforeTouch = await ink(); await page.mouse.click(700, 700, { button: "right" }); assert.equal(await ink(), beforeTouch);
+  const box = await (await page.$(".drawing-pad-ink")).boundingBox();
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 150, y: box.y + 300, pointerType: "pen", force: 0 });
   await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: box.x + 150, y: box.y + 300, button: "left", buttons: 1, pointerType: "pen", force: .8 });
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 350, y: box.y + 350, buttons: 1, pointerType: "pen", force: .8 });
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: box.x + 350, y: box.y + 350, button: "left", pointerType: "pen", force: 0 });
   assert.ok(await ink() > beforeTouch); await cdp.detach();
-  group("touch and stationary right-click add no ink; browser-generated pressure-pen input draws");
+  group("stationary right-click adds no ink; browser-generated pressure-pen input draws");
 
   await button("Clear"); await stroke(); const originalPen = await ink();
   await run(() => document.querySelector(".drawing-pad-ink").addEventListener("pointerdown", event => { window.fixture.lastPenId = event.pointerId; }, { once: true }));

@@ -230,11 +230,10 @@ test("all worker roles and foreground preserve subscription speed through real a
  const oldConsent = status.allowBackgroundUse;
  try {
   status.allowBackgroundUse = true;
-  const sol = piModels().getModel("openai", "gpt-6.1-sol")!;
-  const astra = piModels().getModel("openai", "gpt-6-astra")!;
-  accountModels = [model, sol, astra].map(m => ({ id: m.id, name: m.name }));
-  await refreshChatGPTModels([model, sol, astra] as Model<"openai-responses">[]);
-  for (const selected of [sol, astra]) for (const [speed, tier] of [["standard", "default"], ["fast", "priority"], ["ultrafast", "ultrafast"]] as const) {
+  const supported = ["gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra"].map(id => piModels().getModel("openai", id)!);
+  accountModels = [model, ...supported].map(m => ({ id: m.id, name: m.name }));
+  await refreshChatGPTModels([model, ...supported] as Model<"openai-responses">[]);
+  for (const selected of supported) for (const [speed, tier] of [["standard", "default"], ["fast", "priority"], ["ultrafast", "ultrafast"]] as const) {
    requests = []; responseEvents = [complete()];
    const pin = { model: { provider: "chatgpt", id: selected.id }, speed, thinkingLevel: "low" as const };
    const record = { version: 1, models: { strong: pin, cheap: pin, vision: pin } };
@@ -248,11 +247,17 @@ test("all worker roles and foreground preserve subscription speed through real a
     assert.equal(requests.length - before, 2, "tool continuation must make a second request");
     assert.equal(requests[before]!.body.service_tier, tier);
     assert.equal(requests.at(-1)!.body.service_tier, tier, `${role} ${selected.id} ${speed}`);
+    assert.equal(requests.at(-1)!.body.model, selected.id);
     assert.equal(requests.at(-1)!.body.reasoning.effort, "low");
     assert.equal(requests.at(-1)!.authorization, "Bearer scratch-oauth-only");
    }
    const engine = piEngineForSpec({ provider: "chatgpt", id: selected.id, speed, thinkingLevel: "low" }, false);
-   await engine.streamFn(engine.model, context(), { onPayload: raw => ({ ...raw as object, service_tier: "caller-forged" }) }).result();
+   const before = requests.length;
+   const foreground = await engine.streamFn(engine.model, context(), { onPayload: raw => ({ ...raw as object, service_tier: "caller-forged" }) }).result();
+   assert.equal(foreground.stopReason, "stop");
+   assert.equal(requests.length, before + 1);
+   assert.equal(requests.at(-1)!.authorization, "Bearer scratch-oauth-only");
+   assert.equal(requests.at(-1)!.body.model, selected.id);
    assert.equal(requests.at(-1)!.body.service_tier, tier);
   }
  } finally {

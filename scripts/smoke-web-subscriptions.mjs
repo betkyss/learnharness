@@ -16,14 +16,10 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
 const { SCOPES } = require("../electron/chatgpt.cjs");
 const sdk = (file) => import(pathToFileURL(path.join(ROOT, "node_modules/@earendil-works/pi-ai/dist", file)));
-const { createModels } = await sdk("index.js");
-const { builtinProviders } = await sdk("providers/all.js");
 const { githubCopilotProvider } = await sdk("providers/github-copilot.js");
-const models = createModels();
-for (const provider of builtinProviders()) models.setProvider(provider);
-const model = models.getModels("openai").find((entry) => entry.api === "openai-responses");
+const chatGPTModelIds = ["gpt-6.2-sol", "gpt-6.2-astra"];
 const copilot = githubCopilotProvider().getModels()[0];
-assert(model && copilot, "Installed SDK catalogs required.");
+assert(copilot, "Installed Copilot catalog required.");
 
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), "lh-web-runtime-"));
 await fs.chmod(profile, 0o700);
@@ -33,7 +29,7 @@ const preload = path.join(profile, "offline-fetch.mjs");
 await fs.writeFile(preload, `const original = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
  const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
- if (url.href === 'https://api.openai.com/v1/models') return Response.json({ models: [{ slug: ${JSON.stringify(model.id)}, display_name: 'Offline fixture ChatGPT', visibility: 'list' }] });
+ if (url.href === 'https://api.openai.com/v1/models') return Response.json({ models: ${JSON.stringify(chatGPTModelIds)}.map(slug => ({ slug, display_name: slug, visibility: 'list' })) });
  if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return original(input, init);
  throw new Error('Offline subscription gate forbids external network: ' + url.origin + url.pathname);
 };\n`, { mode: 0o600 });
@@ -74,14 +70,22 @@ async function run(mode) {
 			child.stdout.on("data", receive); child.stderr.on("data", receive);
 			child.once("error", reject); child.once("exit", (code) => reject(new Error(`Next ${mode} exited ${code}.`)));
 		}), 60000, `Next ${mode} readiness timeout.`);
-		const request = (url, command) => fetch(origin + url, {
-			...(command ? { method: "POST", body: JSON.stringify(command) } : {}),
+		const request = (url, command, method = "POST") => fetch(origin + url, {
+			...(command ? { method, body: JSON.stringify(command) } : {}),
 			headers: { origin, "sec-fetch-site": "same-origin", "x-learnharness-subscriptions": "1", "content-type": "application/json" },
 			signal: AbortSignal.timeout(60000),
 		});
 		// Controls have not been imported through an HTTP request yet.
-		const catalog = (await (await request("/api/models")).json()).providers;
-		for (const id of ["chatgpt", "github-copilot-subscription", "xai-subscription"]) assert(catalog.find((provider) => provider.id === id)?.keyPresent, `${mode}: cold ${id} unavailable.`);
+		const catalog = await (await request("/api/models")).json();
+		for (const id of ["chatgpt", "github-copilot-subscription", "xai-subscription"]) assert(catalog.providers.find((provider) => provider.id === id)?.keyPresent, `${mode}: cold ${id} unavailable.`);
+		const offered = catalog.models.filter(model => model.provider === "chatgpt");
+		assert.deepEqual(offered.map(model => model.id), chatGPTModelIds);
+		for (const model of offered) {
+			assert.deepEqual(model.supportedSpeeds, ["standard", "fast", "ultrafast"]);
+			const strong = { model: { provider: "chatgpt", id: model.id }, speed: "ultrafast" };
+			assert.equal((await request("/api/settings/models", { strong }, "PUT")).status, 200);
+			assert.deepEqual((await (await request("/api/settings")).json()).settings.models.strong, strong);
+		}
 		let state = await (await request("/api/subscriptions")).json();
 		assert.equal(state.chatgpt.accounts[0].email, "fixture@example.invalid"); assert.equal(state.native.length, 2);
 		for (const secret of ["fixture-chatgpt-access", "fixture-chatgpt-refresh", "fixture-id-token", "fixture-xai-access", "fixture-refresh"]) assert(!JSON.stringify(state).includes(secret));
