@@ -1072,6 +1072,19 @@ html:not(.lh-electron) .lh-floating-header {
 		max-height: 6.5rem;
 		overflow-y: auto;
 	}
+	html:not(.lh-electron) [data-testid="side-thread-input"] {
+		font-size: max(16px, var(--lh-prose-size));
+		max-height: min(6.5rem, calc(var(--vvh, 100dvh) / 3));
+		overflow-y: auto;
+	}
+	/* Supersede the inline anchor/drag coordinates while the keyboard covers
+	   the lesson. Align the panel's bottom with the panned visual viewport. */
+	html[data-keyboard-open="true"]:not(.lh-electron) [data-testid="side-thread-popover"] {
+		top: calc(var(--vv-top, 0px) + var(--vvh) - 8px) !important;
+		bottom: auto !important;
+		max-height: calc(var(--vvh) - 16px) !important;
+		translate: 0 -100%;
+	}
 	/* UX-1: crisp mobile touch responsiveness without WebKit gray tap flash. */
 	button, a, [role="button"] {
 		-webkit-tap-highlight-color: transparent;

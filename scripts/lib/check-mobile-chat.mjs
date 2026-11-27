@@ -146,4 +146,76 @@ export async function checkMobileChat(page, predictionUrl) {
 	await checkPosition(hide);
 	await scrollBy(-350);
 	await checkPosition('[data-testid="question-dock-bar"]');
+	await checkPosition(hide);
+	await checkMobileSideQuestion(page);
+}
+
+export async function checkMobileSideQuestion(page) {
+	const input = '[data-testid="side-thread-input"]';
+	const draft = "Why does the surface get warmer? ".repeat(60) + "x".repeat(180);
+	const answer = "Absorbed light transfers energy to the surface.";
+	await page.setRequestInterception(true);
+	const reply = request => {
+		if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/side-chats")) return request.continue();
+		const { anchor, text } = JSON.parse(request.postData());
+		const thread = { id: "side_" + anchor.messageId, anchor, messages: [{ id: "ask", role: "user", text }] };
+		const frames = [
+			{ type: "snapshot", thread },
+			{ type: "text", text: answer },
+			{ type: "done", thread: { ...thread, messages: [...thread.messages, { id: "reply", role: "assistant", text: answer }] } },
+		];
+		return request.respond({ contentType: "application/x-ndjson", body: frames.map(event => JSON.stringify(event)).join("\n") });
+	};
+	page.on("request", reply);
+	try {
+		const entry = '[data-testid="side-conversation-button"]';
+		await page.$eval(entry, button => button.scrollIntoView({ block: "center" }));
+		await page.waitForFunction(selector => {
+			const button = document.querySelector(selector);
+			const rect = button.getBoundingClientRect();
+			return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+		}, {}, entry);
+		await page.tap(entry);
+		await page.waitForSelector(input, { visible: true });
+		// Safari shrinks and pans the visual viewport independently of the layout
+		// viewport. Send the resize event the keyboard normally produces on iOS.
+		await page.evaluate(() => {
+			Object.defineProperty(visualViewport, "height", { configurable: true, value: 375 });
+			Object.defineProperty(visualViewport, "offsetTop", { configurable: true, value: 20 });
+			visualViewport.dispatchEvent(new Event("resize"));
+		});
+		await page.focus(input);
+		await page.keyboard.sendCharacter(draft);
+		const geometry = await page.$eval(input, field => {
+			const bounds = field.closest('[role="dialog"]').getBoundingClientRect();
+			const input = field.getBoundingClientRect();
+			return {
+				inside: bounds.top >= visualViewport.offsetTop && bounds.bottom <= visualViewport.offsetTop + visualViewport.height,
+				fieldFits: input.top >= bounds.top && input.bottom <= bounds.bottom && input.left >= bounds.left && input.right <= bounds.right &&
+					field.scrollHeight > field.clientHeight && field.scrollWidth <= field.clientWidth + 1,
+				text: field.value,
+			};
+		});
+		assert.ok(geometry.inside, "the side conversation fits above the keyboard");
+		assert.ok(geometry.fieldFits, "the draft scrolls inside the side conversation");
+		assert.equal(geometry.text, draft);
+		await page.tap('[aria-label="Send side question"]');
+		await page.waitForSelector('[data-testid="side-helper-message"]');
+		const result = await page.$eval('[data-testid="side-helper-message"]', message => {
+			const bounds = message.closest("[data-side-scroll]").getBoundingClientRect();
+			const rect = message.getBoundingClientRect();
+			return { visible: rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1, text: message.textContent };
+		});
+		assert.equal(result.text, answer);
+		assert.ok(result.visible, "the complete side answer is visible after a long question");
+		assert.ok(await page.$eval(input, field => field === document.activeElement), "tapping Send keeps the keyboard on the side input");
+	} finally {
+		page.off("request", reply);
+		await page.setRequestInterception(false);
+		await page.evaluate(() => {
+			delete visualViewport.height;
+			delete visualViewport.offsetTop;
+			visualViewport.dispatchEvent(new Event("resize"));
+		});
+	}
 }

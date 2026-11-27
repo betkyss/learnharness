@@ -88,11 +88,25 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	}, [draft]);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
+	const followAnswer = useRef(true);
 	useEffect(() => { if (isInteractionScopeEligible(inputRef.current, controller)) inputRef.current?.focus({ preventScroll: true }); }, [state.mode, controller]);
+	useLayoutEffect(() => {
+		const scroll = scrollRef.current;
+		if (!scroll) return;
+		// A single long question can move the reply a screen away in one commit.
+		// On phones, use the reader's position from before the content grew.
+		const follow = isMobileSideThread() ? followAnswer.current : scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160;
+		if (follow) scroll.scrollTop = scroll.scrollHeight;
+	}, [state.messages, state.streamText, state.answering]);
 	useEffect(() => {
 		const scroll = scrollRef.current;
-		if (scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160) scroll.scrollTop = scroll.scrollHeight;
-	}, [state.messages, state.streamText]);
+		if (!scroll || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(() => {
+			if (isMobileSideThread() && followAnswer.current) scroll.scrollTop = scroll.scrollHeight;
+		});
+		observer.observe(scroll);
+		return () => observer.disconnect();
+	}, []);
 	const submit = async () => {
 		if (state.answering || !isInteractionScopeEligible(inputRef.current, controller)) return;
 		if (dictation?.active) await dictation.finish();
@@ -101,6 +115,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		// React commits its new prop. Never submit the pre-flush local text.
 		const sent = readDraft?.() ?? draftRef.current;
 		if (!sent.trim()) return;
+		followAnswer.current = true;
 		if (await onAsk(sent) && (readDraft?.() ?? draftRef.current) === sent) changeDraft("");
 	};
 	const last = state.messages.at(-1);
@@ -126,7 +141,11 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				</Button>
 				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}><X aria-hidden="true" /></Button>
 			</div>
-			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose">
+			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose"
+				onScroll={event => {
+					const scroll = event.currentTarget;
+					followAnswer.current = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 4;
+				}}>
 				{state.messages.map((message) => (
 					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
@@ -169,6 +188,9 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					</button></div>}
 					</div>
 					<button type="button" aria-label={state.answering ? "Stop side answer" : "Send side question"}
+						onPointerDown={event => {
+							if (event.pointerType === "touch" && isMobileSideThread() && document.activeElement === inputRef.current) event.preventDefault();
+						}}
 						disabled={!state.answering && !question.trim() && !dictation?.active} onClick={state.answering ? onStop : () => void submit()}
 						className={`flex size-9 shrink-0 items-center justify-center rounded-[10px] transition-colors ${state.answering ? "bg-secondary text-foreground hover:bg-accent" : "bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40"}`}>
 						{state.answering ? <Square aria-hidden="true" className="size-4" /> : <CornerDownLeft aria-hidden="true" className="size-5" />}
@@ -177,6 +199,10 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 			</div>
 		</div>
 	);
+}
+
+function isMobileSideThread() {
+	return !document.documentElement.classList.contains("lh-electron") && window.matchMedia?.("(max-width: 767px)").matches;
 }
 
 function anchorRect(anchor: SideThreadAnchor, composer: () => HTMLElement | null) {
