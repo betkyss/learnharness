@@ -1358,10 +1358,8 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.equal(await page.$eval('[data-smoke-question-rich]', node => node.dataset.smokeQuestionRich), predict.questionId);
 		assert.equal(await page.$eval('[data-smoke-question-rich]', node => node.dataset.immutable), "true", "Public rich-question mount receives immutable normalized context/input");
 		assert.equal(await page.$eval(questionEditor, node => !!node.closest("form")), false, "Plugin answer editing must sit outside the host submit form");
-		const toolbar = await page.$('[data-testid="stats-bar"]');
-		assert.ok(await page.$('[data-testid="stats-model"]'), "Host model control remains present");
-		assert.ok(await page.$('[data-testid="stats-thinking"]'), "Host model-thinking control remains present");
-		assert.ok(await page.$('[data-testid="dictation-toggle"]'), "Host microphone remains present");
+		await page.waitForSelector('[data-testid="mobile-session-settings-trigger"]', { visible: true });
+		await page.waitForSelector('[data-testid="plugin-question-dictation-toggle"]', { visible: true });
 		const draftText = "  exact offline answer\n\tsecond line  \n";
 		await page.locator(questionEditor).fill(draftText);
 		await page.$eval(questionEditor, node => node.setSelectionRange(3, 8));
@@ -1407,7 +1405,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.deepEqual(await editor.evaluate(node => ({ connected: node.isConnected, mount: node.dataset.mount, value: node.value, start: node.selectionStart, end: node.selectionEnd, publishes: node.dataset.publishes, active: node.dataset.active })), { connected: true, ...beforeFold, active: "false" }, "Folding retains the same controlled editor, draft and selection without onChange echo");
 		await page.locator('[data-testid="question-dock-bar"]').click();
 		await page.waitForSelector(`${questionEditor}:not(:disabled)`, { visible: true });
-		assert.equal(await toolbar.evaluate(node => node.isConnected), true, "Question fold/reveal must not replace the persistent host toolbar");
+		await page.waitForSelector('[data-testid="mobile-session-settings-trigger"]', { visible: true });
 		assert.deepEqual(await editor.evaluate(node => ({ mount: node.dataset.mount, value: node.value, start: node.selectionStart, end: node.selectionEnd, publishes: node.dataset.publishes })), beforeFold);
 		await editor.focus();
 		await editor.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
@@ -1458,7 +1456,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.deepEqual((await admissionCall("question-status")).counts, reviewed.counts);
 		assert.equal((await readQuestion()).messages.filter(message => message.details?.kind === "plugin-question").length, 1);
 		assert.equal(await editor.evaluate(node => !node.isConnected && node.dataset.aborted === "true" && node.dataset.disposes === "1"), true, "Terminal adoption disposes the exact editor lease once");
-		await editor.dispose(); await toolbar.dispose();
+		await editor.dispose();
 		await assertPrivateQuestionBoundary();
 		await screenshot("question-predict-reviewed");
 		evidence.questions.push({ label: "verbatim public-editor answer, separate host thinking, genuine native teacher review; stale terminal submission rejected without another turn", submittedInput, result: answers[0], provider: reviewed, staleSubmission: { status: staleAnswer.status, text: staleAnswerText } });
@@ -1475,8 +1473,8 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator('[data-testid="reading-thinking-field"] [contenteditable="true"]').fill(readingText);
 		await page.locator('[data-testid="teach-check-reveal"]').click();
 		await page.waitForSelector(`${questionEditor}:not(:disabled)`, { visible: true });
-		await page.waitForFunction(() => document.querySelector('[data-testid="dictation-toggle"]')?.disabled === true);
-		assert.equal(await page.$eval('[data-testid="dictation-toggle"]', node => node.getClientRects().length > 0), true, "Thinking-off editor without explicit appendTranscript keeps the host microphone visible but disabled");
+		await page.waitForFunction(() => document.querySelector('[data-testid="plugin-question-dictation-toggle"]')?.disabled === true);
+		assert.equal(await page.$eval('[data-testid="plugin-question-dictation-toggle"]', node => node.getClientRects().length > 0), true, "Thinking-off editor without explicit appendTranscript keeps the host microphone visible but disabled");
 		assert.equal(await page.$$eval(`${questionDock} [aria-label="Your thinking"]`, nodes => nodes.length), 0, "showThinking:false never invents a host thinking field");
 		assert.equal(await page.$eval('[data-testid="reading-thinking-field"] [contenteditable="true"]', node => node.textContent), readingText, "Reveal retains the distinct host reading channel");
 		await page.locator(questionEditor).fill("unsubmitted check draft");

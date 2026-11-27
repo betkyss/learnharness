@@ -7,22 +7,20 @@ import { DumbbellIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
 import { MinimalHome } from "@/components/minimal-home";
 import { SetupDialog } from "@/components/setup-dialog";
-import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
+import { NodePickerControl } from "@/components/composer-actions";
 import { Composer } from "@/components/composer";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
-import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
+import { joinDictation, useDictation } from "@/components/dictation";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
 import { preparePendingImages, stashOpeningImages, type PendingImage } from "@/components/mobile-image-attachments";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { SidebarToggle } from "@/components/sidebar";
-import { StatsBar } from "@/components/stats-bar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
 import { openingTextDraftKey, transferOpeningTextDraft } from "./text-draft-storage";
 import { useTextDraft } from "./use-text-draft";
-import type { TurnUsage } from "@/src/core";
 
 /**
  * Home — the knowledge graph is the main view, full-bleed edge to edge
@@ -265,14 +263,14 @@ export function Home({
 			    px-4) so nothing shifts when a session starts (owner). */}
 			<div data-home-dock="" className="pointer-events-none absolute inset-x-0 bottom-0 pb-2 md:pb-5">
 				<div className="pointer-events-auto mx-auto w-full max-w-(--lh-chat-max-width) px-3 md:px-4">
-					{/* Mobile-only compact Teach/Practice row directly above the single-row pill */}
-					<div className="mb-1.5 flex flex-wrap items-center gap-2 md:hidden" data-testid="home-mobile-mode-row">
-						<div className="flex items-center gap-0.5 rounded-full border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur" data-testid="home-mobile-mode-switch">
+					{/* Mode and setup actions share the row above the composer. */}
+					<div className="mb-1.5 flex flex-wrap items-center gap-2" data-testid="home-mode-row">
+						<div className="flex items-center gap-0.5 rounded-full border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur" data-testid="home-mode-switch">
 							{(["teach", "practice"] as const).map((m) => (
 								<button
 									key={m}
 									type="button"
-									data-testid={`home-mobile-mode-${m}`}
+									data-testid={`home-mode-${m}`}
 									onClick={() => setMode(m)}
 									className={
 										"flex min-h-8 items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors " +
@@ -293,24 +291,11 @@ export function Home({
 								onClear={() => setPracticeProps([])}
 							/>
 						)}
-						{setupAction && <span className="short-setup-origin">{setupAction}</span>}
+						{setupAction}
 					</div>
 
-					{/* Desktop pick bar + setup CTA — unchanged */}
-					<div className="hidden md:block">
-						<ComposerActions
-							picker={(practiceProps.length > 0 || mode === "practice") && (
-								<NodePickerControl
-									count={practiceProps.length}
-									onOpen={() => setChainSelectOpen(true)}
-									onClear={() => setPracticeProps([])}
-								/>
-							)}
-							setup={<span className="short-setup-origin">{setupAction}</span>}
-						/>
-					</div>
 					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-					<div data-attachment-composer="" className="overflow-hidden rounded-2xl max-md:rounded-[24px] border bg-card shadow-lg">
+					<div data-attachment-composer="" className="overflow-hidden rounded-[24px] border bg-card shadow-lg">
 						<Composer
 							busy={busy}
 							value={topic}
@@ -329,35 +314,6 @@ export function Home({
 							onAttachImages={handleAttachImages}
 							onRemoveImage={handleRemoveImage}
 							imageError={imageError}
-						/>
-					</div>
-					{/* Desktop stats/mode bar — hidden on mobile where controls live in the single-row pill + fullscreen sheet */}
-					<div className="hidden md:block">
-						<StatsBar
-							shortControls={setupAction}
-							dictationSlot={<DictationBar dictation={dictation} />}
-							turns={[] as TurnUsage[]}
-							leadingSlot={
-								<div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="home-mode-switch">
-									{(["teach", "practice"] as const).map((m) => (
-										<button
-											key={m}
-											type="button"
-											data-testid={`home-mode-${m}`}
-											onClick={() => setMode(m)}
-											className={
-												"flex items-center gap-1 rounded-sm px-2 py-0.5 max-md:min-h-9 max-md:px-3 text-xs uppercase tracking-wider transition-colors " +
-												(mode === m
-													? "bg-accent text-foreground"
-													: "text-muted-foreground hover:text-foreground")
-											}
-										>
-											{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}
-											{m === "teach" ? "Teach" : "Practice"}
-										</button>
-									))}
-								</div>
-							}
 						/>
 					</div>
 				</div>

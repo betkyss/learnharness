@@ -176,7 +176,7 @@ export function Composer({
 	 *  active sessions read "Ask, answer, or steer the lesson…"; the fresh
 	 *  new-session page asks the graph view's opening question instead. */
 	placeholder?: string;
-	/** Short single-line placeholder shown on mobile (<768px) so the empty pill stays 48px tall. */
+	/** Short single-line placeholder for the compact composer. */
 	mobilePlaceholder?: string;
 	/** The practice pause is live (owner round 16): Enter on the empty
 	 *  composer fires the next-problem signal instead of doing nothing —
@@ -188,7 +188,7 @@ export function Composer({
 	/** Neutral plugin composers opt out without changing core defaults. */
 	defaultDropTarget?: boolean;
 	fileInsertion?: boolean;
-	/** Optional mobile-compact controls (T3 Code single-row pill on <768px; desktop untouched). */
+	/** Inline session settings for the compact composer. */
 	dictation?: Dictation;
 	dictationDisabled?: boolean;
 	mobileSessionControl?: ReactNode;
@@ -227,16 +227,16 @@ export function Composer({
 				data-recording={hasMobilePill && dictationActive ? "true" : undefined}
 				className={cn(
 					"flex items-end gap-1.5 p-1.5",
-					hasMobilePill && "max-md:min-h-12 max-md:gap-0.5 max-md:px-1 max-md:py-0.5",
+					hasMobilePill && "min-h-12 gap-0.5 px-1 py-0.5",
 				)}
 				onSubmit={(e) => {
 					e.preventDefault();
 					act();
 				}}
 			>
-				{/* Mobile left "+" attach button (exact T3 Code 44×44 hitbox) */}
+				{/* Attachments stay on the leading edge. */}
 				{hasMobilePill && !dictationActive && (
-					<div className="shrink-0 md:hidden">
+					<div className="shrink-0">
 						{!electronDesktop && onAttachImages ? (
 							<>
 								<input
@@ -264,14 +264,14 @@ export function Composer({
 								</button>
 							</>
 						) : (
-							<AttachFilesButton editorRef={editorRef} />
+							<AttachFilesButton editorRef={editorRef} compact />
 						)}
 					</div>
 				)}
 
-				{/* Mobile inline minimalist dictation indicator — replaces input in-place inside the same pill */}
+				{/* Recording replaces the input within the same row. */}
 				{hasMobilePill && dictationActive && dictation && (
-					<div className="flex min-w-0 flex-1 items-center md:hidden">
+					<div className="flex min-w-0 flex-1 items-center">
 						<InlineDictationIndicator dictation={dictation} />
 					</div>
 				)}
@@ -308,25 +308,20 @@ export function Composer({
 					autoFocus={autoFocus}
 					className={cn(
 						"field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground",
-						hasMobilePill && "max-md:max-h-36 max-md:min-h-11 max-md:px-1.5 max-md:py-2.5 max-md:leading-6",
-						hasMobilePill && dictationActive && "max-md:hidden",
+						hasMobilePill && "max-h-36 min-h-11 px-1.5 py-2.5 leading-6",
+						hasMobilePill && dictationActive && "hidden",
 					)}
 				/>
 
-				{/* Desktop paperclip — unchanged */}
-				<div className={hasMobilePill ? "hidden shrink-0 md:block" : "shrink-0"}>
-					<AttachFilesButton editorRef={editorRef} />
-				</div>
+				{!hasMobilePill && <AttachFilesButton editorRef={editorRef} />}
 
-				{/* Mobile right controls: model sheet trigger + mic icon */}
 				{hasMobilePill && !dictationActive && mobileSessionControl && (
-					<div className="shrink-0 md:hidden">{mobileSessionControl}</div>
+					<div className="shrink-0">{mobileSessionControl}</div>
 				)}
 				{hasMobilePill && dictation && (
 					<MobileDictationButton
 						dictation={dictation}
 						disabled={dictationDisabled}
-						className="md:hidden"
 					/>
 				)}
 
@@ -338,11 +333,10 @@ export function Composer({
 						aria-label="Next problem"
 						className={cn(
 							"flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md bg-success px-4 font-ui text-xs font-medium uppercase tracking-wide text-success-foreground transition-colors hover:bg-success/85",
-							hasMobilePill && "max-md:h-9 max-md:my-1 max-md:rounded-full max-md:px-3",
+							hasMobilePill && "h-9 my-1 rounded-full px-3",
 						)}
 					>
-						<span className={hasMobilePill ? "max-md:hidden" : undefined}>Next problem</span>
-						{hasMobilePill && <span className="md:hidden">Next</span>}
+						<span>{hasMobilePill ? "Next" : "Next problem"}</span>
 						<ArrowRightIcon className="size-4" />
 					</button>
 				) : (
@@ -352,30 +346,24 @@ export function Composer({
 						disabled={!busy && !canSend}
 						className={cn(
 							"flex size-10 shrink-0 items-center justify-center rounded-md transition-colors",
-							hasMobilePill && "max-md:size-11 max-md:bg-transparent max-md:hover:opacity-100 max-md:disabled:opacity-100",
-							busy && !canSend
+							hasMobilePill ? "size-11 rounded-full bg-transparent" : busy && !canSend
 								? "bg-secondary text-foreground hover:bg-accent"
 								: "bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40",
 						)}
 					>
 						{hasMobilePill ? (
-							<>
-								<span className="hidden md:inline-flex">
-									{busy && !canSend ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-5" />}
-								</span>
-								<span
-									className={cn(
-										"flex size-9 items-center justify-center rounded-full transition-colors md:hidden",
-										busy && !canSend
-											? "bg-secondary text-foreground"
-											: canSend
-												? "bg-primary text-primary-foreground"
-												: "bg-secondary text-muted-foreground/70",
-									)}
-								>
-									{busy && !canSend ? <SquareIcon className="size-3.5" /> : <ArrowUpIcon className="size-[18px]" />}
-								</span>
-							</>
+							<span
+								className={cn(
+									"flex size-9 items-center justify-center rounded-full transition-colors",
+									busy && !canSend
+										? "bg-secondary text-foreground"
+										: canSend
+											? "bg-primary text-primary-foreground"
+											: "bg-secondary text-muted-foreground/70",
+								)}
+							>
+								{busy && !canSend ? <SquareIcon className="size-3.5" /> : <ArrowUpIcon className="size-[18px]" />}
+							</span>
 						) : (
 							busy && !canSend ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-5" />
 						)}

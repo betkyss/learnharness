@@ -46,14 +46,14 @@ import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { CHAT_WIDTH_REM, useAppearance } from "@/components/settings/appearance";
 import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type QuestionLayout } from "@/components/question-layout";
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
-import { DictationBar, finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
+import { finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
 import { clearOpeningImages, preparePendingImages, readOpeningImages, type PendingImage } from "@/components/mobile-image-attachments";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext } from "@/components/jobs-context";
-import { StatsBar } from "@/components/stats-bar";
+import { DockInputSettings } from "./dock-input-controls";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { cacheChatTail, getCachedChatTail, type CachedChatTail } from "@/components/client-swr";
 import {
@@ -2614,7 +2614,6 @@ export function Chat({
 					onReserve={recordDockReserve}
 					dictation={dictation}
 					dictationDisabled={pluginOwnsDock && !pluginMicAvailable}
-					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
 					dictationCancel={dictation.cancel}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
 					setupCta={
@@ -2665,17 +2664,7 @@ export function Chat({
 							onAttachImages={handleAttachImages}
 							onRemoveImage={handleRemoveImage}
 							imageError={imageError}
-							mobileSessionControl={
-								<MobileSessionControl
-									chatId={chatId}
-									turns={turns}
-									contextTokens={contextTokens}
-									cliContextWindow={cliContextWindowOf(nativeMessages)}
-									pricing={pricing}
-									onModelChange={recordSelectedModel}
-									onOpenDetail={syncTurns}
-								/>
-							}
+							mobileSessionControl={<DockInputSettings />}
 						/>
 					}
 					onSubmitAnswer={(output) => {
@@ -2956,7 +2945,6 @@ export function DockOverlay({
 	onOpenPlan,
 	dictation,
 	dictationDisabled = false,
-	dictationSlot,
 	dictationCancel,
 	setupCta,
 	queuedSteers,
@@ -3029,7 +3017,6 @@ export function DockOverlay({
 	 *  slot — the mic button + live meter (components/dictation.tsx). */
 	dictation?: Dictation;
 	dictationDisabled?: boolean;
-	dictationSlot?: React.ReactNode;
 	/** Esc in a pending question's field stops dictation (the strip is the
 	 *  stats bar's; the stop belongs to the page-owned hook, threaded down). */
 	dictationCancel?: () => void;
@@ -3582,14 +3569,19 @@ export function DockOverlay({
 		if (el && dockW > 0) widthMorphRef.current?.layout(el, dockW, measureBlock);
 	});
 
+	const hasReadingField = Boolean((pending || pluginQuestion) && requiresReveal);
+	const settingsBesideCard = ownsDock && ((!expanded && !hasReadingField) || unreadablePlugin);
+
 	return (
+		<MobileSessionControl chatId={chatId} turns={turns} contextTokens={contextTokens}
+			cliContextWindow={cliContextWindow} pricing={pricing} onOpenDetail={onOpenStatsDetail} onModelChange={onModelChange}>
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
 			<div className="h-3 md:h-6 bg-gradient-to-t from-background via-background/85 to-transparent" />
 			<div ref={blockRef} className="lh-dock-block pointer-events-auto relative bg-background pb-2 md:pb-5">
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
-					<div className="short-setup-origin">{setupCta}</div>
+					{setupCta}
 					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-2xl border bg-card px-4 py-3 text-sm">Could not sync the saved session. <Button type="button" variant="ghost" onClick={onRetrySync}>Retry syncing</Button></div>}
 					{/* The queued-steer indicator (owner spec 2026-10-03): quiet
 					    one-liners above the shell - right-aligned to where its corner
@@ -3600,8 +3592,9 @@ export function DockOverlay({
 					    teach-phase check waits — the same cue that collapses it. It
 					    claims dictated speech until the learner reveals the check
 					    (the dock reclaims then). Rides the check answer on submit. */}
-					{(pending || pluginQuestion) && requiresReveal && (
+					{hasReadingField && (
 						<ReadingThinkingField
+							sessionControl={!expanded && <DockInputSettings />}
 							inputRef={readingInputRef}
 							value={readingThinking}
 							revision={readingThinkingRevision}
@@ -3621,15 +3614,16 @@ export function DockOverlay({
 							claim={revealPending}
 						/>
 					)}
-					<div ref={shellRef} data-attachment-composer="" className={cn("pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg", !ownsDock && "max-md:rounded-[24px]")}>
+					<div ref={shellRef} data-attachment-composer="" className={cn("pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg", !ownsDock && "rounded-[24px]")}>
 						{preparationStatus}
 						{/* Include descendant margins (notably practice thinking's
 						    bottom margin) in the natural content measurement. */}
 						<div
 							ref={contentRef}
 							key={mode}
-							className={mode === initialModeRef.current ? "flow-root" : "flow-root dock-variant"}
+							className={cn(settingsBesideCard ? "grid grid-cols-[minmax(0,1fr)_auto] items-center" : "flow-root", mode !== initialModeRef.current && "dock-variant")}
 						>
+							<div className={settingsBesideCard ? "min-w-0" : "contents"}>
 							{pluginQuestion && pluginDraft ? (
 								<PluginQuestionDock viewReader={customViewReader} snapshot={pluginQuestion} chatId={chatId} draft={pluginDraft} expanded={expanded} reveal={revealPending} onExpand={expandAndReveal} onCollapse={collapseDock} dictation={questionDictation} dictationDisabled={dictationDisabled} ready={pluginReady} available={pluginAvailable} reconciliation={reconciliation} readingRef={readingInputRef} onMicAvailable={onPluginMicAvailable} send={onPluginSend} dismiss={onPluginDismiss} prepareSubmission={onPreparePluginQuestion} />
 							) : unreadablePlugin ? (
@@ -3689,25 +3683,11 @@ export function DockOverlay({
 							) : (
 								composer
 							)}
+							</div>
+							{settingsBesideCard && <DockInputSettings />}
 						</div>
 					</div>
 					</div>
-					</div>
-					{/* The stats row: desktop only (>=768px). On mobile (<768px), dictation,
-					    model/thinking/speed and session stats live inside the compact single-row
-					    pill and its fullscreen Session settings sheet; QuestionDock gets full room. */}
-					<div className="hidden md:block">
-						<StatsBar
-							shortControls={setupCta}
-							turns={turns}
-							contextTokens={contextTokens}
-							cliContextWindow={cliContextWindow}
-							pricing={pricing}
-							dictationSlot={dictationSlot}
-							chatId={chatId}
-							onModelChange={onModelChange}
-							onOpenDetail={onOpenStatsDetail}
-						/>
 					</div>
 					{/* The scroll-down disc (moved here from the Conversation,
 					    owner refinement round 2026-09-24): anchored to the BLOCK's
@@ -3753,5 +3733,6 @@ export function DockOverlay({
 				)}
 			</div>
 		</div>
+		</MobileSessionControl>
 	);
 }

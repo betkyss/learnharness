@@ -1080,7 +1080,7 @@ export function MobileDictationError({ dictation }: { dictation: Dictation }) {
 		<div
 			role="alert"
 			data-testid="mobile-dictation-error"
-			className="flex items-center justify-between gap-2 px-3 pt-1.5 text-xs text-destructive md:hidden"
+			className="flex items-center justify-between gap-2 px-3 pt-1.5 text-xs text-destructive"
 		>
 			{keyless ? (
 				<button

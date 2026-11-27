@@ -1,5 +1,7 @@
 "use client";
 
+import { dockFieldFrame, dockFieldInput, dockFieldRow } from "./dock-input-controls";
+
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { InlineDictationIndicator, joinDictation, MobileDictationButton, MobileDictationError, useDictationTarget, type Dictation } from "@/components/dictation";
 import { cn } from "@/lib/utils";
@@ -24,6 +26,7 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
  * check, the dock reclaims and this field is plain typing.
  */
 export function ReadingThinkingField({
+	sessionControl,
 	value,
 	revision,
 	onChange,
@@ -34,6 +37,7 @@ export function ReadingThinkingField({
 	dictation,
 	onDictationStart,
 }: {
+	sessionControl?: React.ReactNode;
 	value: string;
 	revision: number;
 	onChange: (v: string) => void;
@@ -47,7 +51,7 @@ export function ReadingThinkingField({
 	/** Primary dictation claim — true while the check is behind its reveal. */
 	claim: boolean;
 	inputRef?: RefObject<HTMLDivElement | null>;
-	/** Built-in dictation controller for mobile (<768px) where desktop StatsBar is hidden. */
+	/** Dictation for the active input. */
 	dictation?: Dictation;
 	/** Notifies DockOverlay that this field explicitly initiated the active dictation run. */
 	onDictationStart?: () => void;
@@ -82,15 +86,15 @@ export function ReadingThinkingField({
 			data-testid="reading-thinking-field"
 			data-mobile-pill="true"
 			data-recording={dictationActive ? "true" : undefined}
-			className="pointer-events-auto mb-2 rounded-2xl max-md:rounded-[24px] border bg-card/60 max-md:bg-card px-3 py-2 max-md:p-0 transition-colors focus-within:border-primary/50"
+			className={cn("pointer-events-auto mb-2", dockFieldFrame)}
 		>
-			<div className="pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground max-md:hidden">
+			<div className="sr-only">
 				Thinking while reading
 			</div>
 			{dictation && <MobileDictationError dictation={dictation} />}
-			<div className="max-md:flex max-md:min-h-12 max-md:items-end max-md:gap-0.5 max-md:px-1.5 max-md:py-0.5">
+			<div className={dockFieldRow}>
 				{dictationActive && dictation && (
-					<div className="flex min-w-0 flex-1 items-center md:hidden">
+					<div className="flex min-w-0 flex-1 items-center">
 						<InlineDictationIndicator dictation={dictation} testId="reading-dictation-indicator" />
 					</div>
 				)}
@@ -99,15 +103,6 @@ export function ReadingThinkingField({
 					value={draft}
 					onValueChange={applyDraft}
 					data-mobile-placeholder="Thinking while reading…"
-					/* py-0.5 (owner round, 2026-10-07): the scrollbar fix. Source
-					   Sans 3's font box is 22px at 16px; lh-input's 1.25 leading
-					   gives a 20px line box — the content area sticks 1px below the
-					   line, Chromium counts it in scrollHeight, and a zero-padding
-					   textarea turns that into a permanent 1px scroll (the bar shows
-					   empty and at every size below max-h). 2px of vertical padding
-					   absorbs it — the same absorption the composer and dock fields
-					   get implicitly from their py-2. Line-height stays 1.25 (the
-					   caret law, typography round 2). */
 					onKeyDown={(e) => {
 						if (composingQuestionKey(e) || pluginQuestionKeySuppressed(e)) return;
 						if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
@@ -141,17 +136,16 @@ export function ReadingThinkingField({
 					}}
 					placeholder="Whatever comes to mind as you read."
 					className={cn(
-						"field-sizing-content lh-input max-h-40 w-full resize-none bg-transparent py-0.5 outline-none placeholder:text-muted-foreground/70",
-						"max-md:max-h-32 max-md:min-h-11 max-md:w-auto max-md:min-w-0 max-md:flex-1 max-md:px-2.5 max-md:py-2.5 max-md:leading-6",
-						dictationActive && "max-md:hidden",
+						dockFieldInput,
+						dictationActive && "hidden",
 					)}
 				/>
+				{sessionControl}
 				{dictation && (
 					<MobileDictationButton
 						dictation={dictation}
 						onToggle={handleToggleDictation}
 						testId="reading-dictation-toggle"
-						className="md:hidden"
 					/>
 				)}
 			</div>

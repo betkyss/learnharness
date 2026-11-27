@@ -1,5 +1,7 @@
 "use client";
 
+import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, dockFieldRow, dockSubmitButton } from "./dock-input-controls";
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-readers";
 import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, PlayIcon } from "lucide-react";
@@ -190,7 +192,7 @@ export interface QuestionDockProps {
 	onExpand: () => void;
 	/** Explicit collapse back to the compact strip (essential on mobile where the expanded card fills the viewport). */
 	onCollapse?: () => void;
-	/** Built-in dictation controller for mobile (<768px) where desktop StatsBar is hidden. */
+	/** Dictation for the active input. */
 	dictation?: Dictation;
 	onSubmit: (output: QuestionAnswerData) => void;
 	onPrepareSubmission?: PrepareBuiltinSubmission;
@@ -407,7 +409,6 @@ function QuestionDockForm({
 	toolName,
 	toolCallId,
 	input,
-	phase = "probe",
 	active,
 	onCollapse,
 	dictation,
@@ -1156,7 +1157,7 @@ function QuestionDockForm({
 			    is for dumping, soon dictated; the button submits); text mode
 			    keeps "Your answer" with Enter-to-submit. */}
 			<form
-				className="border-t border-border/60 p-1.5 max-md:shrink-0 max-md:border-border/40 max-md:p-2"
+				className="shrink-0 border-t border-border/40 p-2"
 				onSubmit={(e) => {
 					e.preventDefault();
 					submit();
@@ -1166,15 +1167,15 @@ function QuestionDockForm({
 					data-testid={qd.mode === "text" ? "answer-field" : "thinking-field"}
 					data-mobile-pill="true"
 					data-recording={dictation?.active ? "true" : undefined}
-					className="rounded-md max-md:rounded-[24px] border border-border/70 max-md:border-border bg-background/60 max-md:bg-card transition-colors focus-within:border-primary/50"
+					className={dockFieldFrame}
 				>
-					<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground max-md:hidden">
+					<div className="sr-only">
 						{qd.mode === "text" ? "Your answer" : "YOUR THINKING"}
 					</div>
 					{dictation && <MobileDictationError dictation={dictation} />}
-					<div className="max-md:flex max-md:min-h-12 max-md:items-end max-md:gap-0.5 max-md:px-1.5 max-md:py-0.5">
+					<div className={dockFieldRow}>
 						{dictation?.active && (
-							<div className="flex min-w-0 flex-1 items-center md:hidden">
+							<div className="flex min-w-0 flex-1 items-center">
 								<InlineDictationIndicator dictation={dictation} testId="question-dictation-indicator" />
 							</div>
 						)}
@@ -1207,9 +1208,8 @@ function QuestionDockForm({
 								}}
 								placeholder="Type your answer…"
 								className={cn(
-									"field-sizing-content lh-input max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground",
-									"max-md:max-h-32 max-md:min-h-11 max-md:w-auto max-md:min-w-0 max-md:flex-1 max-md:px-2.5 max-md:py-2.5 max-md:leading-6",
-									dictation?.active && "max-md:hidden",
+									dockFieldInput,
+									dictation?.active && "hidden",
 								)}
 							/>
 						) : (
@@ -1243,45 +1243,32 @@ function QuestionDockForm({
 								}}
 								placeholder="Why this answer? Whatever comes to mind."
 								className={cn(
-									"field-sizing-content lh-input max-h-48 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground/70",
-									// Phase-scaled prominence: teaching invites depth,
-									// probing stays quick.
-									phase === "teach" ? "min-h-[4.5rem]" : "min-h-10",
-									"max-md:max-h-32 max-md:min-h-11 max-md:w-auto max-md:min-w-0 max-md:flex-1 max-md:px-2.5 max-md:py-2.5 max-md:leading-6",
-									dictation?.active && "max-md:hidden",
+									dockFieldInput,
+									dictation?.active && "hidden",
 								)}
 							/>
 						)}
 
-						<div className="flex items-center justify-between gap-2 p-1 max-md:shrink-0 max-md:gap-0.5 max-md:p-0">
-							{(qd.options.length > 6 || qd.question.length > 240) && qd.mode !== "text" && <span role="status" className="pl-1.5 text-xs text-muted-foreground max-md:hidden">{sel.selected.size + Number(sel.otherSelected)} selected</span>}
-							{compactionRunning ? (
-								<span aria-hidden className="question-submit-hint pl-1.5 text-xs text-muted-foreground max-md:hidden">
-									compacting session…
-								</span>
-							) : (
-								<span aria-hidden className="question-submit-hint hidden pl-1.5 text-xs text-muted-foreground md:inline [@media(hover:none)_and_(pointer:coarse)]:hidden">
-									↵ submits · ⇧↵ newline
-								</span>
-							)}
+						<div className={dockFieldActions}>
+							{active && <DockInputSettings />}
 							{dictation && (
 								<MobileDictationButton
 									dictation={dictation}
 									disabled={compactionRunning || preparing}
 									testId="question-dictation-toggle"
-									className="md:hidden"
 								/>
 							)}
 							<Button
 								type="submit"
 								aria-label="Submit answer"
+								title="↵ submits · ⇧↵ newline"
 								disabled={!canSubmit || compactionRunning || preparing}
-								className="ml-auto h-9 shrink-0 rounded-sm px-3.5 text-sm font-medium max-md:ml-0 max-md:size-11 max-md:rounded-full max-md:bg-transparent max-md:p-0 max-md:hover:bg-transparent max-md:disabled:opacity-100"
+								className={dockSubmitButton}
 							>
-								<span className="max-md:hidden">Submit answer</span>
+								<span className="sr-only">Submit answer</span>
 								<span
 									className={cn(
-										"flex size-9 items-center justify-center rounded-full transition-colors md:hidden",
+										"flex size-9 items-center justify-center rounded-full transition-colors",
 										canSubmit && !compactionRunning && !preparing
 											? "bg-primary text-primary-foreground"
 											: "bg-secondary text-muted-foreground/70",

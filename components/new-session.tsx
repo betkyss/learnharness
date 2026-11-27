@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
-import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
+import { joinDictation, useDictation } from "@/components/dictation";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
 import { preparePendingImages, stashOpeningImages, type PendingImage } from "@/components/mobile-image-attachments";
 import { useFieldCycle } from "@/components/field-cycle";
@@ -14,7 +14,6 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
-import { StatsBar } from "@/components/stats-bar";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
@@ -130,7 +129,7 @@ export function DraftShell({
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
 	// draft text (via the parent's onChange — the truth lives there); the
-	// strip lives in the stats bar's middle slot.
+	// recording indicator shares the composer row.
 	// Tab navigates INTO the composer (owner, keyboard round 2026-10-06):
 	// the only text field on this surface — the cycle's whole chain.
 	const cycleComposer = useCallback((): readonly HTMLElement[] =>
@@ -185,7 +184,7 @@ export function DraftShell({
 				<div ref={bodyRef} className="relative flex min-h-0 flex-1">
 					{/* The pointer-events pattern (953b22b): the sticky wrapper is
 					    pointer-events-none so nothing here blocks the empty-state
-					    area; the blob and the stats row re-enable it themselves. */}
+					    area; the composer re-enables it for its controls. */}
 					<div className="my-auto max-h-full w-full overflow-y-auto py-16">
 						<div className="draft-invitation mx-auto max-w-(--lh-chat-max-width) px-4 pb-6">
 								<ConversationEmptyState
@@ -206,7 +205,7 @@ export function DraftShell({
 									setup={setupCta}
 								/>
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl max-md:rounded-[24px] border bg-card shadow-lg">
+								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[24px] border bg-card shadow-lg">
 									<Composer
 										busy={busy}
 										value={text}
@@ -229,12 +228,6 @@ export function DraftShell({
 										onAttachImages={onAttachImages}
 										onRemoveImage={onRemoveImage}
 										imageError={imageError}
-									/>
-								</div>
-								<div className="hidden md:block">
-									<StatsBar
-										dictationSlot={<DictationBar dictation={dictation} />}
-										turns={[]}
 									/>
 								</div>
 							</div>

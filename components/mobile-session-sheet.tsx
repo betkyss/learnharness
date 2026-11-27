@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SearchIcon, SparklesIcon, XIcon } from "lucide-react";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
@@ -17,6 +17,9 @@ import {
 	type SessionPricing,
 	type TurnUsage,
 } from "@/src/core";
+import { useOptionalInteractionLayers } from "./interaction-layers";
+import { isInputShortcutScopeEligible } from "./plugin-input-focus";
+import { DockSettingsContext } from "./dock-input-controls";
 import { HostDialog } from "@/components/host-dialog";
 import { catalogLimits, useSessionModelState } from "@/components/model-picker";
 import { contextLimitForModel, formatContextMeasurement } from "@/components/stats-bar";
@@ -642,7 +645,7 @@ export function MobileSessionSheetBody({
 	);
 }
 
-/** Compact T3-Code-style model button + fullscreen Session settings sheet for mobile (<768px). */
+/** Session settings for the active input on every screen size. */
 export function MobileSessionControl({
 	chatId,
 	turns = [],
@@ -651,7 +654,9 @@ export function MobileSessionControl({
 	pricing,
 	onModelChange,
 	onOpenDetail,
+	children,
 }: {
+	children?: React.ReactNode;
 	chatId?: string;
 	turns?: readonly TurnUsage[];
 	contextTokens?: number | null;
@@ -661,6 +666,8 @@ export function MobileSessionControl({
 	onOpenDetail?: () => void;
 }) {
 	const [open, setOpen] = useState(false);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const interactions = useOptionalInteractionLayers();
 	const closeBtnRef = useRef<HTMLButtonElement>(null);
 	const {
 		catalog,
@@ -685,6 +692,24 @@ export function MobileSessionControl({
 		setOpen(true);
 	}, [catalog, refresh, setError]);
 
+	useEffect(() => {
+		const openPicker = () => {
+			if (isInputShortcutScopeEligible(triggerRef.current, interactions)) handleOpen();
+		};
+		const cycleThinking = () => {
+			if (!levels.length || !isInputShortcutScopeEligible(triggerRef.current, interactions)) return;
+			const index = effectiveLevel === undefined ? -1 : levels.indexOf(effectiveLevel);
+			const next = levels[(index + 1) % levels.length];
+			if (next !== undefined) void apply(effectiveProvider ?? "", effectiveId ?? "", next);
+		};
+		window.addEventListener("lh:kbd-open-model-picker", openPicker);
+		window.addEventListener("lh:kbd-cycle-thinking", cycleThinking);
+		return () => {
+			window.removeEventListener("lh:kbd-open-model-picker", openPicker);
+			window.removeEventListener("lh:kbd-cycle-thinking", cycleThinking);
+		};
+	}, [interactions, handleOpen, levels, effectiveLevel, effectiveProvider, effectiveId, apply]);
+
 	const handleClose = useCallback(() => {
 		setOpen(false);
 		return "closed" as const;
@@ -694,21 +719,25 @@ export function MobileSessionControl({
 		? `${prettyModel(effectiveId)}${effectiveLevel ? `, ${THINKING_LABEL[effectiveLevel] ?? effectiveLevel}` : ""}`
 		: "Choose model";
 
+	const trigger = (
+		<button
+			type="button"
+			ref={triggerRef}
+			data-testid="mobile-session-settings-trigger"
+			aria-label={`Session settings (${activeLabel})`}
+			aria-expanded={open}
+			aria-haspopup="dialog"
+			title={activeLabel}
+			onClick={handleOpen}
+			className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-0.5 rounded-full px-2 text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
+		>
+			<SparklesIcon className="size-[17px]" aria-hidden />
+			<ChevronDownIcon className="size-3.5 opacity-80" aria-hidden />
+		</button>
+	);
 	return (
 		<>
-			<button
-				type="button"
-				data-testid="mobile-session-settings-trigger"
-				aria-label={`Session settings (${activeLabel})`}
-				aria-expanded={open}
-				aria-haspopup="dialog"
-				title={activeLabel}
-				onClick={handleOpen}
-				className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-0.5 rounded-full px-2 text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
-			>
-				<SparklesIcon className="size-[17px]" aria-hidden />
-				<ChevronDownIcon className="size-3.5 opacity-80" aria-hidden />
-			</button>
+			{children ? <DockSettingsContext.Provider value={trigger}>{children}</DockSettingsContext.Provider> : trigger}
 
 			<HostDialog
 				open={open}

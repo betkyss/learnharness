@@ -102,7 +102,7 @@ describe("DraftShell — the sessionless surface", () => {
 		assert.ok(html.includes(OPENING_PROMPT_FAILURE));
 		assert.match(html, /<div[^>]*role="textbox"[^>]*contentEditable="true"[^>]*>keep all my text<\/div>/);
 	});
-	it("renders the composer blob, the stats bar, and the fresh-chat empty state", () => {
+	it("renders the composer with session settings and the fresh-chat empty state", () => {
 		const html = renderToStaticMarkup(
 			<DraftShell
 				busy={false}
@@ -115,7 +115,7 @@ describe("DraftShell — the sessionless surface", () => {
 		assert.ok(html.includes('data-testid="composer"'));
 		// The draft's model control binds the strong slot — the
 		// new-session default (per-session models, owner 2026-09-28).
-		assert.ok(html.includes('data-testid="stats-model"'));
+		assert.ok(html.includes('data-testid="mobile-session-settings-trigger"'));
 		// No CTA by default: a configured surface stays quiet.
 		assert.ok(!html.includes('data-testid="setup-cta"'));
 		// The same empty state a fresh chat shows.
@@ -123,7 +123,7 @@ describe("DraftShell — the sessionless surface", () => {
 		// The pointer-events pattern (953b22b): the wrapper stays inert…
 		assert.ok(html.includes("pointer-events-none"));
 		// …and the blob re-enables it.
-		assert.ok(/rounded-2xl[^>]*pointer-events-auto|pointer-events-auto[^>]*rounded-2xl/.test(html));
+		assert.match(html, /data-attachment-composer=""[^>]*pointer-events-auto/);
 	});
 
 	it("renders the setup CTA above the composer blob when passed (fix wave chunk B: /chat/new mirrors home)", () => {
@@ -146,7 +146,7 @@ describe("DraftShell — the sessionless surface", () => {
 		assert.doesNotMatch(html, /chats start after/);
 		// Above the composer: the CTA's markup precedes the blob's.
 		const cta = html.indexOf('data-testid="setup-cta"');
-		const blob = html.search(/rounded-2xl[^>]*pointer-events-auto|pointer-events-auto[^>]*rounded-2xl/);
+		const blob = html.indexOf('data-testid="composer"');
 		assert.ok(cta !== -1 && blob !== -1 && cta < blob, "CTA above the blob");
 	});
 

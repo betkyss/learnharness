@@ -1,5 +1,7 @@
 "use client";
 
+import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, dockFieldRow, dockSubmitButton } from "./dock-input-controls";
+
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ViewReaderRef } from "./session-view-readers";
 import { ArrowUpIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
@@ -48,7 +50,7 @@ export interface PracticeDockProps {
 	onExpand: () => void;
 	/** Explicit collapse back to the compact strip. */
 	onCollapse?: () => void;
-	/** Built-in dictation controller for mobile (<768px) where desktop StatsBar is hidden. */
+	/** Dictation for the active input. */
 	dictation?: Dictation;
 	/** text — POST {type:"thinking"} (one lane; the register is read from the text). */
 	onSubmit: (text: string) => void;
@@ -203,15 +205,15 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 						data-testid="practice-thinking-field"
 						data-mobile-pill="true"
 						data-recording={dictationActive ? "true" : undefined}
-						className="m-1.5 max-md:m-2 rounded-md max-md:rounded-[24px] border border-border/70 max-md:border-border bg-background/60 max-md:bg-card transition-colors focus-within:border-primary/50"
+						className={cn("m-2", dockFieldFrame)}
 					>
-						<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground max-md:hidden">
+						<div className="sr-only">
 							YOUR THINKING
 						</div>
 						{dictation && <MobileDictationError dictation={dictation} />}
-						<div className="max-md:flex max-md:min-h-12 max-md:items-end max-md:gap-0.5 max-md:px-1.5 max-md:py-0.5">
+						<div className={dockFieldRow}>
 							{dictationActive && dictation && (
-								<div className="flex min-w-0 flex-1 items-center md:hidden">
+								<div className="flex min-w-0 flex-1 items-center">
 									<InlineDictationIndicator dictation={dictation} testId="practice-dictation-indicator" />
 								</div>
 							)}
@@ -242,38 +244,32 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 								}}
 								placeholder="Work here, think out loud."
 								className={cn(
-									"field-sizing-content lh-input max-h-64 min-h-16 w-full resize-none bg-transparent px-2.5 pb-2 outline-none placeholder:text-muted-foreground",
-									"max-md:max-h-32 max-md:min-h-11 max-md:w-auto max-md:min-w-0 max-md:flex-1 max-md:px-2.5 max-md:py-2.5 max-md:leading-6",
-									dictationActive && "max-md:hidden",
+									dockFieldInput,
+									dictationActive && "hidden",
 								)}
 							/>
-							{/* The submit row (owner round 4, 2026-10-05): IDENTICAL to the
-							    question dock's — hint left, the SAME Button (h-9, px-3.5),
-							    one p-1 row. On mobile, unified 48px pill with mic + circular arrow. */}
-							<div className="flex items-center justify-between gap-2 p-1 max-md:shrink-0 max-md:gap-0.5 max-md:p-0">
-								<span aria-hidden className="hidden pl-1.5 text-xs text-muted-foreground md:inline [@media(hover:none)_and_(pointer:coarse)]:hidden">
-									{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
-								</span>
+							<div className={dockFieldActions}>
+								{expanded && <DockInputSettings />}
 								{dictation && (
 									<MobileDictationButton
 										dictation={dictation}
 										disabled={compactionRunning || preparing}
 										testId="practice-dictation-toggle"
-										className="md:hidden"
 									/>
 								)}
 								<Button
 									type="button"
 									data-testid="practice-send"
+									title="↵ submits · ⇧↵ newline"
 									aria-label={customInput ? "Submit" : "Submit thinking"}
 									disabled={!canSubmitPractice}
 									onClick={() => submit()}
-									className="ml-auto h-9 shrink-0 rounded-sm px-3.5 text-sm font-medium max-md:ml-0 max-md:size-11 max-md:rounded-full max-md:bg-transparent max-md:p-0 max-md:hover:bg-transparent max-md:disabled:opacity-100"
+									className={dockSubmitButton}
 								>
-									<span className="max-md:hidden">{customInput ? "Submit" : "Submit thinking"}</span>
+									<span className="sr-only">{customInput ? "Submit" : "Submit thinking"}</span>
 									<span
 										className={cn(
-											"flex size-9 items-center justify-center rounded-full transition-colors md:hidden",
+											"flex size-9 items-center justify-center rounded-full transition-colors",
 											canSubmitPractice
 												? "bg-primary text-primary-foreground"
 												: "bg-secondary text-muted-foreground/70",

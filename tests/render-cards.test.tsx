@@ -236,7 +236,7 @@ describe("render smoke tests", () => {
 		assert.match(html, /malformed/);
 	});
 
-	it("phase scales the thinking field: teaching invites depth, probing stays quick", () => {
+	it("teaching and probing start with the same compact thinking field", () => {
 		const teach = renderToStaticMarkup(
 			<QuestionDock
 				toolName="quiz"
@@ -248,10 +248,10 @@ describe("render smoke tests", () => {
 				onSubmit={() => {}}
 			/>,
 		);
-		assert.ok(teach.includes("min-h-[4.5rem]"), "teach: a generous dump area");
+		assert.ok(teach.includes("min-h-11"), "teaching has the compact input");
 		const probe = renderDock({ toolName: "quiz", toolCallId: "q1", input: quizInput as never });
 		assert.ok(!probe.includes("min-h-[4.5rem]"), "probe (default): stays compact");
-		assert.ok(probe.includes("min-h-10"), "probe: one quiet row");
+		assert.ok(probe.includes("min-h-11"), "probing has the same compact input");
 	});
 
 	it("text-mode asks keep Enter-to-submit and the answer label", () => {

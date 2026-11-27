@@ -108,7 +108,7 @@ async function typography(){return page.evaluate(()=>{
 	const read = selector => { const el = document.querySelector(selector); if (!el) throw new Error(`Missing ${selector}`); const s = getComputedStyle(el); return { size: parseFloat(s.fontSize), leading: parseFloat(s.lineHeight) }; };
 	return {
 		reading: read('[data-testid="reading-thinking-field"] [data-file-path-input]'),
-		caption: read('[data-testid="reading-thinking-field"] > div:first-child'),
+		readingLabelHidden: document.querySelector('[data-testid="reading-thinking-field"] > div:first-child')?.classList.contains("sr-only"),
 		cardTitle: read('[data-testid="teach-check-reveal"] .text-sm'),
 		preview: read('[data-testid="teach-check-reveal"] .text-xs'),
 		open: read('[data-testid="teach-check-reveal"] > span:last-child'),
@@ -120,7 +120,8 @@ async function typography(){return page.evaluate(()=>{
 });}
 function checkTypography(actual, proseSize = 16, scale = 1){
 	for (const key of ['reading','paragraph','table']) assert.equal(actual[key].size, proseSize, key);
-	for (const key of ['caption','preview']) assert.equal(actual[key].size, 12 * scale, key);
+	assert.equal(actual.readingLabelHidden, true);
+	assert.equal(actual.preview.size, 12 * scale, 'preview');
 	for (const key of ['cardTitle','open','sidebar']) assert.equal(actual[key].size, 14 * scale, key);
 	if(actual.label) assert.equal(actual.label.size, 14 * scale, 'settings label');
 	assert.equal(actual.reading.leading, proseSize * 1.25);

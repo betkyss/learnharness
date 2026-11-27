@@ -1,5 +1,7 @@
 "use client";
 
+import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, dockFieldRow, dockSubmitButton } from "./dock-input-controls";
+
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
 import type { ChatInput } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
@@ -187,16 +189,16 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 				<div ref={editor} className={unavailable || failed ? "hidden" : "min-w-0"} />
 			</div>
 			{/* Plugin DOM is intentionally outside the footer's native form. */}
-			<form onSubmit={event => { event.preventDefault(); void submit(); }} className="border-t border-border/60 p-1.5 max-md:border-border/40 max-md:p-2">
+			<form onSubmit={event => { event.preventDefault(); void submit(); }} className="border-t border-border/40 p-2">
 				<div data-testid={snapshot.showThinking ? "thinking-field" : undefined}
 					data-mobile-pill={snapshot.showThinking ? "true" : undefined}
 					data-recording={snapshot.showThinking && dictation?.active ? "true" : undefined}
-					className={snapshot.showThinking ? "rounded-[10px] max-md:rounded-[24px] border border-border/70 max-md:border-border bg-background/60 max-md:bg-card transition-colors focus-within:border-primary/50" : undefined}>
-					{snapshot.showThinking && <div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground max-md:hidden">Your thinking</div>}
+					className={snapshot.showThinking ? dockFieldFrame : undefined}>
+					{snapshot.showThinking && <div className="sr-only">Your thinking</div>}
 					{dictation && <MobileDictationError dictation={dictation} />}
-					<div className={snapshot.showThinking ? "max-md:flex max-md:min-h-12 max-md:items-end max-md:gap-0.5 max-md:px-1.5 max-md:py-0.5" : undefined}>
+					<div className={snapshot.showThinking ? dockFieldRow : undefined}>
 						{snapshot.showThinking && dictation?.active && (
-							<div className="flex min-w-0 flex-1 items-center md:hidden">
+							<div className="flex min-w-0 flex-1 items-center">
 								<InlineDictationIndicator dictation={dictation} testId="plugin-question-dictation-indicator" />
 							</div>
 						)}
@@ -205,23 +207,22 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 								if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
 								if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
 								if (event.key === "Enter" && !event.altKey && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }
-							}} className={cn("field-sizing-content lh-input max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground/70 max-md:max-h-32 max-md:min-h-11 max-md:w-auto max-md:min-w-0 max-md:flex-1 max-md:px-2.5 max-md:py-2.5 max-md:leading-6", dictation?.active && "max-md:hidden")} placeholder="Your thinking" />
+							}} className={cn(dockFieldInput, dictation?.active && "hidden")} placeholder="Your thinking" />
 						)}
-						<div className={cn("flex items-center justify-between gap-2 p-1", snapshot.showThinking && "max-md:shrink-0 max-md:gap-0.5 max-md:p-0")}>
-							<span aria-hidden className="hidden pl-1.5 text-xs text-muted-foreground md:inline [@media(hover:none)_and_(pointer:coarse)]:hidden">↵ submits · ⇧↵ newline</span>
+						<div className={snapshot.showThinking ? dockFieldActions : "flex items-center justify-between gap-2 p-1"}>
+							{expanded && <DockInputSettings />}
 							{unavailable && <Button type="button" variant="ghost" disabled={!ready || submitting} onClick={() => { if (latch.current) return; latch.current = true; void finishDictation().then(dismiss).catch(() => {}).finally(() => { latch.current = false; }); }}>Dismiss question</Button>}
 							{dictation && (
 								<MobileDictationButton
 									dictation={dictation}
 									disabled={dictationDisabled || !micAvailable || submitting}
 									testId="plugin-question-dictation-toggle"
-									className="md:hidden"
 								/>
 							)}
-							<Button type="submit" aria-label="Submit answer" disabled={!canSubmit} className={cn("ml-auto h-9 shrink-0 rounded-[6px] px-3.5 text-sm font-medium", snapshot.showThinking && "max-md:ml-0 max-md:size-11 max-md:rounded-full max-md:bg-transparent max-md:p-0 max-md:hover:bg-transparent max-md:disabled:opacity-100")}>
-								<span className={snapshot.showThinking ? "max-md:hidden" : undefined}>Submit answer</span>
+							<Button type="submit" aria-label="Submit answer" title="↵ submits · ⇧↵ newline" disabled={!canSubmit} className={snapshot.showThinking ? dockSubmitButton : "ml-auto h-9 shrink-0 rounded-[6px] px-3.5 text-sm font-medium"}>
+								<span className={snapshot.showThinking ? "sr-only" : undefined}>Submit answer</span>
 								{snapshot.showThinking && (
-									<span className={cn("flex size-9 items-center justify-center rounded-full transition-colors md:hidden", canSubmit ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground/70")}>
+									<span className={cn("flex size-9 items-center justify-center rounded-full transition-colors", canSubmit ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground/70")}>
 										<ArrowUpIcon className="size-[18px]" aria-hidden />
 									</span>
 								)}
