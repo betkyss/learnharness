@@ -18,13 +18,13 @@ import type { Element, ElementContent, Root, RootContent, Text } from "hast";
  * A link or emphasis holding only such a span counts as the span itself.
  * The group, not the span, is then what scrolls when too wide (globals.css).
  *
- * Only Unicode punctuation glues (",", ".", ")", "(", quotes, CJK "，。"):
- * letters never do, so text without spaces (CJK) keeps wrapping normally.
+ * Unicode punctuation and a following trend arrow stay with the span.
+ * Letters never glue, so text without spaces (CJK) keeps wrapping normally.
  * Punctuation between two spans ("$a$,$b$") joins them into one group.
  */
 export const NOBREAK_CLASS = "lh-nobreak";
 
-const LEADING = /^\p{P}+/u;
+const FOLLOWING_MARKS = /^(?:\p{P}+|[ \t]*[↑↓]\p{P}*)/u;
 const TRAILING = /\p{P}+$/u;
 
 /** Inline wrappers that may hold nothing but a span ("[`f`](url)",
@@ -63,7 +63,7 @@ function glueChildren(parent: Root | Element) {
 		while (i + 1 < children.length) {
 			const next = children[i + 1]!;
 			if (next.type !== "text") break;
-			const tail = LEADING.exec(next.value)?.[0];
+			const tail = FOLLOWING_MARKS.exec(next.value)?.[0];
 			if (!tail) break;
 			if (tail.length === next.value.length && isInlineCode(children[i + 2])) {
 				group.push(next, children[i + 2]!);

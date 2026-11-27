@@ -47,6 +47,12 @@ describe("punctuation glue", () => {
 		assert.ok(glued[0]!.text!.endsWith(";"));
 	});
 
+	it("keeps trend arrows beside their labels and preserves the sentence", () => {
+		const { glued, root } = groups("Объём (`size` ↑), попытки (`attempts` ↓).");
+		assert.deepEqual(glued.map(group => group.text), ["(size ↑),", "(attempts ↓)."]);
+		assert.equal(root.textContent, "Объём (size ↑), попытки (attempts ↓).");
+	});
+
 	it("leaves spans with no touching punctuation, letters and code blocks alone", () => {
 		assert.equal(groups("a $x$ b and `y` c").glued.length, 0);
 		assert.equal(groups("中文`代码`中文").glued.length, 0, "letters (CJK) never glue: the text keeps wrapping");

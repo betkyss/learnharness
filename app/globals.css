@@ -345,6 +345,16 @@ body {
 	max-width: none;
 	overflow: visible;
 }
+/* Fit code labels and their punctuation inside the transcript's reading line. */
+.lh-transcript-column .lh-prose [data-streamdown="inline-code"] {
+	font-size: 1em;
+	padding: 0 0.23em;
+}
+.lh-transcript-column .lh-prose [data-streamdown="inline-code"],
+.lh-transcript-column .lh-prose .lh-nobreak:has([data-streamdown="inline-code"]):not(:has(.katex)) {
+	line-height: 1.1;
+	vertical-align: middle;
+}
 /* KaTeX glyphs overhang their boxes: the padding (cancelled by the negative
  * margin, so lines keep their height) keeps the clip and the scroller off
  * them — on the formula's own scroller, or on its group's. */
