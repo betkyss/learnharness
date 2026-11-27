@@ -705,6 +705,32 @@ describe("GraphCanvasRenderer touch pinch, pointercancel, and touch slop", () =>
 		}
 	});
 
+	it("frames all phone nodes between the controls without reserving both margins for cluster labels", () => {
+		const { canvas, restore } = makeFakeCanvasEnv();
+		const cameras: { k: number; x: number; y: number }[] = [];
+		try {
+			const renderer = new GraphCanvasRenderer(canvas as unknown as HTMLCanvasElement, {
+				onSelect: () => {}, onContext: () => {}, onStageClick: () => {}, onCommit: () => {},
+				onCameraMove: t => cameras.push(t),
+			});
+			renderer.setFitPadding(() => ({ left: 12, right: 12, top: 202, bottom: 114 }));
+			renderer.setSettings(DEFAULT_RENDER_SETTINGS);
+			renderer.setData({
+				nodes: [{ id: "a", x: -500, y: -160, label: "First" }, { id: "b", x: 500, y: 160, label: "Last" }],
+				edges: [], clusters: [{ id: "c", label: "A long cluster label", members: ["a", "b"] }],
+				colors: { node: "#fff", edge: "#888", label: "#888", hoverText: "#fff", clusterLightness: { ring: 60, label: 78 } },
+				fontFamily: "sans-serif",
+			});
+			const t = cameras.at(-1)!;
+			assert.equal(t.x - 500 * t.k, 12);
+			assert.equal(t.x + 500 * t.k, 378);
+			assert.equal(t.y, (202 + 844 - 114) / 2);
+			renderer.destroy();
+		} finally {
+			restore();
+		}
+	});
+
 	it("re-fits automatically when a restored initialCamera puts the graph bbox completely outside visible bounds", () => {
 		const { canvas, restore } = makeFakeCanvasEnv();
 		const cameras: { k: number; x: number; y: number }[] = [];

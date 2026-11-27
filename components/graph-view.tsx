@@ -74,7 +74,7 @@ import { GraphOutline } from "./graph-outline";
 import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
 import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
-import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, shouldRestoreCamera, type GraphRenderSettings } from "./graph-canvas.ts";
+import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, shouldRestoreCamera, usesPhoneGraphLayout, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
@@ -1433,13 +1433,10 @@ export function GraphView({
 		if (canvasHidden) return;
 		const canvas = canvasRef.current;
 		if (!canvas) return;
-		// Persisted camera (2026-09-15): the graph reopens exactly where the
-		// user left it — zoom AND pan, in localStorage (per-device view
-		// state, deliberately NOT the server settings ledger). Absent or
-		// corrupt → undefined → the renderer fits on first open, ever.
+		// Desktop restores its last camera. Phones open on the centered overview.
 		let initialCamera: { k: number; x: number; y: number } | null = null;
 		try {
-			const stored = localStorage.getItem(CAMERA_STORAGE_KEY);
+			const stored = usesPhoneGraphLayout() ? null : localStorage.getItem(CAMERA_STORAGE_KEY);
 			if (stored) {
 				const parsed = JSON.parse(stored) as { k?: unknown; x?: unknown; y?: unknown; vw?: unknown; vh?: unknown };
 				initialCamera = shouldRestoreCamera(parsed, canvas.clientWidth, canvas.clientHeight);
@@ -1452,6 +1449,7 @@ export function GraphView({
 		let cameraTimer: ReturnType<typeof setTimeout> | null = null;
 		let lastCamera: { k: number; x: number; y: number; vw: number; vh: number } | null = null;
 		const persistCamera = (t: { k: number; x: number; y: number }) => {
+			if (usesPhoneGraphLayout()) return;
 			lastCamera = { k: t.k, x: t.x, y: t.y, vw: canvas.clientWidth, vh: canvas.clientHeight };
 			if (cameraTimer) clearTimeout(cameraTimer);
 			cameraTimer = setTimeout(() => {
@@ -1514,7 +1512,8 @@ export function GraphView({
 		);
 		renderer.setFitPadding(() => {
 			const rect = canvas.getBoundingClientRect();
-			const isNarrow = rect.width < 768;
+			const phone = usesPhoneGraphLayout();
+			const isNarrow = phone || rect.width < 768;
 			const toolbar = containerRef.current?.parentElement?.querySelector(".graph-toolbar");
 			const dock = document.querySelector("[data-home-dock]");
 			const top = isNarrow && toolbar
@@ -1523,11 +1522,17 @@ export function GraphView({
 			const bottom = dock
 				? Math.max(40, Math.round(rect.bottom - dock.getBoundingClientRect().top) + 12)
 				: 40;
-			const side = isNarrow ? 28 : 40;
+			const side = phone ? 12 : isNarrow ? 28 : 40;
 			return { top, right: side, bottom, left: side };
 		});
+		const chromeObserver = new ResizeObserver(() => renderer.refitPhoneOverview());
+		const toolbar = containerRef.current?.parentElement?.querySelector(".graph-toolbar");
+		const dock = document.querySelector("[data-home-dock]");
+		if (toolbar) chromeObserver.observe(toolbar);
+		if (dock) chromeObserver.observe(dock);
 		rendererRef.current = renderer;
 		return () => {
+			chromeObserver.disconnect();
 			rendererRef.current = null;
 			// Flush a pending camera write so an unmount <250ms after a
 			// move still persists the user's last standpoint.
@@ -1604,7 +1609,8 @@ export function GraphView({
 	// survive; a mid-settle change re-anneals, the honest response). Same
 	// canvasHidden dep as Feed #4 — see there.
 	useEffect(() => {
-		rendererRef.current?.setPhysicsTuning(physicsTuning);
+		// Applying saved controls on phone startup must preserve the positions just framed.
+		rendererRef.current?.setPhysicsTuning(physicsTuning, !usesPhoneGraphLayout() || userTouched.current);
 	}, [physicsTuning, canvasHidden]);
 
 	useLayoutEffect(() => {

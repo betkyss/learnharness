@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { DumbbellIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
+import { usesPhoneGraphLayout } from "@/components/graph-canvas";
 import { MinimalHome } from "@/components/minimal-home";
 import { SetupDialog } from "@/components/setup-dialog";
 import { NodePickerControl } from "@/components/composer-actions";
@@ -304,7 +305,7 @@ export function Home({
 							onStop={() => {}}
 							canSend={(topic.trim().length > 0 || dictation.active || pendingImages.length > 0) && !busy}
 							inputRef={topicInputRef}
-							autoFocus
+							autoFocus={!rendering || !usesPhoneGraphLayout()}
 							onEscape={dictation.active ? dictation.cancel : undefined}
 							placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
 							mobilePlaceholder={mode === "practice" ? "What to practice?" : "What to learn?"}

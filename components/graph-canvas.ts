@@ -455,6 +455,11 @@ export function labelAlpha(
 	return clamp01(1 - (ratio - labelZoom) / span);
 }
 
+/** Phone layout in portrait or in a short touch landscape viewport. */
+export function usesPhoneGraphLayout(): boolean {
+	return typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px), (pointer: coarse) and (max-height: 500px)").matches);
+}
+
 export type FitPadding = number | { top: number; right: number; bottom: number; left: number };
 
 export function normalizeFitPadding(padding: FitPadding): { top: number; right: number; bottom: number; left: number } {
@@ -558,13 +563,14 @@ export function fitTransform(
 	w: number,
 	h: number,
 	padding: FitPadding,
+	maxScale = Infinity,
 ): { x: number; y: number; k: number } {
 	const pad = normalizeFitPadding(padding);
 	const bw = Math.max(bbox.maxX - bbox.minX, 1e-6);
 	const bh = Math.max(bbox.maxY - bbox.minY, 1e-6);
 	const availW = Math.max(1, w - pad.left - pad.right);
 	const availH = Math.max(1, h - pad.top - pad.bottom);
-	const k = Math.min(availW / bw, availH / bh);
+	const k = Math.min(availW / bw, availH / bh, maxScale);
 	const cx = (bbox.minX + bbox.maxX) / 2;
 	const cy = (bbox.minY + bbox.maxY) / 2;
 	const targetCx = pad.left + availW / 2;
@@ -706,6 +712,7 @@ export class GraphCanvasRenderer {
 	private transform: ZoomTransform = zoomIdentity;
 	/** Set once the first fit happens; the camera then survives setData. */
 	private hasFit = false;
+	private phoneOverview = false;
 	/** True until the first setData verifies a restored initialCamera frames the graph. */
 	private restoredFromInitial = false;
 	/** Last-synced CSS size — the resize anchor computes the world point
@@ -820,6 +827,7 @@ export class GraphCanvasRenderer {
 		this.zoomBehavior = zoom<HTMLCanvasElement, unknown>()
 			.scaleExtent([0.02, 40])
 			.on("zoom", ({ transform }) => {
+				this.phoneOverview = false;
 				this.transform = transform;
 				this.markDirty();
 				// The transform doubles as the persistence payload (view state).
@@ -875,7 +883,7 @@ export class GraphCanvasRenderer {
 			if (prevW !== this.viewW && (prevW < 640 || this.viewW < 640)) {
 				this.geoVersion++;
 			}
-			if (!this.hasFit) this.fit(); // first real size → fit once
+			if (!this.hasFit || this.phoneOverview) this.fit(); // keep a phone overview centered after rotation
 			else {
 				this.refreshFitZoom(); // the gate's "1×" is viewport-bound
 				// Center-anchor (2026-09-17, owner): same world point under
@@ -898,23 +906,28 @@ export class GraphCanvasRenderer {
 		this.syncSize();
 	}
 
-	// ── Public API ──
-
-	setData(data: CanvasData): void {
-		this.data = data;
-		this.nodeById = new Map(data.nodes.map((n) => [n.id, n]));
+	private boundsOf(nodes: CanvasNode[]) {
 		let minX = Infinity;
 		let minY = Infinity;
 		let maxX = -Infinity;
 		let maxY = -Infinity;
-		for (const n of data.nodes) {
+		for (const n of nodes) {
 			if (n.x < minX) minX = n.x;
 			if (n.y < minY) minY = n.y;
 			if (n.x > maxX) maxX = n.x;
 			if (n.y > maxY) maxY = n.y;
 		}
-		this.worldBBox = { minX, maxX, minY, maxY };
-		if (!this.hasFit && data.nodes.length > 0) this.fit();
+		return { minX, maxX, minY, maxY };
+	}
+
+	// ── Public API ──
+
+	setData(data: CanvasData): void {
+		this.data = data;
+		this.nodeById = new Map(data.nodes.map((n) => [n.id, n]));
+		this.worldBBox = this.boundsOf(data.nodes);
+		const { minX, minY, maxX, maxY } = this.worldBBox;
+		if ((!this.hasFit || this.phoneOverview) && data.nodes.length > 0) this.fit();
 		else if (this.restoredFromInitial && data.nodes.length > 0) {
 			this.restoredFromInitial = false;
 			const w = this.canvas.clientWidth;
@@ -971,14 +984,14 @@ export class GraphCanvasRenderer {
 	 *  survive; velocities restart clean, which reads as "re-relax with
 	 *  the new feel"). A mid-settle change re-anneals, which is the
 	 *  honest response to new physics. */
-	setPhysicsTuning(input: Partial<PhysicsTuning>): void {
+	setPhysicsTuning(input: Partial<PhysicsTuning>, reheat = true): void {
 		this.physicsTuning = sanitizePhysicsTuning(input);
 		this.buildSim();
 		// Reheat: a tuning change re-anneals the layout from its current
 		// state, so mode toggles (off/vertical/radial) visibly RE-FORM the
 		// graph instead of waiting for the next drag. Mid-drag is safe —
 		// buildSim preserved the pinned node's fx/fy.
-		if (this.sim) {
+		if (this.sim && reheat) {
 			this.sim.alpha(1);
 			this.simActive = true;
 		}
@@ -1037,7 +1050,7 @@ export class GraphCanvasRenderer {
 		let { top, right, bottom, left } = base;
 		// On narrow screens, reserve horizontal breathing room for centered cluster labels
 		// so side labels stay inside the viewport after Fit.
-		if (w < 640 && this.data && this.data.clusters.length > 0 && (this.settings?.clusterLabels ?? true)) {
+		if (w < 640 && !usesPhoneGraphLayout() && this.data && this.data.clusters.length > 0 && (this.settings?.clusterLabels ?? true)) {
 			const labelMargin = Math.min(Math.round(this.regionLabelMaxWidth() / 2), Math.round(w * 0.22));
 			left = Math.max(left, labelMargin);
 			right = Math.max(right, labelMargin);
@@ -1081,7 +1094,9 @@ export class GraphCanvasRenderer {
 		const h = this.canvas.clientHeight;
 		if (w < 10 || h < 10) return; // layout not ready yet; the ResizeObserver retries
 		const pad = this.resolveFitPadding(w, h);
-		const t = fitTransform(this.worldBBox, w, h, pad);
+		const phone = usesPhoneGraphLayout();
+		if (phone) this.worldBBox = this.boundsOf(this.data.nodes);
+		const t = fitTransform(this.worldBBox, w, h, pad, phone ? 1.5 : Infinity);
 		this.kFit = t.k;
 		this.hasFit = true;
 		this.restoredFromInitial = false;
@@ -1089,6 +1104,11 @@ export class GraphCanvasRenderer {
 			this.zoomBehavior.transform,
 			zoomIdentity.translate(t.x, t.y).scale(t.k),
 		);
+		this.phoneOverview = phone;
+	}
+
+	refitPhoneOverview(): void {
+		if (this.phoneOverview) this.fit();
 	}
 
 	/** Frame source/chain members without changing the original graph rendering. */
@@ -1127,7 +1147,7 @@ export class GraphCanvasRenderer {
 		if (!this.worldBBox) return;
 		const w = this.canvas.clientWidth;
 		const h = this.canvas.clientHeight;
-		if (w >= 10 && h >= 10) this.kFit = fitTransform(this.worldBBox, w, h, this.resolveFitPadding(w, h)).k;
+		if (w >= 10 && h >= 10) this.kFit = fitTransform(this.worldBBox, w, h, this.resolveFitPadding(w, h), usesPhoneGraphLayout() ? 1.5 : Infinity).k;
 	}
 
 	destroy(): void {
@@ -1472,6 +1492,7 @@ export class GraphCanvasRenderer {
 		// Settled (drag released long ago, alpha annealed away)?
 		if (!this.dragId && this.sim.alpha() < SIM_SETTLE_ALPHA) {
 			this.simActive = false;
+			this.refitPhoneOverview();
 			this.scheduleCommit();
 			return false;
 		}
@@ -2066,8 +2087,14 @@ export class GraphCanvasRenderer {
 				if (!rm.lines) continue;
 				ctx.fillStyle = `hsla(${rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
 				const firstOffset = (-(rm.lines.length - 1) / 2) * lineH;
+				let labelX = rm.cx;
+				if (this.phoneOverview) {
+					// Keep edge labels readable without shrinking every node to reserve their width.
+					const halfWidth = Math.max(...rm.lines.map(line => ctx.measureText(line).width)) / 2;
+					labelX = Math.max((4 - tx) / k + halfWidth, Math.min(labelX, (w - 4 - tx) / k - halfWidth));
+				}
 				for (let i = 0; i < rm.lines.length; i++) {
-					ctx.fillText(rm.lines[i]!, rm.cx, rm.cy + firstOffset + i * lineH);
+					ctx.fillText(rm.lines[i]!, labelX, rm.cy + firstOffset + i * lineH);
 				}
 			}
 			ctx.restore();
