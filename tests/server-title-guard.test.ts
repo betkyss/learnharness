@@ -74,12 +74,20 @@ describe("macOS backend process.title guard", () => {
 		assert.equal(fixture.nativeReads(), 1);
 	});
 
+	it("keeps the standalone web service out of Launch Services", () => {
+		const fixture = titleFixture("darwin", { ELECTRON_RUN_AS_NODE: "1", LH_WEB_SERVER: "1" });
+		fixture.process.title = "next-server";
+		assert.equal(fixture.process.title, "next-server");
+		assert.deepEqual(fixture.nativeWrites, []);
+	});
+
 	for (const [label, platform, env] of [
 		["Windows", "win32", backendEnv],
 		["Linux", "linux", backendEnv],
 		["full-Electron browser helper", "darwin", {}],
 		["non-backend Node child", "darwin", { ELECTRON_RUN_AS_NODE: "1" }],
 		["non-Node-mode process", "darwin", { LH_DESKTOP_SERVER: "1" }],
+		["web service browser helper", "darwin", { LH_WEB_SERVER: "1" }],
 	] as const) {
 		it(`leaves the original property untouched for ${label}`, () => {
 			const fixture = titleFixture(platform, env);
