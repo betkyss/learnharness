@@ -190,6 +190,7 @@ export interface QuestionDockProps {
 	onExpand: () => void;
 	/** Explicit collapse back to the compact strip (essential on mobile where the expanded card fills the viewport). */
 	onCollapse?: () => void;
+	onOptionSelected?: () => void;
 	/** Built-in dictation controller for mobile (<768px) where desktop StatsBar is hidden. */
 	dictation?: Dictation;
 	onSubmit: (output: QuestionAnswerData) => void;
@@ -236,6 +237,7 @@ export function QuestionDock({
 	reveal = false,
 	onExpand,
 	onCollapse,
+	onOptionSelected,
 	dictation,
 	onSubmit,
 	onPrepareSubmission,
@@ -298,6 +300,7 @@ export function QuestionDock({
 					phase={phase}
 					active={expanded}
 					onCollapse={onCollapse}
+					onOptionSelected={onOptionSelected}
 					dictation={dictation}
 					onSubmit={onSubmit}
 					onPrepareSubmission={onPrepareSubmission}
@@ -410,6 +413,7 @@ function QuestionDockForm({
 	phase = "probe",
 	active,
 	onCollapse,
+	onOptionSelected,
 	dictation,
 	onSubmit,
 	onPrepareSubmission,
@@ -538,7 +542,11 @@ function QuestionDockForm({
 		dictationClaim,
 	);
 
-	const toggle = (idx: number) => setSel(toggleOption(selectMode, sel, idx));
+	const toggle = (idx: number) => {
+		const next = toggleOption(selectMode, sel, idx);
+		setSel(next);
+		if (next.selected.has(idx)) onOptionSelected?.();
+	};
 
 	const nativeCanSubmit =
 		qd.mode === "text"

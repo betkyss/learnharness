@@ -79,7 +79,16 @@ export async function checkMobileChat(page, predictionUrl) {
 		assert.ok(Math.max(...dockPositions) - Math.min(...dockPositions) > 10, "dock still moves");
 	}
 	await checkPosition(reveal);
-	await scrollBy(100000); // Hide from the bottom of the expanded question.
+	await page.$eval("[role=log] > div", el => {
+		el.scrollTop = el.scrollHeight - el.clientHeight - 48;
+	});
+	await page.tap('[data-testid="question-dock"] [role="radio"]');
+	await page.waitForSelector('[data-testid="question-dock"] [role="radio"][aria-checked="true"]');
+	const distanceAfterChoice = await page.$eval("[role=log] > div", async el => {
+		await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		return el.scrollHeight - el.clientHeight - el.scrollTop;
+	});
+	assert.ok(distanceAfterChoice <= 2, `a mobile Check choice leaves ${distanceAfterChoice}px below the transcript viewport`);
 	await checkPosition(hide);
 	await scrollBy(-350);
 	await checkPosition('[data-testid="question-dock-bar"]');

@@ -3606,6 +3606,9 @@ export function DockOverlay({
 									phase={phase}
 									onExpand={expandAndReveal}
 									onCollapse={collapseDock}
+									onOptionSelected={requiresReveal && pending.tool === "quiz" ? () => {
+										if (window.innerWidth < 768) void scrollToBottom("instant");
+									} : undefined}
 									dictation={questionDictation}
 									onSubmit={onSubmitAnswer}
 									onPrepareSubmission={onPrepareBuiltin}
