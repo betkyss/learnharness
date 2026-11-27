@@ -1361,7 +1361,8 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.waitForSelector('[data-testid="mobile-session-settings-trigger"]', { visible: true });
 		await page.waitForSelector('[data-testid="plugin-question-dictation-toggle"]', { visible: true });
 		const draftText = "  exact offline answer\n\tsecond line  \n";
-		await page.locator(questionEditor).fill(draftText);
+		await page.focus(questionEditor);
+		await page.keyboard.sendCharacter(draftText);
 		await page.$eval(questionEditor, node => node.setSelectionRange(3, 8));
 		const editor = await page.$(questionEditor);
 		const beforeFold = await editor.evaluate(node => ({ mount: node.dataset.mount, value: node.value, start: node.selectionStart, end: node.selectionEnd, publishes: node.dataset.publishes }));
@@ -1411,9 +1412,11 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await editor.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
 		await page.keyboard.press("Tab");
 		assert.equal(await editor.evaluate(node => document.activeElement === node && node.dataset.tabs === "1"), true, "Plain Tab must invoke the current plugin editor once rather than native/global focus traversal");
+		await page.keyboard.down("Shift");
 		await page.keyboard.press("Enter");
+		await page.keyboard.up("Shift");
 		const expectedAnswer = draftText + "\t\n";
-		assert.equal(await editor.evaluate(node => node.value), expectedAnswer, "Unclaimed Enter edits the textarea instead of submitting");
+		assert.equal(await editor.evaluate(node => node.value), expectedAnswer, "Shift+Enter inserts a newline in the plugin editor");
 		const hostThinking = "Host thinking stays separate from the exact answer.";
 		await page.locator(`${questionDock} [contenteditable="true"][aria-label="Your thinking"]`).fill(hostThinking);
 		await editor.focus();
