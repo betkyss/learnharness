@@ -1,15 +1,13 @@
 import { CONFIDENCE_STOPS, type QuestionDraft } from "@/src/core";
 
 const PREFIX = "lh.question-draft.v1:";
-function storage(): Storage | null {
-	try { return typeof window === "undefined" ? null : window.sessionStorage; } catch { return null; }
+const STORAGE_TYPES = ["localStorage", "sessionStorage"] as const;
+function storage(type: (typeof STORAGE_TYPES)[number]): Storage | undefined {
+	try { return typeof window === "undefined" ? undefined : window[type]; } catch { return undefined; }
 }
 const keyOf = (chatId: string) => PREFIX + encodeURIComponent(chatId);
 
-/** One current question per chat, scoped to this browser tab. */
-export function readQuestionDraft(chatId: string, pendingKey: string | undefined): QuestionDraft | undefined {
-	const store = storage();
-	if (!store) return;
+function readStoredQuestionDraft(store: Storage, chatId: string, pendingKey: string | undefined): QuestionDraft | undefined {
 	try {
 		const raw = store.getItem(keyOf(chatId));
 		if (!raw) return;
@@ -28,14 +26,29 @@ export function readQuestionDraft(chatId: string, pendingKey: string | undefined
 	} catch { try { store.removeItem(keyOf(chatId)); } catch {} return; }
 }
 
+/** One current question per chat. Fall back to drafts written by older builds in this tab. */
+export function readQuestionDraft(chatId: string, pendingKey: string | undefined): QuestionDraft | undefined {
+	for (const type of STORAGE_TYPES) {
+		const store = storage(type);
+		const draft = store && readStoredQuestionDraft(store, chatId, pendingKey);
+		if (draft) return draft;
+	}
+}
+
 export function writeQuestionDraft(chatId: string, key: string, draft: QuestionDraft): void {
-	try { storage()?.setItem(keyOf(chatId), JSON.stringify({ key, ...draft, form: draft.form ? { ...draft.form, selection: { ...draft.form.selection, selected: [...draft.form.selection.selected] } } : undefined })); } catch {}
+	const store = storage("localStorage") ?? storage("sessionStorage");
+	try { store?.setItem(keyOf(chatId), JSON.stringify({ key, ...draft, form: draft.form ? { ...draft.form, selection: { ...draft.form.selection, selected: [...draft.form.selection.selected] } } : undefined })); } catch {}
 }
 
 export function retainQuestionDraft(chatId: string, pendingKey: string | undefined): void {
-	readQuestionDraft(chatId, pendingKey);
+	for (const type of STORAGE_TYPES) {
+		const store = storage(type);
+		if (store) readStoredQuestionDraft(store, chatId, pendingKey);
+	}
 }
 
 export function clearChatQuestionDraft(chatId: string): void {
- try { storage()?.removeItem(keyOf(chatId)); } catch {}
+	for (const type of STORAGE_TYPES) {
+		try { storage(type)?.removeItem(keyOf(chatId)); } catch {}
+	}
 }

@@ -1472,6 +1472,10 @@ export class SessionModel {
 	/** Submission snapshots outlive the dock, not the session mount. */
 	questionDraft(questionKey: string): QuestionDraft | undefined {
 		if (questionKey !== pendingQuestionOf(this.base)?.key) return;
+		return this.restoreQuestionDraft(questionKey);
+	}
+
+	private restoreQuestionDraft(questionKey: string): QuestionDraft | undefined {
 		if (!this.questionDrafts.has(questionKey)) {
 			const restored = readQuestionDraft(this.chatId, questionKey);
 			if (restored) this.questionDrafts.set(questionKey, restored);
@@ -1480,7 +1484,8 @@ export class SessionModel {
 	}
 
 	saveQuestionDraft(questionKey: string, draft: Partial<QuestionDraft>): void {
-		const merged = { ...this.questionDraft(questionKey), ...draft };
+		if (questionKey !== pendingQuestionOf(this.base)?.key) return;
+		const merged = { ...this.restoreQuestionDraft(questionKey), ...draft };
 		this.questionDrafts.set(questionKey, merged);
 		writeQuestionDraft(this.chatId, questionKey, merged);
 	}

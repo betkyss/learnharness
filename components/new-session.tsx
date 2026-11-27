@@ -19,6 +19,8 @@ import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
+import { openingTextDraftKey, transferOpeningTextDraft } from "./text-draft-storage";
+import { useTextDraft } from "./use-text-draft";
 import type { ChatSettings, GraphSnapshot } from "@/src/core";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
@@ -257,16 +259,8 @@ export function DraftShell({
 
 export function NewSession({ initialConfigured, mode = "teach" }: { initialConfigured: boolean; mode?: "teach" | "practice" }) {
 	const router = useRouter();
-	const [text, setText] = useState("");
-	/* The draft MIRROR ("nothing gets lost" round, 2026-10-01): the shell's
-	 * finish-first send calls THIS send after the dictation flush — which
-	 * landed via setState and may not have re-rendered yet. The send reads
-	 * the mirror; every write keeps it current. */
-	const textRef = useRef("");
-	const applyText = (v: string) => {
-		textRef.current = v;
-		setText(v);
-	};
+	const draftKey = openingTextDraftKey(mode);
+	const { value: text, ref: textRef, change: applyText } = useTextDraft(draftKey);
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
@@ -332,7 +326,8 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	}, []);
 
 	const send = useCallback(() => {
-		const rawDraft = textRef.current.trim();
+		const originalText = textRef.current;
+		const rawDraft = originalText.trim();
 		const images = pendingImagesRef.current.map((item) => item.image);
 		const draft = rawDraft || (images.length > 0 ? "Image question" : "");
 		if (!draft || startingRef.current) return;
@@ -363,6 +358,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 			.then((target) => {
 				if (target) {
 					const createdId = target.replace(/^\/chat\//, "");
+					if (createdId) transferOpeningTextDraft(draftKey, createdId, originalText);
 					if (images.length > 0 && createdId) stashOpeningImages(createdId, images);
 					router.push(target);
 				} else { startingRef.current = false; setBusy(false); }
@@ -372,7 +368,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				setBusy(false);
 				setStartError(true);
 			});
-	}, [router, configured, zeroKeys, catalog, mode]);
+	}, [router, configured, zeroKeys, catalog, mode, draftKey, textRef]);
 
 	return (
 		<>

@@ -79,20 +79,44 @@ export async function checkMobileChat(page, predictionUrl) {
 		assert.ok(Math.max(...dockPositions) - Math.min(...dockPositions) > 10, "dock still moves");
 	}
 	await checkPosition(reveal);
-	await page.$eval("[role=log] > div", el => {
-		el.scrollTop = el.scrollHeight - el.clientHeight - 48;
-	});
-	await page.tap('[data-testid="question-dock"] [role="radio"]');
-	await page.waitForSelector('[data-testid="question-dock"] [role="radio"][aria-checked="true"]');
-	const distanceAfterChoice = await page.$eval("[role=log] > div", async el => {
-		await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-		return el.scrollHeight - el.clientHeight - el.scrollTop;
-	});
-	assert.ok(distanceAfterChoice <= 2, `a mobile Check choice leaves ${distanceAfterChoice}px below the transcript viewport`);
+	await scrollBy(100000);
 	await checkPosition(hide);
 	await scrollBy(-350);
 	await checkPosition('[data-testid="question-dock-bar"]');
 	await checkPosition(hide);
+	await checkPosition('[data-testid="question-dock-bar"]');
+
+	const transcript = "[role=log] > div";
+	const option = '[data-testid="question-dock"] [role="radio"]';
+	const beforeChoice = await page.$eval(transcript, el => el.scrollTop);
+	await page.tap(option);
+	await page.waitForSelector(option + '[aria-checked="true"]');
+	const afterChoice = await page.$eval(transcript, el => el.scrollTop);
+	// Focus stays inside the question while the reader moves above the end.
+	await page.$eval(option, el => el.focus({ preventScroll: true }));
+	await page.$eval(transcript, el => { el.scrollTop = el.scrollHeight - el.clientHeight - 280; });
+	await page.setRequestInterception(true);
+	let answerRequest;
+	const holdAnswer = request => {
+		if (request.method() === "POST" && new URL(request.url()).pathname === "/api/chat") answerRequest = request;
+		else return request.continue();
+	};
+	page.on("request", holdAnswer);
+	try {
+		await page.tap('[aria-label="Submit answer"]');
+		await page.waitForSelector('[data-testid="answered-card"]');
+		const distance = await page.$eval(transcript, async el => {
+			await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+			return el.scrollHeight - el.clientHeight - el.scrollTop;
+		});
+		assert.ok(answerRequest, "the quiz answer was submitted");
+		assert.ok(distance <= 2, `a submitted mobile Check answer leaves ${distance}px below the transcript viewport`);
+		assert.ok(Math.abs(afterChoice - beforeChoice) <= 1, "choosing an option keeps the reading position");
+	} finally {
+		await answerRequest?.abort();
+		page.off("request", holdAnswer);
+		await page.setRequestInterception(false);
+	}
 
 	// Predictions arrive expanded. Hide and reopen use the same reading
 	// position rule as a teach check without changing the arrival behavior.

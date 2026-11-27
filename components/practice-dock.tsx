@@ -10,6 +10,7 @@ import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput } from "@/components/path-input";
+import { clearTextDraft, readTextDraft, writeTextDraft } from "./text-draft-storage";
 import { teaserText } from "@/components/question-dock";
 import type { PrepareThinkingSubmission } from "./plugin-submission-adapters";
 import { cn } from "@/lib/utils";
@@ -38,6 +39,7 @@ export interface PracticeDockProps {
 	viewReader?: ViewReaderRef<string>;
 	/** The active problem's tool-call id (submissions target it). */
 	problemCallId: string;
+	draftKey?: string;
 	/** The pose's arguments — only the statement is the learner's (the
 	 *  mode badge would edge toward announcing the target; dropped). */
 	input: { statement: string };
@@ -70,18 +72,29 @@ export interface PracticeDockProps {
 	compactionRunning?: boolean;
 }
 
-export function PracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onCollapse, dictation, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
+export function PracticeDock({ viewReader, problemCallId, draftKey, input, expanded, onExpand, onCollapse, dictation, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const [nativeThinking, setNativeThinking] = useState("");
 	const custom = useRef(customInput); custom.current = customInput;
 	const thinking = customInput ? customInput.thinking : nativeThinking;
-	const setThinking = (value: string) => { if (custom.current) custom.current.onThinkingChange(value); else setNativeThinking(value); };
+	const setThinking = useCallback((value: string, persist = true) => {
+		if (persist && draftKey) writeTextDraft(draftKey, value);
+		if (custom.current) custom.current.onThinkingChange(value);
+		else setNativeThinking(value);
+	}, [draftKey]);
 	// Ref MIRRORS the field ("nothing gets lost", the question-dock
 	// discipline): a submit resuming after `await finishDictation()` reads
 	// the tail, never a stale closure.
 	const thinkingRef = useRef(thinking); thinkingRef.current = thinking;
 	const editRevision = useRef(0);
+	useLayoutEffect(() => {
+		const saved = draftKey ? readTextDraft(draftKey) : "";
+		if (saved) {
+			thinkingRef.current = saved;
+			setThinking(saved, false);
+		}
+	}, [draftKey, setThinking]);
 	useLayoutEffect(() => {
 		if (!viewReader) return;
 		const read = () => thinkingRef.current;
@@ -96,7 +109,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 				thinkingRef.current = v; editRevision.current++;
 				setThinking(v);
 			},
-			[],
+			[setThinking],
 		),
 		true,
 	);
@@ -108,8 +121,15 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 		if (prepare) {
 			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput)) return;
 			let capturedRevision = editRevision.current;
-			prepare(() => { capturedRevision = editRevision.current; return customInput ? thinkingRef.current : thinkingRef.current.trim(); }, captured => {
-				if (editRevision.current === capturedRevision && (customInput ? thinkingRef.current : thinkingRef.current.trim()) === captured) { thinkingRef.current = ""; setThinking(""); }
+			let capturedText = "";
+			prepare(() => {
+				capturedRevision = editRevision.current;
+				capturedText = thinkingRef.current;
+				return customInput ? capturedText : capturedText.trim();
+			}, captured => {
+				if ((customInput ? capturedText : capturedText.trim()) !== captured) return;
+				if (draftKey) clearTextDraft(draftKey, capturedText);
+				if (editRevision.current === capturedRevision) { thinkingRef.current = ""; setThinking("", false); }
 			});
 			return;
 		}

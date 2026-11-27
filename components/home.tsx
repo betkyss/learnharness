@@ -20,6 +20,8 @@ import { SidebarToggle } from "@/components/sidebar";
 import { StatsBar } from "@/components/stats-bar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
+import { openingTextDraftKey, transferOpeningTextDraft } from "./text-draft-storage";
+import { useTextDraft } from "./use-text-draft";
 import type { TurnUsage } from "@/src/core";
 
 /**
@@ -45,12 +47,8 @@ export function Home({
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/", viewKey: "/", bodyRef });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	const [folderFilterSlot, setFolderFilterSlot] = useState<HTMLElement | null>(null);
-	const [topic, setTopic] = useState("");
-	/* The topic MIRROR ("nothing gets lost" round, 2026-10-01 — same
-	 * mechanics as the chat composer, owner's consistency ruling): a
-	 * dictation flush lands via setState, invisible to a closure that
-	 * waited through `await finish()`. Kept current at every write. */
-	const topicRef = useRef("");
+	const draftKey = openingTextDraftKey("home");
+	const { value: topic, ref: topicRef, change: applyTopic } = useTextDraft(draftKey);
 	// First-run gate (model-slots wave, owner 2026-09-20): chats cannot
 	// start until the user has picked all three slots — no defaults for
 	// 33 providers. The dock shows the CTA while unconfigured; submitting
@@ -63,11 +61,7 @@ export function Home({
 	const dictation = useDictation({
 		// Ref-first: the join reads the mirror so the send resuming after
 		// `await finish()` sees the dictated tail.
-		append: (t) => {
-			const v = joinDictation(topicRef.current, t);
-			topicRef.current = v;
-			setTopic(v);
-		},
+		append: (t) => applyTopic(joinDictation(topicRef.current, t)),
 	});
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef(false);
@@ -146,7 +140,8 @@ export function Home({
 		void dictation.finish().then(() => begin());
 	};
 	const begin = async () => {
-		const rawText = topicRef.current.trim();
+		const originalText = topicRef.current;
+		const rawText = originalText.trim();
 		const images = pendingImagesRef.current.map((item) => item.image);
 		const t = rawText || (images.length > 0 ? "Image question" : "");
 		if (!t || startingRef.current) return;
@@ -187,6 +182,7 @@ export function Home({
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
 			}, fetch, JSON.stringify(catalog?.slots.strong));
 			const createdId = target.replace(/^\/chat\//, "");
+			if (createdId) transferOpeningTextDraft(draftKey, createdId, originalText);
 			if (images.length > 0 && createdId) stashOpeningImages(createdId, images);
 			router.push(target);
 		} catch {
@@ -318,10 +314,7 @@ export function Home({
 						<Composer
 							busy={busy}
 							value={topic}
-							onChange={(value) => {
-								topicRef.current = value;
-								setTopic(value);
-							}}
+							onChange={applyTopic}
 							onSend={start}
 							onStop={() => {}}
 							canSend={(topic.trim().length > 0 || dictation.active || pendingImages.length > 0) && !busy}

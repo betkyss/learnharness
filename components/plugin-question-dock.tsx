@@ -9,6 +9,7 @@ import { usePlugins } from "./plugins";
 import { ArrowUpIcon, ChevronDownIcon } from "lucide-react";
 import { QuestionDockBar } from "./question-dock";
 import { PathInput } from "./path-input";
+import { chatTextDraftKey, readTextDraft, writeTextDraft } from "./text-draft-storage";
 import { finishDictation, InlineDictationIndicator, joinDictation, MobileDictationButton, MobileDictationError, usePluginQuestionDictationTarget, type Dictation } from "./dictation";
 import { cn } from "@/lib/utils";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -61,6 +62,19 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 	}, [viewReader]);
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, draft.answer, draft.thinking, draft.readingThinking, failed, available, registration]);
 	const key = pluginQuestionOccurrenceKey(snapshot.occurrence);
+	const thinkingDraftKey = chatTextDraftKey(chatId, "plugin-thinking", key);
+	useLayoutEffect(() => {
+		const saved = snapshot.showThinking ? readTextDraft(thinkingDraftKey) : "";
+		if (saved && draft.thinking !== saved) {
+			draft.thinking = saved;
+			render();
+		}
+	}, [draft, snapshot.showThinking, thinkingDraftKey]);
+	const changeThinking = useCallback((value: string) => {
+		draft.thinking = value;
+		writeTextDraft(thinkingDraftKey, value);
+		render();
+	}, [draft, thinkingDraftKey]);
 	const canonicalReady = reconciliation === "ready";
 	// Unknown availability during reconciliation is not revocation. Retain
 	// only an already-admitted generation with the same live registration;
@@ -141,9 +155,9 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 		if (now.reveal || keyOf(now.snapshot) !== key) return; // Reading owns the unrevealed phase.
 		// Host thinking is a draft channel, not plugin execution authority:
 		// an already-captured final must survive reconciliation or compaction.
-		if (snapshot.showThinking) { draft.thinking = joinDictation(draft.thinking, text); render(); }
+		if (snapshot.showThinking) changeThinking(joinDictation(draft.thinking, text));
 		else if (!failed && speechLease === lease.current && now.registration && leaseRegistration.current === now.registration && now.available) await speechLease?.append(text);
-	}, [key, snapshot.showThinking, speechLease, reveal, failed, draft]);
+	}, [key, snapshot.showThinking, speechLease, failed, draft, changeThinking]);
 	usePluginQuestionDictationTarget(append, !reveal);
 	const micAvailable = reveal || snapshot.showThinking || (!!registration && leaseRegistration.current === registration && !!lease.current?.speech && available && !failed);
 	useEffect(() => { onMicAvailable(micAvailable); return () => onMicAvailable(false); }, [micAvailable, onMicAvailable]);
@@ -187,7 +201,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 							</div>
 						)}
 						{snapshot.showThinking && (
-							<PathInput ref={thinking} value={draft.thinking} onValueChange={value => { draft.thinking = value; render(); }} data-mobile-placeholder="Your thinking…" onKeyDown={event => {
+							<PathInput ref={thinking} value={draft.thinking} onValueChange={changeThinking} data-mobile-placeholder="Your thinking…" onKeyDown={event => {
 								if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
 								if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
 								if (event.key === "Enter" && !event.altKey && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }

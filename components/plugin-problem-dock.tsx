@@ -1,5 +1,6 @@
 "use client";
 
+import { chatTextDraftKey, clearTextDraft } from "./text-draft-storage";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { clonePluginQuestionJson, freezePluginQuestionValue, pluginQuestionOccurrenceKey,
   type ChatInput, type PluginProblemSnapshot, type PluginProblemMountContext, type PluginSubmissionOccurrence } from "@/src/core";
@@ -39,6 +40,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
   const root = useRef<HTMLDivElement>(null), editor = useRef<HTMLDivElement>(null);
   const lease = useRef<ProblemEditorLease | null>(null), owner = useRef(registration);
   const key = `${snapshot.problemId}:${pluginQuestionOccurrenceKey(occurrence)}`, ownerKey = useRef(key);
+  const draftKey = chatTextDraftKey(chatId, "plugin-practice", key);
   const current = useRef({ ...props, key }); current.current = { ...props, key };
   const [failed, setFailed] = useState(false), [submitting, setSubmitting] = useState(false);
   const [, render] = useReducer(value => value + 1, 0);
@@ -92,7 +94,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
     };
     const accepted = () => {
       if (current.current.key === before.key && thinkingRevision.current === revision && before.draft.thinking === captured) {
-        if (clearThinking) clearThinking(captured); else { before.draft.thinking = ""; render(); }
+        if (clearThinking) clearThinking(captured); else { clearTextDraft(draftKey, captured); before.draft.thinking = ""; render(); }
       }
     };
     try {
@@ -100,7 +102,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
       else { await finishDictation(); if (valid() && await before.send(capture())) accepted(); }
     } catch { /* Invalid/cancelled preparation preserves every draft channel. */ }
     finally { latch.current = false; setSubmitting(false); }
-  }, [controller, failed]);
+  }, [controller, draftKey, failed]);
   const latestSubmit = useRef(submit); latestSubmit.current = submit;
   useEffect(() => ownPluginQuestionKeys({
     eligible: () => {
@@ -118,7 +120,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
   const canSubmit = ready && reconciliation === "ready" && available && !!registration && owner.current === registration && ownerKey.current === key && !failed && !!lease.current?.ready && draft.submission.status === "ready" && !submitting;
   const unavailable = reconciliation === "ready" && (!available || !registration || failed);
   return <div ref={root} data-testid="plugin-problem-dock">
-    <PracticeDock problemCallId={occurrence.toolCallId} input={snapshot.input} expanded={expanded} onExpand={props.onExpand} onCollapse={props.onCollapse} dictation={props.dictation}
+    <PracticeDock problemCallId={occurrence.toolCallId} draftKey={draftKey} input={snapshot.input} expanded={expanded} onExpand={props.onExpand} onCollapse={props.onCollapse} dictation={props.dictation}
       onSubmit={() => {}} preparing={props.preparing || submitting || !ready} compactionRunning={props.compactionRunning} onEscape={props.onEscape}
       customInput={{ thinking: draft.thinking, onThinkingChange(value) { draft.thinking = value; thinkingRevision.current++; render(); }, ready: canSubmit,
         editor: <div className="px-4 py-2">

@@ -40,6 +40,7 @@ import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { dockStateKey } from "@/components/dock-state-key";
 import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { chatTextDraftKey, clearTextDraft, readTextDraft, writeTextDraft } from "@/components/text-draft-storage";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { CHAT_WIDTH_REM, useAppearance } from "@/components/settings/appearance";
@@ -1135,6 +1136,7 @@ export function Chat({
 	 * separate `readingThinking` field. Reset per pending question. */
 	const [readingThinkingSeed, setReadingThinkingSeed] = useState({ questionId: null as string | null, value: "", revision: 0 });
 	const readingThinkingRef = useRef("");
+	const pluginReadingKey = pendingPlugin ? chatTextDraftKey(chatId, "plugin-reading", pluginQuestionOccurrenceKey(pendingPlugin.occurrence)) : undefined;
 
 	// ⌘T (toggle-user-thinking, owner round 2026-10-07): set EVERY user
 	// thinking row to one state — transcript rows default open, so the
@@ -1148,8 +1150,12 @@ export function Chat({
 	}, [controller]);
 	const applyReadingThinking = useCallback((v: string) => {
 		readingThinkingRef.current = v;
+		if (pendingPlugin && pluginReadingKey) {
+			pluginQuestionDraft(pendingPlugin).readingThinking = v;
+			writeTextDraft(pluginReadingKey, v);
+		}
 		if (pending) saveQuestionDraft(pending.key, { readingThinking: v });
-	}, [pending, saveQuestionDraft]);
+	}, [pending, pendingPlugin, pluginQuestionDraft, pluginReadingKey, saveQuestionDraft]);
 	const clearReadingThinking = useCallback(() => {
 		readingThinkingRef.current = "";
 		setReadingThinkingSeed((previous) => ({ ...previous, value: "", revision: previous.revision + 1 }));
@@ -1158,14 +1164,18 @@ export function Chat({
 	useLayoutEffect(() => {
 		// Different calls never share a draft; a failed submission of THIS
 		// call restores the reading channel alongside the form's snapshot.
-		const value = pendingPlugin ? pluginQuestionDraft(pendingPlugin).readingThinking : pendingQuestionId ? questionDraft(pendingQuestionId)?.readingThinking ?? "" : "";
+		const pluginDraft = pendingPlugin && pluginQuestionDraft(pendingPlugin);
+		const value = pluginDraft && pluginReadingKey
+			? readTextDraft(pluginReadingKey) || pluginDraft.readingThinking
+			: pendingQuestionId ? questionDraft(pendingQuestionId)?.readingThinking ?? "" : "";
+		if (pluginDraft) pluginDraft.readingThinking = value;
 		readingThinkingRef.current = value;
 		setReadingThinkingSeed((previous) =>
 			previous.questionId === pendingQuestionId && previous.value === value
 				? previous
 				: { questionId: pendingQuestionId, value, revision: previous.revision + 1 },
 		);
-	}, [pendingQuestionId, questionDraft, pluginQuestionDraft]);
+	}, [pendingQuestionId, questionDraft, pluginQuestionDraft, pluginReadingKey]);
 
 	// The phase at every message (one linear fold): the transcript draws a
 	// color-coded dotted divider at each boundary; the header chip reads the
@@ -1178,13 +1188,23 @@ export function Chat({
 	 * resets still bump a revision so the local field can sync. */
 	const textRef = useRef("");
 	const composerEditRevision = useRef(0);
-	const applyText = useCallback((v: string) => {
+	const messageDraftKey = chatTextDraftKey(chatId, "message");
+	const setComposerText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
 		setComposerDraftRevision((revision) => revision + 1);
 	}, []);
+	const applyText = useCallback((v: string) => {
+		writeTextDraft(messageDraftKey, v);
+		setComposerText(v);
+	}, [messageDraftKey, setComposerText]);
 	const recordComposerText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
-	}, []);
+		writeTextDraft(messageDraftKey, v);
+	}, [messageDraftKey]);
+	useIsoLayoutEffect(() => {
+		const saved = readTextDraft(messageDraftKey);
+		if (saved && !composerEditRevision.current) setComposerText(saved);
+	}, [messageDraftKey, setComposerText]);
 	// Saved slot completeness is live, but the session's selected route
 	// comes from its own ordinary model control, never today's Strong pin.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
@@ -1236,7 +1256,11 @@ export function Chat({
 			// Save newer native edits without changing the prepared payload.
 			capture(); saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current });
 			attempt.deliver();
-			return send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, attempt.accepted, original.key, attempt.refused);
+			const sending = send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, attempt.accepted, original.key, attempt.refused);
+			if (requiresReveal && original.tool === "quiz" && window.innerWidth < 768) {
+				void scrollContextRef.current?.scrollToBottom("instant");
+			}
+			return sending;
 		});
 	};
 	const thinkingTarget = (): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
@@ -1288,8 +1312,11 @@ export function Chat({
 		const target = pluginQuestionTarget();
 		if (!target || !pendingPlugin || busyRef.current || compacting) return Promise.resolve(false);
 		const original = pendingPlugin;
+		let originalThinking = "", originalReading = "";
 		return runSubmission(target, () => {
 			const raw = capture();
+			originalThinking = raw.thinking ?? "";
+			originalReading = raw.readingThinking ?? "";
 			return { type: "plugin-question-answer", answer: raw.answer, answerImages: [], thinking: { text: raw.thinking ?? "", images: [] }, readingThinking: { text: raw.readingThinking ?? "", images: [] } };
 		}, () => isCurrent() && !busyRef.current && pendingPluginQuestionOf(submissionLive.current.nativeMessages)?.questionId === original.questionId, async (prepared, attempt) => {
 			if (prepared.type !== "plugin-question-answer") return false;
@@ -1297,7 +1324,12 @@ export function Chat({
 			attempt.deliver();
 			return send({ type: "plugin-question-answer", questionId: original.questionId, occurrence: original.occurrence, answer: prepared.answer as Extract<ChatInput, { type: "plugin-question-answer" }>["answer"],
 				...(original.showThinking ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal ? { readingThinking: prepared.readingThinking.text } : {}), ...(images ? { images } : {}),
-			}, attempt.accepted, undefined, attempt.refused);
+			}, () => {
+				const occurrenceKey = pluginQuestionOccurrenceKey(original.occurrence);
+				clearTextDraft(chatTextDraftKey(chatId, "plugin-thinking", occurrenceKey), originalThinking);
+				clearTextDraft(chatTextDraftKey(chatId, "plugin-reading", occurrenceKey), originalReading);
+				attempt.accepted();
+			}, undefined, attempt.refused);
 		});
 	};
 	const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
@@ -1335,16 +1367,24 @@ export function Chat({
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
 		if (!busyRef.current && selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
-		let captured = "", capturedRevision = 0;
+		let captured = "", capturedText = "", capturedRevision = 0;
 		const capturedLocalImages = suppliedImages ? [...suppliedImages] : pendingImagesRef.current.map((item) => item.image);
 		const capturedLocalImageIds = suppliedImages ? [] : pendingImagesRef.current.map((item) => item.id);
-		return runSubmission(target, () => { capturedRevision = composerEditRevision.current; return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: capturedLocalImages.map((img) => ({ ...img })) } }; }, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
+		return runSubmission(target, () => {
+			capturedRevision = composerEditRevision.current;
+			capturedText = textRef.current;
+			captured = supplied ?? capturedText.trim();
+			return { type: "text", content: { text: captured, images: capturedLocalImages.map((img) => ({ ...img })) } };
+		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
 			const accepted = () => {
-				if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText("");
+				if (capturedText.trim() === captured) {
+					clearTextDraft(messageDraftKey, capturedText);
+					if (composerEditRevision.current === capturedRevision) setComposerText("");
+				}
 				if (capturedLocalImageIds.length > 0) {
 					const sent = new Set(capturedLocalImageIds);
 					setPendingImages((prev) => {
@@ -2545,7 +2585,10 @@ export function Chat({
 					initialQuestionDraft={pending ? questionDraft(pending.key)?.form : undefined}
 					onSaveQuestionDraft={(form) => { if (pending) saveQuestionDraft(pending.key, { form }); }}
 					workingRef={workingRef}
-					practice={activeProblem}
+					practice={activeProblem && {
+						...activeProblem,
+						draftKey: activeProblemOccurrence ? chatTextDraftKey(chatId, "practice", pluginQuestionOccurrenceKey(activeProblemOccurrence)) : undefined,
+					}}
 					pluginPractice={activeProblem?.pluginProblem && activeProblemOccurrence ? {
 						snapshot: activeProblem.pluginProblem, occurrence: activeProblemOccurrence, chatId, draft: pluginProblemDraft(activeProblem.pluginProblem),
 						available: pluginProblemAvailability?.problemId === activeProblem.pluginProblem.problemId && pluginProblemAvailability.status === "available",
@@ -2561,7 +2604,7 @@ export function Chat({
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
 					readingThinkingRevision={readingThinkingSeed.revision}
-					onReadingThinking={(value) => { applyReadingThinking(value); if (pendingPlugin) pluginQuestionDraft(pendingPlugin).readingThinking = value; }}
+					onReadingThinking={applyReadingThinking}
 					phase={phases.at(-1) ?? "probe"}
 					turns={turns}
 					contextTokens={contextTokens}
@@ -2950,7 +2993,7 @@ export function DockOverlay({
 	/** The ACTIVE practice problem (practice sessions, 2026-10-04):
 	 *  {toolCallId, input} — dock ownership exactly like a pending
 	 *  question (the composer is replaced); null in teaching sessions. */
-	practice: { toolCallId: string; input: unknown } | null;
+	practice: { toolCallId: string; input: unknown; draftKey?: string } | null;
 	pluginPractice?: Omit<PluginProblemDockProps, "expanded" | "onExpand">;
 	/** (commit, text) — the practice dock's two submit lanes. */
 	onSubmitThinking: (text: string) => void;
@@ -3606,9 +3649,6 @@ export function DockOverlay({
 									phase={phase}
 									onExpand={expandAndReveal}
 									onCollapse={collapseDock}
-									onOptionSelected={requiresReveal && pending.tool === "quiz" ? () => {
-										if (window.innerWidth < 768) void scrollToBottom("instant");
-									} : undefined}
 									dictation={questionDictation}
 									onSubmit={onSubmitAnswer}
 									onPrepareSubmission={onPrepareBuiltin}
@@ -3630,6 +3670,7 @@ export function DockOverlay({
 									viewReader={practiceViewReader}
 									problemCallId={practice.toolCallId}
 									input={practice.input as { statement: string }}
+									draftKey={practice.draftKey}
 									expanded={expanded}
 									onExpand={() => {
 										manualCollapsedRef.current = false;

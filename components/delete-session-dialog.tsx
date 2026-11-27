@@ -1,6 +1,7 @@
 "use client";
 
 import { clearChatQuestionDraft } from "./question-draft-storage";
+import { clearChatTextDrafts } from "./text-draft-storage";
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { HostDialog } from "@/components/host-dialog";
 import type { ChatDeleteMode, ChatListItem, FolderDeletionScope } from "@/src/core";
@@ -132,6 +133,7 @@ export function DeleteSessionDialog({
 				return;
 			}
 			clearChatQuestionDraft(chat.id);
+			clearChatTextDrafts(chat.id);
 			onDeleted(chat.id, mode, body.graphRevision ?? 0);
 		} catch {
 			setFailure({ code: "network", error: "Delete failed — network error. Try again." });
@@ -368,7 +370,10 @@ export function DeleteFolderDialog({
 				return;
 			}
 			const deletedChatIds = body.deletedChatIds ?? [];
-			for (const chatId of deletedChatIds) clearChatQuestionDraft(chatId);
+			for (const chatId of deletedChatIds) {
+				clearChatQuestionDraft(chatId);
+				clearChatTextDrafts(chatId);
+			}
 			onDeleted({ deletedChatIds, graphRevision: body.graphRevision ?? 0 });
 		} catch {
 			setFailure({ code: "network", error: "Delete failed — network error. Try again." });
