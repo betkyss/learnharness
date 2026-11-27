@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Composer } from "../components/composer.tsx";
-import type { Dictation } from "../components/dictation.tsx";
+import { InlineDictationIndicator, type Dictation } from "../components/dictation.tsx";
 import {
 	clearOpeningImages,
 	preparePendingImages,
@@ -217,6 +217,12 @@ describe("MobileSessionSheet (T3-Code-inspired fullscreen model/options/stats sh
 });
 
 describe("Single-row mobile composer pill + inline dictation + fullscreen overlays", () => {
+	it("keeps connection and finishing status available only to screen readers", () => {
+		for (const [phase, status] of [["connecting", "Connecting…"], ["stopping", "Finishing…"]] as const) {
+			const html = renderToStaticMarkup(createElement(InlineDictationIndicator, { dictation: makeDictation({ active: true, phase }) }));
+			assert.ok(html.includes(`<span role="status" class="sr-only">${status}</span>`));
+		}
+	});
 	it("renders single-row 48px mobile pill with left + attach, model trigger, mic, and send; swaps input in-place during dictation", () => {
 		const idleHtml = renderToStaticMarkup(
 			createElement(Composer, {

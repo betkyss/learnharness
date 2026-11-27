@@ -851,6 +851,22 @@ body {
 	white-space: nowrap;
 }
 @media (max-width: 767px) {
+ .dock-hide {
+  right: 1rem;
+  min-height: 1.5rem;
+  padding: 0 0.5rem;
+  gap: 0.1875rem;
+  line-height: 1;
+ }
+ .dock-hide > svg { width: 0.75rem; height: 0.75rem; }
+ /* The visible pill lines up with the header. The touch area starts at the top of the card. */
+ .dock-hide::before {
+  content: "";
+  position: absolute;
+  inset: calc(-0.5rem - 1px) -1px auto;
+  min-width: 44px;
+  height: max(44px, calc(100% + 1rem));
+ }
 
  .settings-control { max-width: 100%; }
  .settings-control > .flex { flex-wrap: wrap; }
