@@ -184,6 +184,13 @@ export async function checkMobileSideQuestion(page) {
 			Object.defineProperty(visualViewport, "offsetTop", { configurable: true, value: 20 });
 			visualViewport.dispatchEvent(new Event("resize"));
 		});
+		// The viewport listener publishes the keyboard dimensions on the next animation frame.
+		await page.waitForFunction(() => {
+			const root = document.documentElement;
+			return root.dataset.keyboardOpen === "true" &&
+				root.style.getPropertyValue("--vvh") === visualViewport.height + "px" &&
+				root.style.getPropertyValue("--vv-top") === visualViewport.offsetTop + "px";
+		});
 		await page.focus(input);
 		await page.keyboard.sendCharacter(draft);
 		const geometry = await page.$eval(input, field => {
