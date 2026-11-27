@@ -79,6 +79,23 @@ export async function checkMobileChat(page, predictionUrl) {
 		assert.ok(Math.max(...dockPositions) - Math.min(...dockPositions) > 10, "dock still moves");
 	}
 	await checkPosition(reveal);
+	const optionType = await page.$eval('[data-question-options] [role="radio"] p', paragraph => {
+		const code = paragraph.querySelector("code");
+		const number = paragraph.querySelector(".katex .mord");
+		const range = document.createRange();
+		range.selectNodeContents(paragraph.firstChild);
+		const text = range.getBoundingClientRect();
+		range.selectNodeContents(number);
+		const digit = range.getBoundingClientRect();
+		return {
+			font: getComputedStyle(paragraph).fontSize, codeFont: getComputedStyle(code).fontSize,
+			lineHeight: parseFloat(getComputedStyle(paragraph).lineHeight), codeHeight: code.getBoundingClientRect().height,
+			centerOffset: Math.abs((digit.top + digit.height / 2) - (text.top + text.height / 2)),
+		};
+	});
+	assert.equal(optionType.codeFont, optionType.font);
+	assert.ok(optionType.codeHeight <= optionType.lineHeight, "inline code fits the answer line");
+	assert.ok(optionType.centerOffset <= 2, "the number and its answer text share the same line");
 	await scrollBy(100000);
 	await checkPosition(hide);
 	await scrollBy(-350);

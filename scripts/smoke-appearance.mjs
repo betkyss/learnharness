@@ -30,7 +30,7 @@ for (const type of ["check", "predict"]) {
 		messages: [
 			assistant("probe", [{ type: "toolCall", id: "probe", name: "probe_done", arguments: { assessment: { strands: [{ strand: "Functions", assessment: "Ready for a check." }] } } }]),
 			{ id: "probe-result", role: "toolResult", toolCallId: "probe", toolName: "probe_done", content: [{ type: "text", text: "ok" }], details: { ok: true }, isError: false, timestamp: 2 },
-			assistant("lesson", [{ type: "text", text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}. Read the next example.`).join("\n\n") + "\n\n" + lesson }, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type, nodeId: "functions", question: "Что возвращает эта функция? What does it return?", options: [{ value: "42", label: "42" }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
+			assistant("lesson", [{ type: "text", text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}. Read the next example.`).join("\n\n") + "\n\n" + lesson }, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type, nodeId: "functions", question: "Что возвращает эта функция? What does it return?", options: [{ value: "42", label: "Result: `value` — $42$." }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
 		],
 	}));
 }

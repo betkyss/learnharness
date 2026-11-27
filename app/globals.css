@@ -345,15 +345,28 @@ body {
 	max-width: none;
 	overflow: visible;
 }
-/* Fit code labels and their punctuation inside the transcript's reading line. */
-.lh-transcript-column .lh-prose [data-streamdown="inline-code"] {
+/* Fit code labels and their punctuation inside the surrounding reading line. */
+:is(.lh-transcript-column, [data-testid="question-dock"]) .lh-prose [data-streamdown="inline-code"] {
 	font-size: 1em;
 	padding: 0 0.23em;
 }
-.lh-transcript-column .lh-prose [data-streamdown="inline-code"],
-.lh-transcript-column .lh-prose .lh-nobreak:has([data-streamdown="inline-code"]):not(:has(.katex)) {
+:is(.lh-transcript-column, [data-testid="question-dock"]) .lh-prose [data-streamdown="inline-code"],
+:is(.lh-transcript-column, [data-testid="question-dock"]) .lh-prose .lh-nobreak:has([data-streamdown="inline-code"]):not(:has(.katex)) {
 	line-height: 1.1;
 	vertical-align: middle;
+}
+/* Align the scrollable math box with the text. When punctuation owns the
+ * scroller, the formula inside it shares the punctuation's baseline. */
+[data-testid="question-dock"] .lh-prose :not(.katex-display) > .katex {
+	font-size: 1em;
+}
+[data-testid="question-dock"] .lh-prose :not(.katex-display, .lh-nobreak) > .katex,
+[data-testid="question-dock"] .lh-prose .lh-nobreak:has(.katex) {
+	line-height: 1.2;
+	vertical-align: middle;
+}
+[data-question-options] .lh-prose p {
+	text-wrap: pretty;
 }
 /* KaTeX glyphs overhang their boxes: the padding (cancelled by the negative
  * margin, so lines keep their height) keeps the clip and the scroller off
