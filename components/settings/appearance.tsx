@@ -126,6 +126,7 @@ export function staleVarNames(
 }
 
 interface AppearanceContextValue {
+	phone: boolean;
 	/** Resolved appearance (the record's delta over the factory). */
 	appearance: ReturnType<typeof resolveAppearance>;
 	/** The raw record delta — what a section write composes onto. */
@@ -147,6 +148,7 @@ interface AppearanceContextValue {
 const DEFAULT_CONTEXT_THEME = resolveTheme(undefined);
 
 const AppearanceContext = createContext<AppearanceContextValue>({
+	phone: false,
 	appearance: resolveAppearance(undefined),
 	delta: undefined,
 	resolvedMode: DEFAULT_CONTEXT_THEME.mode,
@@ -165,8 +167,10 @@ export function AppearanceProvider({
 	children,
 	initialAppearance,
 	initialTheme,
+	phone = false,
 }: {
 	children: React.ReactNode;
+	phone?: boolean;
 	/** The record's appearance delta, read server-side by the layout. */
 	initialAppearance: AppearanceSettings | undefined;
 	/** The active theme the layout resolved (a custom one included). */
@@ -262,15 +266,49 @@ export function AppearanceProvider({
 		void refreshThemes();
 	}, [refreshThemes]);
 
+	// The desktop and the web service are separate processes reading the same
+	// store. Refresh inherited values while the phone is in use and on resume.
+	const saveRevision = useRef(0);
+	useEffect(() => {
+		if (!phone) return;
+		let active = true;
+		let inFlight = false;
+		const synchronize = async () => {
+			if (document.visibilityState === "hidden" || inFlight) return;
+			inFlight = true;
+			const revision = saveRevision.current;
+			try {
+				const response = await fetch("/api/settings?view=appearance", { cache: "no-store" });
+				if (!response.ok) return;
+				const body = await response.json() as { appearance?: AppearanceSettings; customThemes: Theme[] };
+				if (!active || revision !== saveRevision.current || !Array.isArray(body.customThemes)) return;
+				setDelta(previous => JSON.stringify(previous) === JSON.stringify(body.appearance) ? previous : body.appearance);
+				const catalog = [...BUILTIN_THEMES, ...body.customThemes];
+				setThemes(previous => JSON.stringify(previous) === JSON.stringify(catalog) ? previous : catalog);
+			} catch { /* Keep the last appearance when offline. */ }
+			finally { inFlight = false; }
+		};
+		const timer = window.setInterval(synchronize, 5000);
+		window.addEventListener("pageshow", synchronize);
+		document.addEventListener("visibilitychange", synchronize);
+		return () => {
+			active = false;
+			window.clearInterval(timer);
+			window.removeEventListener("pageshow", synchronize);
+			document.removeEventListener("visibilitychange", synchronize);
+		};
+	}, [phone]);
+
 	const onAppearanceChange = useCallback((next: AppearanceSettings | undefined) => {
 		// There is no startup settings GET to race this save: the layout
 		// seeds the record synchronously into the provider's initial state.
+		saveRevision.current++;
 		setDelta(next);
 	}, []);
 
 	const value = useMemo(
-		() => ({ appearance, delta, resolvedMode: mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange }),
-		[appearance, delta, mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange],
+		() => ({ phone, appearance, delta, resolvedMode: mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange }),
+		[phone, appearance, delta, mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange],
 	);
 	return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }

@@ -14,11 +14,17 @@
  * (core/settings-resolution.ts resolveSettings — browser-safe).
  */
 
-import { settingsStore, fileAccessConfigurationError } from "@/src/server";
+import { settingsStore, fileAccessConfigurationError, appearanceRecord, isIPhoneAppearance, phoneThemeStore, themeStore } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request?: Request) {
+	const phone = isIPhoneAppearance(request?.headers);
+	if (request && new URL(request.url).searchParams.get("view") === "appearance") {
+		const appearance = appearanceRecord(settingsStore.readSettings(), phone)?.appearance;
+		const customThemes = (phone ? phoneThemeStore : themeStore).listThemes();
+		return Response.json({ appearance, customThemes }, { headers: { "Cache-Control": "private, no-store", Vary: "User-Agent" } });
+	}
 	const fileAccessError = fileAccessConfigurationError();
-	return Response.json({ settings: settingsStore.readSettings(), ...(fileAccessError ? { fileAccessError } : {}) });
+	return Response.json({ settings: appearanceRecord(settingsStore.readSettings(), phone), ...(fileAccessError ? { fileAccessError } : {}) });
 }

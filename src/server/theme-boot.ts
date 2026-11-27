@@ -9,6 +9,7 @@
 
 import { isBuiltinThemeId, resolveTheme, appearanceThemeVars, type AppearanceSettings, type Theme } from "../core";
 import { themeStore } from "../store/themes.ts";
+import { phoneAppearance, phoneThemeStore } from "../store/iphone-appearance.ts";
 import { readSettings } from "../store/settings.ts";
 
 /** Everything the layout needs for a flash-free first paint. */
@@ -20,10 +21,11 @@ export interface ThemeBoot {
 }
 
 /** Read the record and selected custom file; resolve the active theme and its vars. */
-export function readThemeBoot(): ThemeBoot {
-	const appearance = readSettings()?.appearance;
+export function readThemeBoot(phone = false): ThemeBoot {
+	const base = readSettings()?.appearance;
+	const appearance = phone ? phoneAppearance(base) : base;
 	const id = appearance?.theme;
-	const custom = id && !isBuiltinThemeId(id) ? themeStore.readTheme(id) : null;
+	const custom = id && !isBuiltinThemeId(id) ? (phone ? phoneThemeStore : themeStore).readTheme(id) : null;
 	const theme = resolveTheme(id, custom ? [custom] : []);
 	return { appearance, theme, vars: appearanceThemeVars(theme, appearance) };
 }

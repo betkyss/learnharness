@@ -138,6 +138,7 @@ export const PROMPTS_OVERRIDE_DIR = path.join(/* turbopackIgnore: true */ DATA_R
  * listed beside the built-in presets. The settings record names the
  * active one by id (appearance.theme).
  */
+export const IPHONE_APPEARANCE_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "iphone-appearance.json");
 export const THEMES_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "themes");
 
 /**

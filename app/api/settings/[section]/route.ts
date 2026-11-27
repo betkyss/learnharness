@@ -31,7 +31,7 @@
  */
 
 import { BACKGROUND_MODEL_ROLES, resolveRoleSpec } from "@/src/core";
-import { validateModelSpeed } from "@/src/server";
+import { appearanceRecord, isIPhoneAppearance, phoneAppearance, phoneThemeStore, savePhoneAppearance, validateModelSpeed } from "@/src/server";
 import type { AgentSettings, ChatSettings, ModelsSettings } from "@/src/core";
 import { isBuiltinThemeId, type AppearanceSettings } from "@/src/core";
 import {
@@ -66,7 +66,11 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 		);
 	}
 	const body = await request.json().catch(() => null);
-	const parsed = parser(body);
+	const phone = isIPhoneAppearance(request.headers);
+	// The phone sends the version it edited so a concurrent Mac change to an
+	// unrelated field cannot become a phone override. Older clients send a bare section.
+	const edit = section === "appearance" && phone && body && Object.hasOwn(body, "previous") ? body : undefined;
+	const parsed = parser(edit ? edit.next : body);
 	if (!parsed.ok) {
 		return Response.json({ error: parsed.error }, { status: 400 });
 	}
@@ -97,11 +101,19 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	if (section === "appearance") {
 		const appearance = parsed.settings as AppearanceSettings;
 		const theme = appearance.theme;
-		if (theme !== undefined && !isBuiltinThemeId(theme) && themeStore.readTheme(theme) === null) {
-			if (theme !== record.appearance?.theme) {
+		const current = phone ? phoneAppearance(record.appearance) : record.appearance;
+		if (theme !== undefined && !isBuiltinThemeId(theme) && (phone ? phoneThemeStore : themeStore).readTheme(theme) === null) {
+			if (theme !== current?.theme) {
 				return Response.json({ error: `unknown theme "${theme}"` }, { status: 400 });
 			}
 			appearance.theme = "default";
+		}
+		if (phone) {
+			const previous = SETTINGS_SECTIONS.appearance(edit ? edit.previous : current ?? {});
+			if (!previous.ok) return Response.json({ error: previous.error }, { status: 400 });
+			savePhoneAppearance(previous.settings, appearance);
+			const fileAccessError = fileAccessConfigurationError();
+			return Response.json({ settings: appearanceRecord(record, true), ...(fileAccessError ? { fileAccessError } : {}) });
 		}
 	}
 	if (section === "agent") {
@@ -165,5 +177,5 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	// limit immediately drains queued requests; decreasing never cancels active work.
 	refreshWorkerRequestAdmission();
 	const fileAccessError = fileAccessConfigurationError();
-	return Response.json({ settings: stored, ...(fileAccessError ? { fileAccessError } : {}) });
+	return Response.json({ settings: appearanceRecord(stored, phone), ...(fileAccessError ? { fileAccessError } : {}) });
 }

@@ -198,7 +198,7 @@ export function SettingsDialogBody({
 	 *  retargets follow it exactly like initialSection below. */
 	initialRow?: string | null;
 }) {
-	const { onAppearanceChange } = useAppearance();
+	const { onAppearanceChange, phone, delta: phoneAppearance } = useAppearance();
 	const inheritedWriteOrder = useContext(WriteOrderContext);
 	const standaloneWriteOrder = useRef(newWriteOrder());
 	const writeOrder = inheritedWriteOrder ?? standaloneWriteOrder;
@@ -567,9 +567,9 @@ export function SettingsDialogBody({
 									testid="section-appearance"
 								>
 									<AppearanceSection
-										appearance={record.appearance}
+										appearance={phone ? phoneAppearance : record.appearance}
 										onSectionChange={(next: AppearanceSettings) =>
-											write("appearance", next)
+											write("appearance", phone ? { previous: phoneAppearance ?? {}, next } : next)
 										}
 									/>
 								</SettingsSection>

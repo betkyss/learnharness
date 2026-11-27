@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
+import { headers } from "next/headers";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
@@ -11,7 +12,7 @@ import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { VisualViewportSync } from "@/components/visual-viewport";
 import { effectiveColors } from "@/src/core";
-import { readThemeBoot } from "@/src/server";
+import { readThemeBoot, isIPhoneAppearance } from "@/src/server";
 
 // System sans-serif is the default. Keep bundled fonts for code and saved choices.
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
@@ -19,7 +20,7 @@ const prose = Source_Sans_3({ subsets: ["latin"], variable: "--font-sans3" });
 
 export async function generateViewport(): Promise<Viewport> {
 	await connection();
-	const { appearance, theme } = readThemeBoot();
+	const { appearance, theme } = readThemeBoot(isIPhoneAppearance(await headers()));
 	const bg = effectiveColors(theme, appearance).background;
 	return {
 		width: "device-width",
@@ -49,7 +50,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// record and the theme files are per-machine disk state — without it a
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
-	const { appearance, theme, vars } = readThemeBoot();
+	const phone = isIPhoneAppearance(await headers());
+	const { appearance, theme, vars } = readThemeBoot(phone);
 	return (
 		<html
 			lang="en"
@@ -63,7 +65,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
 			<ServerEventsProvider>
 				<PluginsProvider>
-					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
+					<AppearanceProvider phone={phone} initialAppearance={appearance} initialTheme={theme}>
 						<SidebarProvider>
 							<ActivityProvider>
 								<AppShell>{children}</AppShell>
