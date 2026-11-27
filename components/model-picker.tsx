@@ -193,9 +193,9 @@ export function useSessionModelState({
 	const apply = useCallback(
 		(provider: string, id: string, level: ThinkingLevel | undefined) => {
 			if (chatId) {
-				void saveChat({ model: { provider, id }, thinkingLevel: level, ...(session?.settings?.speed !== undefined ? { speed: resolveModelSpeed(provider, id, session.settings.speed) } : {}) });
+				return saveChat({ model: { provider, id }, thinkingLevel: level, ...(session?.settings?.speed !== undefined ? { speed: resolveModelSpeed(provider, id, session.settings.speed) } : {}) });
 			} else {
-				void save(composeSlotModel(models, "strong", provider, id, level ?? ""));
+				return save(composeSlotModel(models, "strong", provider, id, level ?? ""));
 			}
 		},
 		[chatId, models, session, save, saveChat],
@@ -203,12 +203,13 @@ export function useSessionModelState({
 
 	const pickModel = useCallback((m: ModelCatalogEntry) => {
 		const nextLevel = populateLevel(storedLevel, m.supportedLevels);
-		apply(m.provider, m.id, nextLevel);
+		return apply(m.provider, m.id, nextLevel);
 	}, [storedLevel, apply]);
 
 	const pickSpeed = useCallback((speed: ChatSettings["speed"]) => {
-		if (chatId) void saveChat({ ...session?.settings, ...(speed !== undefined ? { speed } : { speed: undefined }) });
-		else if (strong?.model) void save({ ...models, strong: { ...strong, speed } });
+		if (chatId) return saveChat({ ...session?.settings, ...(speed !== undefined ? { speed } : { speed: undefined }) });
+		if (strong?.model) return save({ ...models, strong: { ...strong, speed } });
+		return Promise.resolve();
 	}, [chatId, session, strong, models, save, saveChat]);
 
 	return {

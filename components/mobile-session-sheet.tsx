@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SearchIcon, SparklesIcon, XIcon } from "lucide-react";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
@@ -20,6 +20,8 @@ import {
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInputShortcutScopeEligible } from "./plugin-input-focus";
 import { DockSettingsContext } from "./dock-input-controls";
+import { formatProviderName } from "./model-catalog";
+import { SessionModelMenu } from "./session-model-menu";
 import { HostDialog } from "@/components/host-dialog";
 import { catalogLimits, useSessionModelState } from "@/components/model-picker";
 import { contextLimitForModel, formatContextMeasurement } from "@/components/stats-bar";
@@ -27,23 +29,7 @@ import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/component
 import { THINKING_LABEL } from "@/components/thinking-default";
 import { SPEED_LABEL } from "@/components/settings/speed-menu";
 
-const PROVIDER_LABELS: Record<string, string> = {
-	"openai-codex": "ChatGPT",
-	chatgpt: "ChatGPT",
-	openai: "OpenAI",
-	anthropic: "Anthropic",
-	"claude-code": "Claude Code",
-	google: "Google",
-	openrouter: "OpenRouter",
-	xai: "xAI",
-	groq: "Groq",
-	"github-copilot": "GitHub Copilot",
-	custom: "Custom",
-};
-
-export function formatProviderName(provider: string): string {
-	return PROVIDER_LABELS[provider] ?? provider.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-}
+export { formatProviderName } from "./model-catalog";
 
 function modelPriceSummary(m: ModelCatalogEntry): string {
 	if (m.provider === CLAUDE_CODE_PROVIDER) return "CLI";
@@ -123,6 +109,113 @@ export interface MobileSessionSheetBodyProps {
 	closeBtnRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
+function SessionStatsCard({
+	models, effectiveId, effectiveProvider, turns, contextTokens, cliContextWindow, pricing, onOpenDetail,
+}: Pick<MobileSessionSheetBodyProps, "models" | "effectiveId" | "effectiveProvider" | "turns" | "contextTokens" | "cliContextWindow" | "pricing" | "onOpenDetail">) {
+	const [turnsExpanded, setTurnsExpanded] = useState(false);
+	// Session stats calculation — mirrors StatsBar exactly.
+	const limits = useMemo(() => (models ? catalogLimits({ models: [...models] }) : undefined), [models]);
+	const selectedKey = effectiveProvider && effectiveId ? `${effectiveProvider}:${effectiveId}` : undefined;
+	const limit = contextLimitForModel(selectedKey, limits, cliContextWindow);
+	const contextLabel = formatContextMeasurement(contextTokens, limit);
+	const hasFreshTurns = turns.length > 0 && (pricing?.turnCount === undefined || turns.length === pricing.turnCount);
+	const turnCount = hasFreshTurns ? turns.length : (pricing?.turnCount ?? turns.length);
+	const cacheHitRate = useMemo(
+		() => (hasFreshTurns ? sessionCacheHitRate({ turns: [...turns] }) : (pricing?.cacheHitRate ?? null)),
+		[hasFreshTurns, turns, pricing?.cacheHitRate],
+	);
+	const { cost = 0, unpriced = turnCount, subscription = 0 } = pricing ?? {};
+	const pricedCount = Math.max(0, turnCount - unpriced - subscription);
+	const providers = pricing?.subscriptionProviders ?? subscriptionLabels(turns.map((turn) => turn.model));
+	const cliBilled = hasFreshTurns
+		? turns.some((turn) => turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`))
+		: Boolean(pricing?.cliBilled);
+	const costLabel = planCostLabel(pricedCount > 0 ? cost : null, cliBilled ? [...providers, "CLI"] : providers);
+
+	return (
+		<section data-testid="mobile-session-stats" className="flex flex-col gap-1.5">
+			<div className="px-1 text-xs font-medium text-muted-foreground">Session stats</div>
+			<div className="overflow-hidden rounded-2xl border border-border/70 bg-card divide-y divide-border/50">
+				<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
+					<span className="text-muted-foreground">Context</span>
+					<span data-testid="mobile-stats-context" className="tabular-nums font-medium text-card-foreground">
+						{contextLabel}
+					</span>
+				</div>
+				<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
+					<span className="text-muted-foreground">{subscription ? "Usage" : "Total cost"}</span>
+					<span data-testid="mobile-stats-cost" className="tabular-nums font-medium text-card-foreground">
+						{costLabel}
+					</span>
+				</div>
+				{cacheHitRate !== null && (
+					<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
+						<span className="text-muted-foreground">Cache hit rate</span>
+						<span className="tabular-nums font-medium text-card-foreground">
+							{(cacheHitRate * 100).toFixed(1)}%
+						</span>
+					</div>
+				)}
+				{unpriced > 0 && (
+					<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
+						<span className="text-muted-foreground">Unpriced turns</span>
+						<span className="tabular-nums font-medium text-card-foreground">{unpriced}</span>
+					</div>
+				)}
+				{turnCount > 0 && (
+					<div>
+						<button
+							type="button"
+							aria-expanded={turnsExpanded}
+							data-testid="mobile-stats-turns-toggle"
+							onClick={() => {
+								const next = !turnsExpanded;
+								setTurnsExpanded(next);
+								if (next && onOpenDetail && pricing?.turnCount !== undefined && turns.length !== pricing.turnCount) {
+									onOpenDetail();
+								}
+							}}
+							className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm transition-colors active:bg-accent"
+						>
+							<span className="text-muted-foreground">Turns</span>
+							<span className="flex items-center gap-1 tabular-nums text-muted-foreground">
+								<span>{turnCount}</span>
+								{turnsExpanded ? <ChevronUpIcon className="size-4" /> : <ChevronDownIcon className="size-4" />}
+							</span>
+						</button>
+						{turnsExpanded && (
+							<ul className="flex max-h-48 flex-col gap-1.5 overflow-y-auto border-t border-border/50 px-4 py-2.5 text-xs">
+								{turns.length === 0 ? (
+									<li className="text-muted-foreground">Loading turns…</li>
+								) : (
+									turns.map((turn, i) => {
+										const c = pricing?.turnCosts[turn.id] ?? null;
+										return (
+											<li key={`${turn.messageId}-${i}`} className="flex items-center justify-between gap-2">
+												<span className="truncate text-muted-foreground">
+													#{i + 1} · {prettyModel(turn.model, true)}
+												</span>
+												<span className="flex shrink-0 items-center gap-2 tabular-nums text-card-foreground">
+													<span className="text-muted-foreground">{turn.steps.length} steps</span>
+													<span>
+														{turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`)
+															? "CLI"
+															: subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c))}
+													</span>
+												</span>
+											</li>
+										);
+									})
+								)}
+							</ul>
+						)}
+					</div>
+				)}
+			</div>
+		</section>
+	);
+}
+
 /** UX-1 mobile sheet swipe-down dismiss rule (exported for unit tests). */
 export function shouldCommitSheetDismiss(opts: {
 	dy: number;
@@ -164,7 +257,6 @@ export function MobileSessionSheetBody({
 	const [query, setQuery] = useState("");
 	const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 	const [expandedOption, setExpandedOption] = useState<"thinking" | "speed" | null>(null);
-	const [turnsExpanded, setTurnsExpanded] = useState(false);
 	const [dragY, setDragY] = useState(0);
 	const [dragging, setDragging] = useState(false);
 	const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -250,25 +342,6 @@ export function MobileSessionSheetBody({
 		[models, query, effectiveProvider],
 	);
 
-	// Session stats calculation — mirrors StatsBar exactly.
-	const limits = useMemo(() => (models ? catalogLimits({ models: [...models] }) : undefined), [models]);
-	const selectedKey = effectiveProvider && effectiveId ? `${effectiveProvider}:${effectiveId}` : undefined;
-	const limit = contextLimitForModel(selectedKey, limits, cliContextWindow);
-	const contextLabel = formatContextMeasurement(contextTokens, limit);
-	const hasFreshTurns = turns.length > 0 && (pricing?.turnCount === undefined || turns.length === pricing.turnCount);
-	const turnCount = hasFreshTurns ? turns.length : (pricing?.turnCount ?? turns.length);
-	const cacheHitRate = useMemo(
-		() => (hasFreshTurns ? sessionCacheHitRate({ turns: [...turns] }) : (pricing?.cacheHitRate ?? null)),
-		[hasFreshTurns, turns, pricing?.cacheHitRate],
-	);
-	const { cost = 0, unpriced = turnCount, subscription = 0 } = pricing ?? {};
-	const pricedCount = Math.max(0, turnCount - unpriced - subscription);
-	const providers = pricing?.subscriptionProviders ?? subscriptionLabels(turns.map((turn) => turn.model));
-	const cliBilled = hasFreshTurns
-		? turns.some((turn) => turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`))
-		: Boolean(pricing?.cliBilled);
-	const costLabel = planCostLabel(pricedCount > 0 ? cost : null, cliBilled ? [...providers, "CLI"] : providers);
-
 	const speeds = supportedModelSpeeds(effectiveProvider ?? "", effectiveId ?? "");
 	const effectiveSpeed = resolveModelSpeed(effectiveProvider ?? "", effectiveId ?? "", speedValue ?? inheritedSpeed);
 	const speedSummary = effectiveSpeed
@@ -350,88 +423,9 @@ export function MobileSessionSheetBody({
 						</p>
 					)}
 
-					{/* Session stats card (moved cleanly out of the bottom bar) */}
 					{showStats && !searching && (
-						<section data-testid="mobile-session-stats" className="flex flex-col gap-1.5">
-							<div className="px-1 text-xs font-medium text-muted-foreground">Session stats</div>
-							<div className="overflow-hidden rounded-2xl border border-border/70 bg-card divide-y divide-border/50">
-								<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
-									<span className="text-muted-foreground">Context</span>
-									<span data-testid="mobile-stats-context" className="tabular-nums font-medium text-card-foreground">
-										{contextLabel}
-									</span>
-								</div>
-								<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
-									<span className="text-muted-foreground">{subscription ? "Usage" : "Total cost"}</span>
-									<span data-testid="mobile-stats-cost" className="tabular-nums font-medium text-card-foreground">
-										{costLabel}
-									</span>
-								</div>
-								{cacheHitRate !== null && (
-									<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
-										<span className="text-muted-foreground">Cache hit rate</span>
-										<span className="tabular-nums font-medium text-card-foreground">
-											{(cacheHitRate * 100).toFixed(1)}%
-										</span>
-									</div>
-								)}
-								{unpriced > 0 && (
-									<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
-										<span className="text-muted-foreground">Unpriced turns</span>
-										<span className="tabular-nums font-medium text-card-foreground">{unpriced}</span>
-									</div>
-								)}
-								{turnCount > 0 && (
-									<div>
-										<button
-											type="button"
-											aria-expanded={turnsExpanded}
-											data-testid="mobile-stats-turns-toggle"
-											onClick={() => {
-												const next = !turnsExpanded;
-												setTurnsExpanded(next);
-												if (next && onOpenDetail && pricing?.turnCount !== undefined && turns.length !== pricing.turnCount) {
-													onOpenDetail();
-												}
-											}}
-											className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm transition-colors active:bg-accent"
-										>
-											<span className="text-muted-foreground">Turns</span>
-											<span className="flex items-center gap-1 tabular-nums text-muted-foreground">
-												<span>{turnCount}</span>
-												{turnsExpanded ? <ChevronUpIcon className="size-4" /> : <ChevronDownIcon className="size-4" />}
-											</span>
-										</button>
-										{turnsExpanded && (
-											<ul className="flex max-h-48 flex-col gap-1.5 overflow-y-auto border-t border-border/50 px-4 py-2.5 text-xs">
-												{turns.length === 0 ? (
-													<li className="text-muted-foreground">Loading turns…</li>
-												) : (
-													turns.map((turn, i) => {
-														const c = pricing?.turnCosts[turn.id] ?? null;
-														return (
-															<li key={`${turn.messageId}-${i}`} className="flex items-center justify-between gap-2">
-																<span className="truncate text-muted-foreground">
-																	#{i + 1} · {prettyModel(turn.model, true)}
-																</span>
-																<span className="flex shrink-0 items-center gap-2 tabular-nums text-card-foreground">
-																	<span className="text-muted-foreground">{turn.steps.length} steps</span>
-																	<span>
-																		{turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`)
-																			? "CLI"
-																			: subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c))}
-																	</span>
-																</span>
-															</li>
-														);
-													})
-												)}
-											</ul>
-										)}
-									</div>
-								)}
-							</div>
-						</section>
+						<SessionStatsCard models={models} effectiveId={effectiveId} effectiveProvider={effectiveProvider}
+							turns={turns} contextTokens={contextTokens} cliContextWindow={cliContextWindow} pricing={pricing} onOpenDetail={onOpenDetail} />
 					)}
 
 					{/* Options section (T3 Code IMG_1028 style — placed right before or below models;
@@ -645,6 +639,15 @@ export function MobileSessionSheetBody({
 	);
 }
 
+const wideViewport = "(min-width: 768px)";
+function subscribeToViewport(change: () => void) {
+	const media = window.matchMedia?.(wideViewport);
+	media?.addEventListener("change", change);
+	return () => media?.removeEventListener("change", change);
+}
+const isWideViewport = () => window.matchMedia?.(wideViewport).matches ?? false;
+const serverViewport = () => false;
+
 /** Session settings for the active input on every screen size. */
 export function MobileSessionControl({
 	chatId,
@@ -665,6 +668,20 @@ export function MobileSessionControl({
 	onModelChange?: (model: string | undefined) => void;
 	onOpenDetail?: () => void;
 }) {
+	const wide = useSyncExternalStore(subscribeToViewport, isWideViewport, serverViewport);
+	const saving = useRef(false);
+	const [pending, setPending] = useState(false);
+	async function saveSelection(save: () => Promise<void>) {
+		if (saving.current) return;
+		saving.current = true;
+		setPending(true);
+		try {
+			await save();
+		} finally {
+			saving.current = false;
+			setPending(false);
+		}
+	}
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const interactions = useOptionalInteractionLayers();
@@ -719,6 +736,15 @@ export function MobileSessionControl({
 		? `${prettyModel(effectiveId)}${effectiveLevel ? `, ${THINKING_LABEL[effectiveLevel] ?? effectiveLevel}` : ""}`
 		: "Choose model";
 
+	const menuProps = {
+		chatId, models: catalog?.models, effectiveId, effectiveProvider, effectiveLevel, levels, error,
+		speedValue: chatId ? session?.settings?.speed : strong?.speed,
+		inheritedSpeed: strong?.speed,
+		onPickModel: (model: ModelCatalogEntry) => saveSelection(() => pickModel(model)),
+		onPickThinking: (level: ThinkingLevel) => saveSelection(() => apply(effectiveProvider ?? "", effectiveId ?? "", level)),
+		onPickSpeed: (speed: ModelSpeed | undefined) => saveSelection(() => pickSpeed(speed)),
+	};
+	const statsProps = { turns, contextTokens, cliContextWindow, pricing, onOpenDetail };
 	const trigger = (
 		<button
 			type="button"
@@ -728,7 +754,7 @@ export function MobileSessionControl({
 			aria-expanded={open}
 			aria-haspopup="dialog"
 			title={activeLabel}
-			onClick={handleOpen}
+			onClick={open ? handleClose : handleOpen}
 			className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-0.5 rounded-full px-2 text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
 		>
 			<SparklesIcon className="size-[17px]" aria-hidden />
@@ -739,41 +765,26 @@ export function MobileSessionControl({
 		<>
 			{children ? <DockSettingsContext.Provider value={trigger}>{children}</DockSettingsContext.Provider> : trigger}
 
-			<HostDialog
-				open={open}
-				onClose={handleClose}
-				initialFocusRef={closeBtnRef}
-				aria-label={chatId ? "Session settings" : "Model & options"}
-				backdropProps={{
-					className: "fixed inset-0 z-50 bg-background",
-					"data-testid": "mobile-session-sheet-backdrop",
-				}}
-				frame={
-					<div className="h-full w-full overflow-hidden bg-background" />
-				}
-			>
-				<MobileSessionSheetBody
-					chatId={chatId}
-					models={catalog?.models}
-					effectiveId={effectiveId}
-					effectiveProvider={effectiveProvider}
-					effectiveLevel={effectiveLevel}
-					levels={levels}
-					speedValue={chatId ? session?.settings?.speed : strong?.speed}
-					inheritedSpeed={strong?.speed}
-					error={error}
-					turns={turns}
-					contextTokens={contextTokens}
-					cliContextWindow={cliContextWindow}
-					pricing={pricing}
-					onPickModel={pickModel}
-					onPickThinking={(level) => apply(effectiveProvider ?? "", effectiveId ?? "", level)}
-					onPickSpeed={pickSpeed}
-					onOpenDetail={onOpenDetail}
+			{wide ? open && (
+				<SessionModelMenu {...menuProps} anchorRef={triggerRef} pending={pending} onClose={handleClose}
+					stats={chatId || turns.length ? <SessionStatsCard {...menuProps} {...statsProps} /> : undefined} />
+			) : (
+				<HostDialog
+					open={open}
 					onClose={handleClose}
-					closeBtnRef={closeBtnRef}
-				/>
-			</HostDialog>
+					initialFocusRef={closeBtnRef}
+					aria-label={chatId ? "Session settings" : "Model & options"}
+					backdropProps={{
+						className: "fixed inset-0 z-50 bg-background",
+						"data-testid": "mobile-session-sheet-backdrop",
+					}}
+					frame={
+						<div className="h-full w-full overflow-hidden bg-background" />
+					}
+				>
+					<MobileSessionSheetBody {...menuProps} {...statsProps} onClose={handleClose} closeBtnRef={closeBtnRef} />
+				</HostDialog>
+			)}
 		</>
 	);
 }

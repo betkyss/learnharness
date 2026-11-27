@@ -99,3 +99,21 @@ export function useModelCatalog(): CatalogSnapshot & { refresh: () => void } {
 	const refresh = useCallback(() => fetchCatalog(true), []);
 	return { ...snapshot, refresh };
 }
+
+const PROVIDER_LABELS: Record<string, string> = {
+	"openai-codex": "ChatGPT",
+	chatgpt: "ChatGPT",
+	openai: "OpenAI",
+	anthropic: "Anthropic",
+	"claude-code": "Claude Code",
+	google: "Google",
+	openrouter: "OpenRouter",
+	xai: "xAI",
+	groq: "Groq",
+	"github-copilot": "GitHub Copilot",
+	custom: "Custom",
+};
+
+export function formatProviderName(provider: string): string {
+	return PROVIDER_LABELS[provider] ?? provider.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
