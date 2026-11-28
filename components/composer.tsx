@@ -260,7 +260,7 @@ export function Composer({
 									onClick={() => mobileImageInputRef.current?.click()}
 									className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
 								>
-									<PlusIcon className="size-5" />
+									<PlusIcon className="size-4" />
 								</button>
 							</>
 						) : (
@@ -348,7 +348,7 @@ export function Composer({
 							"flex size-10 shrink-0 items-center justify-center rounded-md transition-colors",
 							hasMobilePill ? "size-11 rounded-full bg-transparent" : busy && !canSend
 								? "bg-secondary text-foreground hover:bg-accent"
-								: "bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40",
+								: "bg-action text-action-foreground hover:opacity-90 disabled:opacity-40",
 						)}
 					>
 						{hasMobilePill ? (
@@ -358,14 +358,14 @@ export function Composer({
 									busy && !canSend
 										? "bg-secondary text-foreground"
 										: canSend
-											? "bg-primary text-primary-foreground"
+											? "bg-action text-action-foreground"
 											: "bg-secondary text-muted-foreground/70",
 								)}
 							>
-								{busy && !canSend ? <SquareIcon className="size-3.5" /> : <ArrowUpIcon className="size-[18px]" />}
+								{busy && !canSend ? <SquareIcon className="size-3.5" /> : <ArrowUpIcon className="size-4" />}
 							</span>
 						) : (
-							busy && !canSend ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-5" />
+							busy && !canSend ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-4" />
 						)}
 					</button>
 				)}

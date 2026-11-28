@@ -11,8 +11,10 @@ that use the app's CSS tokens inherit them; plugin-specific palettes and artwork
 are not rewritten.
 
 Default uses the same twelve-color format and rendering rules as the other
-presets. Its background is black, its surfaces are dark gray, and its text is
-light gray. The sidebar shares the surface color. Changing the background alone
+presets. The T3 Code dark palette supplies its black background, dark gray
+panels (`#111111`), text (`#f5f5f5`) and blue accent (`#346bf1`). The accent
+marks the selected session, keyboard focus and primary chat actions.
+The sidebar shares the surface color. Changing the background alone
 does not recalculate the other colors; exporting and importing Default preserves
 its palette just like any other theme.
 

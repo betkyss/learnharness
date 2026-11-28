@@ -21,7 +21,7 @@ export function SessionTitle({ title, onRename, loading }: { title: string; onRe
 					onClick={onRename}
 					title={title}
 					data-plugin-chrome-title
-					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-lg sm:text-3xl tracking-tight transition-colors enabled:cursor-text enabled:hover:bg-accent"
+					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-base leading-5 md:text-sm transition-colors enabled:cursor-text enabled:hover:bg-accent"
 				>
 					{title}
 					{loading && <BrailleSpinner label="Loading session" className="absolute bottom-0.5 right-1 h-2 text-muted-foreground" />}

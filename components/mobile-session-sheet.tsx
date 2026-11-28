@@ -761,9 +761,10 @@ export function MobileSessionControl({
 			aria-haspopup="dialog"
 			title={activeLabel}
 			onClick={open ? handleClose : handleOpen}
-			className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-0.5 rounded-full px-2 text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
+			className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-0.5 md:gap-1 rounded-full px-2 text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
 		>
-			<SparklesIcon className="size-[17px]" aria-hidden />
+			<SparklesIcon className="size-4" aria-hidden />
+			<span className="hidden max-w-32 truncate text-sm md:inline">{activeLabel}</span>
 			<ChevronDownIcon className="size-3.5 opacity-80" aria-hidden />
 		</button>
 	);

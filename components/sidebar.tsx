@@ -372,12 +372,13 @@ export function SessionRow({
 			onContextMenu={onContextMenu}
 			data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 			data-session-id={chat.id}
+			aria-current={active ? "page" : undefined}
 			className={cn(
 				"relative flex w-full items-center gap-2 text-left hover:bg-accent active:bg-accent/80",
 				onContextMenu ? "pr-10 md:pr-3" : "pr-3",
 				compact ? SIDEBAR_COMPACT_ROW : "py-2 max-md:min-h-11 max-md:py-2.5",
-				active && "bg-accent",
-				kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-border",
+				active && "bg-accent shadow-[inset_2px_0_var(--lh-accent)]",
+				kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-ring",
 			)}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
@@ -408,7 +409,7 @@ export function SessionRow({
 				}}
 				className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:opacity-100 md:size-6 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100"
 			>
-				<MoreHorizontalIcon aria-hidden="true" className="size-4 md:size-3.5" />
+				<MoreHorizontalIcon aria-hidden="true" className="size-4" />
 			</button>
 		</div>
 	);
@@ -975,12 +976,12 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						open ? "translate-x-0 pointer-events-auto" : "-translate-x-full pointer-events-none",
 					)
 					: open
-						? "w-72"
+						? "w-64"
 						: "w-0",
 			)}
 			aria-hidden={!open}
 		>
-			<div className={cn("flex h-full flex-col bg-sidebar", overlay ? "w-full" : "w-72 border-r")}>
+			<div className={cn("flex h-full flex-col bg-sidebar", overlay ? "w-full" : "w-64 border-r")}>
 				{/* LH wordmark — the owner's header; close toggle sits at the edge.
 				    Merged chrome (2026-09-17): in Electron this band is the
 				    window's drag surface and starts after the traffic lights
@@ -1031,7 +1032,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						onClick={() => void newSession()}
 						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
 					>
-						<PlusIcon className="size-3 max-md:size-4 shrink-0" />
+						<PlusIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Teaching</span>
 						<span className="sr-only">create a new teaching session</span>
 					</button>
@@ -1042,7 +1043,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						onClick={() => router.push("/chat/new?mode=practice")}
 						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
 					>
-						<DumbbellIcon className="size-3 max-md:size-4 shrink-0" />
+						<DumbbellIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Practice</span>
 						<span className="sr-only">create a new practice session</span>
 					</button>
@@ -1104,9 +1105,9 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							}}
 							placeholder="Search…"
 							aria-label="Search sessions"
-							className="h-10 md:h-6 rounded-xl md:rounded-sm border-border bg-background pl-8 md:pl-6 text-base md:text-xs placeholder:text-muted-foreground/60"
+							className="h-10 md:h-6 rounded-xl md:rounded-sm border-border bg-background pl-8 md:pl-7 text-base md:text-xs placeholder:text-muted-foreground/60"
 						/>
-						<SearchIcon className="pointer-events-none absolute left-2.5 md:left-1.5 top-1/2 size-4 md:size-3 -translate-y-1/2 text-muted-foreground/70" />
+						<SearchIcon className="pointer-events-none absolute left-2.5 md:left-1.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground/70" />
 					</span>
 					{organization && (
 						<Hint label="Add folder" side="bottom">
@@ -1117,7 +1118,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 								onClick={() => setCreatingFolder({ parentId: null })}
 								className="flex size-9 md:size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
-								<FolderPlusIcon className="size-3.5" />
+								<FolderPlusIcon className="size-4" />
 							</button>
 						</Hint>
 					)}
@@ -1206,7 +1207,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 								data-testid="settings-entry"
 								className="flex max-md:min-h-11 max-md:w-full max-md:rounded-xl max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground items-center gap-2 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
 							>
-								<SettingsIcon className="size-3" />
+								<SettingsIcon className="size-4" />
 								Settings
 							</button>
 						</Hint>

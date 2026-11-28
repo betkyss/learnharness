@@ -148,8 +148,8 @@ export const BUILTIN_THEMES: readonly Theme[] = [
 		mode: "dark",
 		builtin: true,
 		colors: {
-			background: "#000000", surface: "#18181b", border: "#3f3f46", text: "#e4e4e7", textMuted: "#a1a1aa",
-			accent: "#a1a1aa", bold: "#e4e4e7", italic: "#e4e4e7", code: "#e4e4e7",
+			background: "#000000", surface: "#111111", border: "#242424", text: "#f5f5f5", textMuted: "#a1a1a1",
+			accent: "#346bf1", bold: "#f5f5f5", italic: "#f5f5f5", code: "#f5f5f5",
 			error: "#ef4444", success: "#16a34a", warning: "#f59e0b",
 		},
 	},
@@ -288,6 +288,7 @@ export function themeVars(c: ThemeColors, mode: ThemeMode): Record<string, strin
 		"--input": c.border,
 		"--ring": c.accent,
 		"--lh-accent": c.accent,
+		"--lh-accent-foreground": contrastingText(c.accent),
 		"--lh-line-strong": c.text,
 		"--lh-ink-strong": c.bold,
 		"--lh-ink-italic": c.italic,

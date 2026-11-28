@@ -2,8 +2,7 @@
 /**
  * The zero-keys surfaces (zero-keys wave, 2026-09-25, owner-locked over
  * Platform's 66dbea9 key-presence gate): when NO model-provider key
- * exists, chat / home / /chat/new hoist a composer pill — "Add a
- * provider key" — that takes PRECEDENCE over the models setup CTA
+ * exists, chat / home / /chat/new hoist a composer pill that takes PRECEDENCE over the models setup CTA
  * (keys come first in the chain: the model pickers list only what
  * keys unlock). Click opens the SetupDialog, whose stage derives to
  * the first-key screen on its own.
@@ -84,9 +83,9 @@ export function ZeroKeysPill({ onOpen, inline = false }: { onOpen: () => void; i
 			type="button"
 			data-testid="setup-cta-keys"
 			onClick={onOpen}
-			className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+			className="rounded-md bg-action px-3 py-1.5 font-ui text-sm font-medium text-action-foreground transition-colors hover:bg-action/90 cursor-pointer"
 		>
-			Add a provider key
+			Connect a provider to send messages
 		</button>
 	);
 	return inline ? button : <div className="pointer-events-auto mb-2 flex justify-center">{button}</div>;

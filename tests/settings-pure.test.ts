@@ -91,7 +91,7 @@ describe("appearanceVars — the mapping the provider applies", () => {
 		assert.equal(vars["--font-prose"], undefined, "no font override at factory");
 		assert.equal(vars["--font-title"], undefined, "system sans stays");
 		assert.equal(vars["--background"], "#000000", "saved default palette");
-		assert.equal(vars["--lh-ink-strong"], "#e4e4e7", "default ink");
+		assert.equal(vars["--lh-ink-strong"], "#f5f5f5", "default ink");
 	});
 
 	it("JetBrains Mono renders from the bundled face when it is not installed", () => {

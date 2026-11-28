@@ -1167,7 +1167,7 @@ export function MobileDictationButton({
 				error ? "text-destructive" : "text-muted-foreground hover:text-foreground"
 			} disabled:opacity-40 ${className ?? ""}`}
 		>
-			<MicIcon className="size-[18px]" />
+			<MicIcon className="size-4" />
 		</button>
 	);
 }

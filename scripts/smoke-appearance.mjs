@@ -140,7 +140,7 @@ async function edit(id,value){await page.$eval(q(id),e=>{e.focus();e.select();})
 async function waitVar(name,value){await page.waitForFunction((n,v)=>document.documentElement.style.getPropertyValue(n)===v,{},name,value);}
 async function styles(){await new Promise(r=>setTimeout(r,350));return page.evaluate(()=>{const get=(s)=>getComputedStyle(document.querySelector(s));return {body:get('body').fontFamily,background:get('body').backgroundColor,sidebar:get('.bg-sidebar').backgroundColor,control:get('[data-testid="interface-font-trigger"]').fontFamily,radius:get('[data-testid="interface-font-trigger"]').borderRadius,panel:get('[data-testid="settings-dialog"]').backgroundColor,panelRadius:get('[data-testid="settings-dialog"]').borderRadius,border:get('[data-testid="settings-dialog"]').borderColor,muted:get('[data-testid="settings-close"]').color,title:get('.font-title').fontWeight,prose:get('.lh-input').fontFamily,label:get('[data-testid="row-interface-font"] .font-ui').fontFamily,overflow:document.documentElement.scrollWidth>innerWidth,contentOverflow:document.querySelector('[data-testid="settings-content"]').scrollWidth>document.querySelector('[data-testid="settings-content"]').clientWidth};});}
 await openSettings();
-const defaults=await styles();assert.equal(defaults.background,'rgb(0, 0, 0)');assert.equal(defaults.sidebar,'rgb(24, 24, 27)');assert.equal(defaults.panel,'rgb(24, 24, 27)');assert.equal(defaults.radius,'4px');assert.equal(defaults.title,'600');assert.match(defaults.body,/system-ui/);assert.equal(defaults.overflow,false);
+const defaults=await styles();assert.equal(defaults.background,'rgb(0, 0, 0)');assert.equal(defaults.sidebar,'rgb(17, 17, 17)');assert.equal(defaults.panel,'rgb(17, 17, 17)');assert.equal(defaults.radius,'4px');assert.equal(defaults.title,'600');assert.match(defaults.body,/system-ui/);assert.equal(defaults.overflow,false);
 const defaultTypography=await typography();checkTypography(defaultTypography);
 await screenshot('settings-wide');
 await edit('input-prose-size','24');await waitVar('--lh-prose-size','24px');
@@ -160,7 +160,7 @@ const saved=await page.evaluate(async()=>(await (await fetch('/api/settings')).j
 await page.reload({waitUntil:'domcontentloaded'});await waitVar('--radius','0px');await new Promise(r=>setTimeout(r,1000));await openSettings();assert.equal((await styles()).sidebar,changed.sidebar);
 await page.click(q('interface-font-trigger'));await page.waitForSelector(q('font-option-default'));await page.click(q('font-option-default'));await waitVar('--font-ui','');
 await page.click(q('font-trigger'));await page.waitForSelector(q('font-option-default'));await page.click(q('font-option-default'));await waitVar('--font-prose','');
-await edit('input-corner-radius','');await waitVar('--radius','');await page.select(q('select-contrast'),'normal');await waitVar('--border','#3f3f46');await edit('input-background','');await waitVar('--background','#000000');
+await edit('input-corner-radius','');await waitVar('--radius','');await page.select(q('select-contrast'),'normal');await waitVar('--border','#242424');await edit('input-background','');await waitVar('--background','#000000');
 assert.deepEqual(await styles(),defaults);
 await page.setViewport({width:640,height:600});await new Promise(r=>setTimeout(r,250));const narrow=await styles();assert.equal(narrow.overflow,false);assert.equal(narrow.contentOverflow,false);
 await screenshot('settings-narrow');

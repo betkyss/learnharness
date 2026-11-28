@@ -142,6 +142,15 @@ describe("themeVars — the adapter", () => {
 		const reset = appearanceThemeVars(DEFAULT_THEME, { colors: { success: null } });
 		assert.equal(reset["--lh-success-foreground"], "#000000");
 	});
+
+	it("keeps chat action labels readable when the accent is overridden or reset", () => {
+		for (const [accent, text] of [[null, "#ffffff"], ["#fff", "#000000"], ["#000", "#ffffff"]] as const) {
+			const vars = appearanceThemeVars(DEFAULT_THEME, { colors: { accent } });
+			assert.equal(vars["--lh-accent"], accent ?? "#346bf1");
+			assert.equal(vars["--lh-accent-foreground"], text);
+			assert.equal(vars["--ring"], vars["--lh-accent"]);
+		}
+	});
 });
 
 describe("effectiveColors — overrides over the theme", () => {

@@ -299,9 +299,9 @@ function SideEntryButton({ sourceMessageId, hasHistory = false, onOpen }: {
 		<Button type="button" variant="ghost" size="icon-xs" data-testid="side-conversation-button" data-side-segment-id={sourceMessageId}
 			data-has-history={hasHistory} aria-label={hasHistory ? "Open side conversation" : "Ask a side question"}
 			title={hasHistory ? "Open side conversation" : "Ask a side question"}
-			className={cn("max-md:size-9", hasHistory ? "border border-border/60 text-muted-foreground" : "text-muted-foreground/40 hover:text-muted-foreground")}
+			className={cn("max-md:size-9 text-muted-foreground hover:text-foreground", hasHistory && "border border-border")}
 			disabled={!onOpen} onClick={event => onOpen?.(event.currentTarget)}>
-			<MessageCircleQuestionIcon aria-hidden className="size-3.5" fill="currentColor" fillOpacity={hasHistory ? 0.12 : 0} />
+			<MessageCircleQuestionIcon aria-hidden className="size-4" fill="currentColor" fillOpacity={hasHistory ? 0.12 : 0} />
 		</Button>
 	</div>;
 }
@@ -2400,7 +2400,7 @@ export function Chat({
 								data-plugin-chrome-title
 								aria-label="Session title"
 								title="Rename this session"
-								className="lh-no-drag min-w-0 flex-1 sm:min-w-[8ch] sm:max-w-[70%] sm:flex-none bg-transparent font-title text-xl sm:text-3xl tracking-tight caret-current outline-none [field-sizing:content]"
+								className="lh-no-drag min-w-0 flex-1 sm:min-w-[8ch] sm:max-w-[70%] sm:flex-none bg-transparent font-title text-base leading-5 md:text-sm caret-current outline-none [field-sizing:content]"
 							/>
 							{/* flex-1 spacer during rename too, so the chips stay at
 							    the right edge; clicks here commit via the header
