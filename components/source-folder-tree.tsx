@@ -92,7 +92,7 @@ export function EditableSourceName({ name, onSave, onCancel, initiallyEditing = 
 				if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelled.current = true; setEditing(false); setFailure(""); onCancel?.(); }
 				if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); void commit(); }
 			}} onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }} />
-			: <button type="button" aria-label={`Rename ${name}`} className={`source-name-preview block max-w-full truncate rounded-sm text-left text-sm font-medium leading-5 transition-colors hover:bg-accent${muted ? " text-muted-foreground/60" : ""}`} title="Rename"
+			: <button type="button" aria-label={`Rename ${name}`} className={`source-name-preview block max-w-full truncate rounded-sm text-left text-sm font-medium leading-5 transition-colors hover:bg-row-hover${muted ? " text-muted-foreground/60" : ""}`} title="Rename"
 				onClick={() => { cancelled.current = false; setDraft(name); setEditing(true); }}>{name}</button>}
 		{!editing && name.length > 72 && <button type="button" aria-expanded={fullName} onClick={() => setFullName(!fullName)} className="source-name-expand text-xs text-muted-foreground underline underline-offset-2">{fullName ? "Short name" : "Full name"}</button>}
 		{failure && <span role="alert" className="block text-xs text-error">{failure}</span>}
@@ -192,7 +192,7 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 			return <div key={folder.id} data-testid={`source-folder-${folder.id}`} {...treeBranchLayout()} {...dropProps(folder.id)}>
 				<SourceDragRow {...chainRow(["folder", folder.id], depth, open)} kind="folder" id={folder.id} name={folder.name} enabled={Boolean(onAction)} data-testid={`folder-row-${folder.id}`}
 					data-drop-active={dropTarget === folder.id}
-					className={`source-summary relative flex flex-wrap items-center gap-1 py-1.5 pr-3 transition-colors ${dropTarget === folder.id ? "bg-accent/50" : ""}`}
+					className={`source-summary relative flex flex-wrap items-center gap-1 py-1.5 pr-3 transition-colors ${dropTarget === folder.id ? "bg-row-selected" : ""}`}
 					style={{ "--tree-padding": `${12 + depth * 36}px`, borderBottom: "1px solid transparent" } as React.CSSProperties}>
 					{/* An open folder's contents are framed top AND bottom (owner,
 					    polish round): a rule under the folder row starting at the
@@ -206,7 +206,7 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 					<TreeDisclosure plain open={open} aria-label={`Expand folder ${folder.name}`} data-testid={`folder-toggle-${folder.id}`}
 						onClick={() => onToggleExpanded(folder.id)} />
 					<button type="button" data-source-icon data-testid={`folder-icon-${folder.id}`} aria-expanded={open} aria-label={`Expand folder ${folder.name}`}
-						onClick={() => onToggleExpanded(folder.id)} className="flex h-5 w-3.5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+						onClick={() => onToggleExpanded(folder.id)} className="flex h-5 w-3.5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground">
 						{open ? <FolderOpenIcon className="size-3.5 shrink-0" /> : <FolderIcon className="size-3.5 shrink-0" />}
 					</button>
 					{onAction ? <EditableSourceName name={folder.name} onSave={(name) => onAction({ action: "rename-folder", id: folder.id, name })} />
@@ -227,6 +227,6 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 	}} onDragEnd={() => { setDropTarget(undefined); setDraggedItem(undefined); }}>
 		<div>{renderLevel(null, 0)}</div>
 		{onAction && <div data-testid="source-root-drop" aria-label="Move outside folders" data-drop-active={dropTarget === null}
-			className={`min-h-16 flex-1 transition-colors ${dropTarget === null ? "bg-accent/30" : ""}`} {...dropProps(null)} />}
+			className={`min-h-16 flex-1 transition-colors ${dropTarget === null ? "bg-row-selected" : ""}`} {...dropProps(null)} />}
 	</div>;
 }

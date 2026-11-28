@@ -49,7 +49,7 @@ export function SelectionToolbarButtons({ capture, actions, onDone }: {
 						variant="outline"
 						disabled={disabled !== null}
 						aria-label={disabled ?? action.ariaLabel}
-						className="bg-popover shadow-md dark:bg-popover dark:hover:bg-accent"
+						className="bg-popover shadow-md dark:bg-popover dark:hover:bg-row-hover"
 						// Keep the learner's selection alive through the click.
 						onPointerDown={(event) => event.preventDefault()}
 						onClick={() => { if (runSelectionAction(action, capture)) onDone(); }}

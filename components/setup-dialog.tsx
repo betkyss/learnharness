@@ -177,7 +177,7 @@ export function SetupKeysBody({
 						data-testid="setup-key-provider"
 						aria-expanded={menuOpen}
 						onClick={onToggleMenu}
-						className="flex h-7 w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+						className="flex h-7 w-full items-center gap-1 rounded-sm border border-control-edge bg-control px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 					>
 						<span className="min-w-0 flex-1 truncate text-left">{provider ? provider.label : "Pick a provider…"}</span>
 						<span aria-hidden className="text-muted-foreground">
@@ -191,7 +191,7 @@ export function SetupKeysBody({
 							onClose={() => { onCloseMenu?.(); return "closed"; }}
 							preferredSide="down"
 							align="left"
-							menuClass="flex w-[22rem] flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+							menuClass="flex w-[22rem] flex-col rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 						>
 							<ProviderMenuList providers={providers ?? []} onPick={onPick} />
 						</MenuShell>
@@ -212,7 +212,7 @@ export function SetupKeysBody({
 								data-testid="setup-key-input"
 								disabled={saving}
 								autoFocus
-								className="h-10 md:h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+								className="h-10 md:h-7 min-w-0 flex-1 rounded-sm border border-control-edge bg-control px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 							/>
 						</div>
 					</div>
@@ -230,7 +230,7 @@ export function SetupKeysBody({
 								onClick={onSave}
 								disabled={saving || !provider || !value.trim()}
 								data-testid="setup-key-save"
-								className="shrink-0 rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+								className="shrink-0 rounded-sm border border-control-edge bg-control px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 							>
 								{saving ? "Saving…" : "Save key"}
 							</button></>}</div>
@@ -441,7 +441,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	return <HostDialog open onClose={() => { onClose(); return "closed"; }} aria-label="Set up your models"
 		backdropProps={{ className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80", "data-testid": "setup-backdrop" }}
 		frame={<div data-testid="setup-dialog"
-			className="settings-dialog-pop flex max-h-[85vh] w-[640px] max-w-[90vw] max-md:h-full max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:shadow-none flex-col overflow-hidden rounded-md border border-border bg-card max-md:bg-background shadow-xl"
+			className="settings-dialog-pop flex max-h-[85vh] w-[640px] max-w-[90vw] max-md:h-full max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:shadow-none flex-col overflow-hidden rounded-md border border-divider bg-background shadow-xl"
 			onClick={(e) => e.stopPropagation()} />}>
 				<header className="lh-mobile-fs-header flex h-15 max-md:h-auto max-md:min-h-[54px] shrink-0 items-center gap-3 border-b border-border px-5 max-md:px-4 max-md:py-2">
 					<h2 className="font-title text-2xl max-md:text-xl tracking-tight">Set up your models</h2>
@@ -506,7 +506,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												data-testid={`setup-trigger-${slot}`}
 												aria-expanded={openMenu?.slot === slot && openMenu.kind === "model"}
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "model" ? null : { slot, kind: "model" })}
-												className="flex h-7 min-w-40 w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+												className="flex h-7 min-w-40 w-full items-center gap-1 rounded-sm border border-control-edge bg-control px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 											>
 												<span className="min-w-0 flex-1 truncate">{entry ? prettyModel(entry.id) : "Pick a model…"}</span>
 												<span aria-hidden className="text-muted-foreground">
@@ -530,7 +530,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 													onClose={() => { setOpenMenu(null); return "closed"; }}
 													preferredSide="down"
 													align="left"
-													menuClass="flex w-[22rem] flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+													menuClass="flex w-[22rem] flex-col rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 												>
 													<ModelMenuList
 														models={slotCatalog}
@@ -565,7 +565,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												aria-expanded={openMenu?.slot === slot && openMenu.kind === "thinking"}
 												disabled={!entry}
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "thinking" ? null : { slot, kind: "thinking" })}
-												className="flex h-7 w-24 items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+												className="flex h-7 w-24 items-center gap-1 rounded-sm border border-control-edge bg-control px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 											>
 												<span className="min-w-0 flex-1 truncate text-left">
 													{entry ? (level ? THINKING_LABEL[level] ?? level : "…") : "—"}
@@ -581,7 +581,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 													onClose={() => { setOpenMenu(null); return "closed"; }}
 													preferredSide="down"
 													align="left"
-													menuClass="flex w-44 flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+													menuClass="flex w-44 flex-col gap-0.5 rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 												>
 													<ThinkingMenuList
 														levels={levelsForEntry.map(String)}
@@ -606,7 +606,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
  data-testid="setup-save"
 								disabled={!allPicked || saving}
 								onClick={() => void save()}
-								className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+								className="rounded-sm border border-control-edge bg-control px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 							>
 								{saving ? "Saving…" : "Save models"}
 							</button>

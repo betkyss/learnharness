@@ -203,7 +203,7 @@ export function Home({
 									type="button"
 									data-testid="setup-cta"
 									onClick={() => setSetupOpen(true)}
-									className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+									className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-row-hover cursor-pointer"
 								>
 									Set up your models
 								</button>
@@ -270,7 +270,7 @@ export function Home({
 				<div className="pointer-events-auto mx-auto w-full max-w-(--lh-chat-max-width) px-3 md:px-4">
 					{/* Mode and setup actions share the row above the composer. */}
 					<div className="mb-1.5 flex flex-wrap items-center gap-2" data-testid="home-mode-row">
-						<div className="flex items-center gap-0.5 rounded-full border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur" data-testid="home-mode-switch">
+						<div className="flex items-center gap-0.5 rounded-full border border-control-edge bg-control p-0.5 shadow-sm" data-testid="home-mode-switch">
 							{(["teach", "practice"] as const).map((m) => (
 								<button
 									key={m}
@@ -280,7 +280,7 @@ export function Home({
 									className={
 										"flex min-h-8 items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors " +
 										(mode === m
-											? "bg-accent text-foreground"
+											? "bg-row-selected text-foreground"
 											: "text-muted-foreground active:text-foreground")
 									}
 								>
@@ -300,7 +300,7 @@ export function Home({
 					</div>
 
 					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-					<div data-attachment-composer="" className="overflow-hidden rounded-[24px] border bg-card shadow-lg">
+					<div data-attachment-composer="" className="overflow-hidden rounded-[24px] border bg-composer shadow-lg">
 						<Composer
 							busy={busy}
 							value={topic}

@@ -26,7 +26,7 @@ export function ShortControls({ children, extra }: { children: ReactNode; extra?
  }, [open]);
  if (!short) return children;
  return <div ref={anchor} className="pointer-events-auto flex justify-end pt-1" data-short-controls="">
-  <button type="button" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)} className="h-7 rounded-md border bg-card px-3 text-xs text-foreground hover:bg-accent">Controls</button>
-  {open && <MenuShell anchorRef={anchor} testid="short-controls-menu" preferredSide="up" menuClass="short-controls-panel w-80 rounded-xl border bg-card p-2 shadow-lg">{extra}{children}</MenuShell>}
+  <button type="button" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)} className="h-7 rounded-md border bg-card px-3 text-xs text-foreground hover:bg-row-hover">Controls</button>
+  {open && <MenuShell anchorRef={anchor} testid="short-controls-menu" preferredSide="up" menuClass="short-controls-panel w-80 rounded-xl border lh-menu-surface p-2 shadow-lg">{extra}{children}</MenuShell>}
  </div>;
 }

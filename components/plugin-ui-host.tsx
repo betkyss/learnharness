@@ -299,9 +299,9 @@ function PluginMenu({ anchor, items, label, preferredSide = "down", closeMenu, r
 		document.addEventListener("pointerdown", pointer);
 		return () => document.removeEventListener("pointerdown", pointer);
 	});
-	return <MenuShell anchorRef={anchorRef} testid="plugin-menu" onClose={close} preferredSide={preferredSide} menuClass="flex w-56 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl">
+	return <MenuShell anchorRef={anchorRef} testid="plugin-menu" onClose={close} preferredSide={preferredSide} menuClass="flex w-56 flex-col gap-0.5 rounded-xl border lh-menu-surface p-2 text-xs shadow-xl">
 		<div ref={root} role="menu" aria-label={label}>{items.map((item) => <button type="button" role="menuitem" key={item.key} disabled={item.disabled}
-			className="flex w-full rounded-lg px-2 py-1.5 text-left text-card-foreground transition-colors hover:bg-muted disabled:opacity-40"
+			className="flex w-full rounded-lg px-2 py-1.5 text-left text-card-foreground transition-colors hover:bg-row-hover disabled:opacity-40"
 			onClick={() => {
 				try { void Promise.resolve(item.onSelect()).then(() => close()).catch(runtime.report); } catch (error) { runtime.report(error); }
 			}}>{item.label}</button>)}</div>
@@ -350,12 +350,12 @@ function PluginDialog({ title, content, onClose, runtime, opener }: PluginDialog
 	};
 	return <HostDialog open onClose={close} ownerId={ownerId.current} aria-label={title}
 		backdropProps={{ className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm" }}
-		frame={<div data-plugin-ui-dialog="" tabIndex={-1} className="relative mx-4 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border bg-card shadow-lg outline-none" />}>
+		frame={<div data-plugin-ui-dialog="" tabIndex={-1} className="relative mx-4 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-divider bg-background shadow-lg outline-none" />}>
 		<div data-plugin-ui-dialog-scroll="" className="min-h-0 overflow-y-auto p-5">
 			<PluginContent content={content} runtime={runtime} />
 		</div>
 		<button type="button" aria-label="Close dialog" title="Close" onClick={close}
-			className="absolute right-2 top-2 z-10 size-7 rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+			className="absolute right-2 top-2 z-10 size-7 rounded-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground">
 			<svg viewBox="0 0 16 16" className="mx-auto size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5">
 				<path d="M4 4l8 8M12 4l-8 8" />
 			</svg>

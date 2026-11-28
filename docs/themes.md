@@ -12,11 +12,11 @@ are not rewritten.
 
 Default uses the same twelve-color format and rendering rules as the other
 presets. The T3 Code dark palette supplies its black background, dark gray
-panels (`#111111`), text (`#f5f5f5`) and blue accent (`#346bf1`). Filled chat actions use the accent. Keyboard focus uses a neutral outline.
+settings navigation and popovers (`#111111`), text (`#f5f5f5`) and blue accent (`#346bf1`). Filled chat actions use the accent. Keyboard focus uses a neutral outline.
 The dark session sidebar uses a darker shade of the surface color and a fine grain.
-The current session has a rounded highlight. Changing the background alone
-does not recalculate the other colors; exporting and importing Default preserves
-its palette just like any other theme.
+The current session has a rounded highlight. A background override also changes the
+fields and composer that blend the surface color with the canvas. Exporting and
+importing Default preserves the effective palette.
 
 Default's thin neutral-gray borders separate fields, cards and tables from the
 dark surfaces; scrollbars share that border color. **High contrast** strengthens
@@ -70,18 +70,20 @@ the key.
 
 | Key | Where it shows |
 |---|---|
-| `background` | Page background |
-| `surface` | Cards, popovers, inputs; hover states derive from it |
-| `border` | Borders and input outlines |
+| `background` | Chat canvas, settings windows and full-screen sheets |
+| `surface` | Cards, settings navigation, floating menus and the darker fill used for controls and the composer |
+| `border` | Card outlines, control edges and quieter dividers |
 | `text` | Body text |
 | `textMuted` | Secondary text and hints |
-| `accent` | Focus rings, toggles, the selected theme card |
+| `accent` | Primary actions and active switches |
 | `bold` | **Bold** text in lessons |
 | `italic` | *Italic* text in lessons |
 | `code` | Inline `code` in lessons |
 | `error` | Errors, wrong answers, destructive actions |
 | `success` | Correct answers, connected states |
 | `warning` | Warnings and partial states |
+
+In Default, chat and settings share a black canvas. The settings navigation uses the card color, and floating menus use that color over a blurred backdrop. Hover, selected and pressed rows tint the surface beneath them. Keyboard focus uses a neutral ring. High contrast makes menu backgrounds opaque and uses the full contrast border for fields and dividers.
 
 ## Where custom themes live
 

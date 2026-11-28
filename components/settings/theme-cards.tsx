@@ -136,7 +136,7 @@ export function ThemeCards({
 					type="button"
 					data-testid="theme-export"
 					onClick={() => downloadJson(`${active.id}.json`, exportThemeFile(active, appearance))}
-					className="flex h-7 shrink-0 items-center gap-2 rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+					className="flex h-7 shrink-0 items-center gap-2 rounded-sm border border-control-edge bg-control px-2 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 				>
 					<DownloadIcon className="size-3.5" />
 					Export JSON
@@ -153,7 +153,7 @@ export function ThemeCards({
 								aria-pressed={selected}
 								onClick={() => onSelect(theme.id)}
 								className={cn(
-									"flex h-full w-full flex-col gap-2.5 rounded-lg border border-border bg-background p-3 text-left transition-colors",
+									"flex h-full w-full flex-col gap-2.5 rounded-lg border border-control-edge bg-control p-3 text-left transition-colors",
 									selected ? SELECTED_FRAME : "hover:border-muted-foreground/50",
 								)}
 							>

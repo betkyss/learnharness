@@ -369,7 +369,7 @@ export function QuestionDockBar({
 				type="button"
 				data-testid="teach-check-reveal"
 				onClick={onExpand}
-				className="dock-variant flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/40"
+				className="dock-variant flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-row-hover"
 			>
 				<span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
 					<PlayIcon className="size-3.5" />
@@ -391,7 +391,7 @@ export function QuestionDockBar({
 			type="button"
 			data-testid="question-dock-bar"
 			onClick={onExpand}
-			className="dock-variant flex w-full items-baseline gap-2.5 px-4 py-2.5 text-left text-sm transition-colors hover:bg-accent/40"
+			className="dock-variant flex w-full items-baseline gap-2.5 px-4 py-2.5 text-left text-sm transition-colors hover:bg-row-hover"
 		>
 			<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 				{label ??
@@ -959,8 +959,8 @@ function QuestionDockForm({
 							onClick={() => toggle(i)}
 							className={cn(
 								QC_OPTION_ROW,
-								isSel ? "border-ring bg-accent" : "hover:bg-accent/50",
-								i === kbdIdx && !isSel && "ring-1 ring-border bg-accent/40",
+								isSel ? "border-ring bg-row-selected" : "hover:bg-row-hover",
+								i === kbdIdx && !isSel && "ring-1 ring-border bg-row-selected",
 							)}
 						>
 							<span
@@ -1012,7 +1012,7 @@ function QuestionDockForm({
 							// outline stays — this is the deliberate non-answer.
 							QC_OPTION_ROW, "border-dashed",
 							sel.dontKnow ? "border-ring text-foreground" : "text-muted-foreground",
-							kbdIdx === optionCount && !sel.dontKnow && "ring-1 ring-border bg-accent/40",
+							kbdIdx === optionCount && !sel.dontKnow && "ring-1 ring-border bg-row-selected",
 						)}
 					>
 						<span
@@ -1038,8 +1038,8 @@ function QuestionDockForm({
 						onClick={selectOther}
 						className={cn(
 							QC_OPTION_ROW,
-							sel.otherSelected ? "border-ring bg-accent" : "border-dashed hover:bg-accent/50",
-							kbdIdx === optionCount && !sel.otherSelected && "ring-1 ring-border bg-accent/40",
+							sel.otherSelected ? "border-ring bg-row-selected" : "border-dashed hover:bg-row-hover",
+							kbdIdx === optionCount && !sel.otherSelected && "ring-1 ring-border bg-row-selected",
 						)}
 					>
 						<span
@@ -1113,7 +1113,7 @@ function QuestionDockForm({
 					aria-label="Collapse question"
 					title="Hide question"
 					onClick={onCollapse}
-					className="dock-hide absolute right-2.5 top-2 z-10 flex items-center gap-1 rounded-full border border-border/70 bg-card/90 px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-accent hover:text-foreground active:bg-accent"
+					className="dock-hide absolute right-2.5 top-2 z-10 flex items-center gap-1 rounded-full border border-control-edge bg-control px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
 				>
 					<ChevronDownIcon className="size-3.5" aria-hidden />
 					<span>Hide</span>

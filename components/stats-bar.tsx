@@ -161,7 +161,7 @@ export function StatsBar({
 				{open && (
 					<MenuShell anchorRef={barRef} preferredSide="up" align="left"
 						testid="stats-detail" onClose={() => { setOpen(false); return "closed"; }}
-						menuClass="w-72 rounded-xl border bg-card p-3 text-xs shadow-xl"
+						menuClass="w-72 rounded-xl border lh-menu-surface p-3 text-xs shadow-xl"
 					>
 						<div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 							Session stats

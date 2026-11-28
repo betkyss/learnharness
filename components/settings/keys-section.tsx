@@ -219,7 +219,7 @@ function KeyTableRow({
 						data-testid={`${testid}-input`}
 						disabled={busy}
 						autoFocus
-						className="h-9 md:h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+						className="h-9 md:h-7 min-w-0 flex-1 rounded-sm border border-control-edge bg-control px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 					/>
 					<button
 						type="button"
@@ -268,7 +268,7 @@ function KeyTableRow({
 				data-testid={`${testid}-row`}
 				onClick={() => !envOwned && onToggle()}
 				className={`flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left ${
-					envOwned ? "cursor-default" : "cursor-pointer transition-colors hover:bg-accent/50"
+					envOwned ? "cursor-default" : "cursor-pointer transition-colors hover:bg-row-hover"
 				}`}
 			>
 				<span className="font-ui text-xs text-foreground">{label}</span>
@@ -331,7 +331,7 @@ function AddProviderRow({
 				aria-expanded={open}
 				data-testid="add-provider"
 				onClick={() => setOpen((v) => !v)}
-				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left font-ui text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left font-ui text-xs text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
 			>
 				<span>+ Add a provider</span>
 				{addable.length > 0 && <span className="font-mono text-xs">{addable.length}</span>}
@@ -342,7 +342,7 @@ function AddProviderRow({
 					testid="add-provider-menu"
 					onClose={() => { setOpen(false); return "closed"; }}
 					preferredSide="down"
-					menuClass="flex w-72 flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+					menuClass="flex w-72 flex-col rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 				>
 					{/* Close on pick (owner, fix wave): a chosen provider ends
 					    the dropdown — the paste row is the next step. */}
@@ -671,7 +671,7 @@ function AddProviderEditor({
 				aria-label={`${provider.label} key`}
 				data-testid={`key-${provider.id}-input`}
 				autoFocus={active}
-				className="h-9 md:h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+				className="h-9 md:h-7 min-w-0 flex-1 rounded-sm border border-control-edge bg-control px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 			/>
 			<button
 				type="button"
@@ -732,7 +732,7 @@ function CustomEndpointRow({
 				data-testid="custom-endpoint-row-btn"
 				aria-expanded={expanded}
 				onClick={onToggle}
-				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left cursor-pointer transition-colors hover:bg-accent/50"
+				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left cursor-pointer transition-colors hover:bg-row-hover"
 			>
 				<span className="font-ui text-xs text-foreground">Custom endpoint</span>
 				<span data-testid="custom-endpoint-status" className="max-w-[60%] truncate font-mono text-xs text-muted-foreground">
@@ -925,7 +925,7 @@ function CustomEndpointEditor({
 					data-testid="custom-baseurl-input"
 					disabled={busy}
 					autoFocus={active}
-					className="h-10 md:h-8 min-w-0 w-full rounded-sm border border-border bg-background px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+					className="h-10 md:h-8 min-w-0 w-full rounded-sm border border-control-edge bg-control px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 				/>
 			</label>
 			<label className="flex min-w-0 flex-col gap-1 text-xs"><span>Model IDs</span><input
@@ -937,12 +937,12 @@ function CustomEndpointEditor({
 				aria-label="Custom endpoint model IDs"
 				data-testid="custom-models-input"
 				disabled={busy}
-				className="h-10 md:h-8 min-w-0 rounded-sm border border-border bg-background px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+				className="h-10 md:h-8 min-w-0 rounded-sm border border-control-edge bg-control px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 			/>
  <span id="custom-models-help" className="text-xs leading-relaxed text-muted-foreground">Optional when models can be discovered. Enter comma-separated IDs if the endpoint does not provide a models list.</span>
 			</label>
 			<label className="flex items-center gap-2 text-xs">Authentication
-				<select aria-label="Custom endpoint authentication" data-testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }} className="h-10 md:h-8 rounded-sm border border-border bg-background px-1.5 text-base md:text-xs text-foreground">
+				<select aria-label="Custom endpoint authentication" data-testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }} className="h-10 md:h-8 rounded-sm border border-control-edge bg-control px-1.5 text-base md:text-xs text-foreground">
 					<option value="keyless">Keyless</option><option value="apiKey">API key</option>
 				</select>
 			</label>
@@ -961,7 +961,7 @@ function CustomEndpointEditor({
 					aria-label="Custom endpoint API key"
 					data-testid="custom-key-input"
 					disabled={busy || pinsBusy || keySource === "env"}
-					className="h-10 md:h-8 min-w-0 w-full rounded-sm border border-border bg-background px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+					className="h-10 md:h-8 min-w-0 w-full rounded-sm border border-control-edge bg-control px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 				/>}
 				{authMode === "apiKey" && <p className="w-full text-xs text-muted-foreground">{keyPresent ? "Leave blank to keep the effective key. Clearing a key switches to keyless authentication." : "Enter an API key for this endpoint."}</p>}
 				<button
@@ -1017,7 +1017,7 @@ function CustomEndpointEditor({
 										aria-label={`${m.id} context window in tokens`}
 										data-testid={pinTestid("custom-pin-context", m.id)}
 										disabled={pinsBusy}
-										className="h-10 md:h-8 w-24 md:w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+										className="h-10 md:h-8 w-24 md:w-20 shrink-0 rounded-sm border border-control-edge bg-control px-1.5 text-right font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 									/></label>
 									<label className="flex flex-col gap-1 text-xs text-muted-foreground"><span>Output tokens</span><input
 										type="text"
@@ -1028,7 +1028,7 @@ function CustomEndpointEditor({
 										aria-label={`${m.id} max output tokens`}
 										data-testid={pinTestid("custom-pin-maxtokens", m.id)}
 										disabled={pinsBusy}
-										className="h-10 md:h-8 w-24 md:w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+										className="h-10 md:h-8 w-24 md:w-20 shrink-0 rounded-sm border border-control-edge bg-control px-1.5 text-right font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 									/></label>
 									<select
 										value={d.reasoning}
@@ -1036,7 +1036,7 @@ function CustomEndpointEditor({
 										aria-label={`${m.id} reasoning effort support`}
 										data-testid={pinTestid("custom-pin-reasoning", m.id)}
 										disabled={pinsBusy}
-										className="h-10 md:h-8 shrink-0 rounded-sm border border-border bg-background px-1 font-ui text-base md:text-xs text-foreground outline-none focus:border-muted-foreground/50"
+										className="h-10 md:h-8 shrink-0 rounded-sm border border-control-edge bg-control px-1 font-ui text-base md:text-xs text-foreground outline-none focus:border-muted-foreground/50"
 									>
 										<option value="">Reasoning effort: Use reported</option>
 										<option value="on">Reasoning effort: Supported</option>

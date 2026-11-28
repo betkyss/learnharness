@@ -129,8 +129,8 @@ export function ThinkingMenuList({
 						type="button"
 						data-testid={`thinking-option-${level}`}
 						onClick={() => onPick(level)}
-						className={`flex items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted ${
-							level === effectiveLevel ? "bg-muted/60 text-card-foreground" : "text-card-foreground"
+						className={`flex items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-row-hover ${
+							level === effectiveLevel ? "bg-row-selected text-card-foreground" : "text-card-foreground"
 						}`}
 					>
 						<span>{level}</span>
@@ -207,7 +207,7 @@ export function ProviderMenuList({
 					}
 				}}
 				placeholder="Search providers…"
-				className="lh-input mb-1.5 w-full rounded-lg border bg-background px-2 py-1.5 text-foreground outline-none focus:ring-1 focus:ring-ring"
+				className="lh-input mb-1.5 w-full rounded-lg border border-control-edge bg-control px-2 py-1.5 text-foreground outline-none focus:ring-1 focus:ring-ring"
 			/>
 			{results.length === 0 && (
 				<div className="px-2 py-3 text-center text-muted-foreground">No providers match.</div>
@@ -220,8 +220,8 @@ export function ProviderMenuList({
 							data-testid={`provider-option-${p.id.replace(/[^a-z0-9-]/gi, "_")}`}
 							data-idx={i}
 							onClick={() => onPick(p)}
-							className={`flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-muted ${
-								i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
+							className={`flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-row-hover ${
+								i === menuIdx ? "bg-row-selected ring-1 ring-inset ring-border" : ""
 							}`}
 						>
 							<span className="max-w-full truncate text-card-foreground">{p.label}</span>
@@ -337,7 +337,7 @@ export function FontMenuList({
 					}
 				}}
 				placeholder="Search fonts…"
-				className="lh-input mb-1.5 w-full rounded-lg border bg-background px-2 py-1.5 text-foreground outline-none focus:ring-1 focus:ring-ring"
+				className="lh-input mb-1.5 w-full rounded-lg border border-control-edge bg-control px-2 py-1.5 text-foreground outline-none focus:ring-1 focus:ring-ring"
 			/>
 			{!families && <div className="px-2 py-3 text-center text-muted-foreground">Loading fonts…</div>}
 			<ul ref={listRef} data-testid="font-list" className="flex max-h-72 flex-col overflow-y-auto px-1">
@@ -352,9 +352,9 @@ export function FontMenuList({
 									data-testid={isDefault ? "font-option-default" : `font-option-${family.replace(/[^a-z0-9-]/gi, "_")}`}
 									data-idx={i}
 									onClick={() => onPick(family)}
-									className={`flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-muted ${
-										i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
-									}${effective && i !== menuIdx ? " bg-muted/60" : ""}`}
+									className={`flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-row-hover ${
+										i === menuIdx ? "bg-row-selected ring-1 ring-inset ring-border" : ""
+									}${effective && i !== menuIdx ? " bg-row-selected" : ""}`}
 								>
 									<span className="truncate text-card-foreground">{family ?? "System"}</span>
 									<span className="shrink-0 text-muted-foreground">{isDefault ? "default" : effective && <span aria-hidden>✓</span>}</span>
@@ -369,8 +369,8 @@ export function FontMenuList({
 							data-testid="font-option-custom"
 							data-idx={0}
 							onClick={() => onPick(customFamily)}
-							className={`flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-muted ${
-								menuIdx === 0 ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
+							className={`flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-row-hover ${
+								menuIdx === 0 ? "bg-row-selected ring-1 ring-inset ring-border" : ""
 							}`}
 						>
 							<span className="truncate text-card-foreground">Use “{customFamily}”</span>

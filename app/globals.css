@@ -51,7 +51,21 @@
 }
 
 .lh-session-sidebar {
-	border-color: color-mix(in srgb, var(--border) 56%, var(--sidebar));
+	--lh-control: color-mix(in srgb, var(--card) 59%, var(--sidebar));
+	--lh-row-hover: color-mix(in srgb, var(--foreground) 8%, transparent);
+	--lh-row-selected: color-mix(in srgb, var(--foreground) 7%, transparent);
+	border-color: var(--lh-divider);
+}
+
+.lh-settings-nav {
+	--lh-row-selected: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+
+@utility lh-menu-surface {
+	--lh-row-hover: var(--lh-row-selected);
+	background-color: var(--lh-menu-surface);
+	-webkit-backdrop-filter: blur(16px) saturate(1.08);
+	backdrop-filter: blur(16px) saturate(1.08);
 }
 
 /* The attachment target is 44px. Its centered hover disc is 32px. */
@@ -67,7 +81,7 @@
 	border-radius: 50%;
 }
 .lh-composer-add:not([aria-disabled="true"]):is(:hover, :active, :focus-visible)::before {
-	background: var(--accent);
+	background: var(--lh-row-selected);
 }
 
 /* Neutral dark factory palette. Appearance overrides these tokens at runtime. */
@@ -96,6 +110,15 @@
 	--border: #242424;
 	--input: #242424;
 	--ring: #a1a1a1;
+	/* T3 Code uses a black canvas for whole windows. Fields sit between
+	   canvas and card, while row states tint whichever surface is below. */
+	--lh-control: color-mix(in srgb, var(--card) 55%, var(--background));
+	--lh-divider: color-mix(in srgb, var(--border) 56%, var(--background));
+	--lh-control-edge: color-mix(in srgb, var(--border) 78%, var(--background));
+	--lh-row-hover: color-mix(in srgb, var(--foreground) 4%, transparent);
+	--lh-row-selected: color-mix(in srgb, var(--foreground) 8%, transparent);
+	--lh-row-pressed: color-mix(in srgb, var(--foreground) 11%, transparent);
+	--lh-menu-surface: color-mix(in srgb, var(--popover) 83.6%, transparent);
 	/* Emphasis inks default to the REGULAR TEXT COLOR (owner ruling,
 	   appearance wave 2026-09-26 — the old #ee928c/#6fa9d6 factory
 	   emphasis colors are gone). Explicit overrides land via the
@@ -167,6 +190,13 @@
 	--radius-3xl: calc(var(--radius) * 3);
 	--radius-4xl: calc(var(--radius) * 4);
 	--color-background: var(--background);
+	--color-composer: color-mix(in srgb, var(--card) 83.6%, var(--background));
+	--color-control: var(--lh-control);
+	--color-control-edge: var(--lh-control-edge);
+	--color-divider: var(--lh-divider);
+	--color-row-hover: var(--lh-row-hover);
+	--color-row-selected: var(--lh-row-selected);
+	--color-row-pressed: var(--lh-row-pressed);
 	--color-foreground: var(--foreground);
 	--color-card: var(--card);
 	--color-card-foreground: var(--card-foreground);
@@ -193,8 +223,10 @@
 	--color-warning: var(--lh-warning);
 }
 
-* {
-	border-color: var(--color-border);
+@layer base {
+	* {
+		border-color: var(--border);
+	}
 }
 
 body {
@@ -983,7 +1015,7 @@ body {
  .source-name-expand { display: inline-block; padding-block: 2px; }
  .source-sort { gap: 8px; text-transform: none; letter-spacing: normal; color: var(--muted-foreground); }
  .source-sort > button { flex: 0 1 auto; width: auto; min-height: 28px; padding: 2px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
- .source-sort > button[aria-sort="ascending"], .source-sort > button[aria-sort="descending"] { color: var(--foreground); background: var(--accent); }
+ .source-sort > button[aria-sort="ascending"], .source-sort > button[aria-sort="descending"] { color: var(--foreground); background: var(--lh-row-selected); }
  .knowledge-chain { padding-bottom: 4px; }
  .knowledge-chain > .w-14, .knowledge-chain > .w-20 { display: none; }
  .knowledge-chain > span.flex { flex-basis: calc(100% - 44px); }
@@ -1064,9 +1096,9 @@ html[data-keyboard-open="true"] .lh-app-root {
 .short-controls-panel [data-testid="stats-thinking"]::before { content: "Thinking"; color: var(--muted-foreground); }
 .short-controls-panel [data-testid="stats-speed"]::before { content: "Speed"; color: var(--muted-foreground); }
 .connection-panel { display: flex; flex-direction: column; max-height: calc(var(--vvh, var(--lh-app-height, 100dvh)) - 32px); overflow-y: auto; overscroll-behavior: contain; }
-.connection-panel > h2 { position: sticky; top: -16px; z-index: 1; margin: -16px -16px 0; padding: 16px; background: var(--card); }
-.connection-footer, .connection-panel [data-testid="chatgpt-disconnect-confirmation"] > div:last-child { position: sticky; bottom: -16px; flex-shrink: 0; margin-bottom: -16px; padding: 12px 0 16px; background: var(--card); }
-.setup-keys-scroll > div > div:last-child { position: sticky; bottom: -20px; background: var(--card); padding-block: 12px; }
+.connection-panel > h2 { position: sticky; top: -16px; z-index: 1; margin: -16px -16px 0; padding: 16px; background: var(--background); }
+.connection-footer, .connection-panel [data-testid="chatgpt-disconnect-confirmation"] > div:last-child { position: sticky; bottom: -16px; flex-shrink: 0; margin-bottom: -16px; padding: 12px 0 16px; background: var(--background); }
+.setup-keys-scroll > div > div:last-child { position: sticky; bottom: -20px; background: var(--background); padding-block: 12px; }
 @media (max-width: 639px) {
  [data-testid="dictation-toggle"] { min-width: 84px; }
 }

@@ -2455,7 +2455,7 @@ export function Chat({
 										data-testid="load-earlier-messages"
 										disabled={loadingEarlier}
 										onClick={loadEarlierMessages}
-										className="cursor-pointer rounded-full border border-border/70 bg-card/60 px-3 py-1 max-md:min-h-10 max-md:px-4 font-ui text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground disabled:opacity-60"
+										className="cursor-pointer rounded-full border border-border/70 bg-card/60 px-3 py-1 max-md:min-h-10 max-md:px-4 font-ui text-xs text-muted-foreground transition-colors hover:border-border hover:bg-row-hover hover:text-foreground disabled:opacity-60"
 									>
 										{loadingEarlier ? "Loading earlier messages…" : `Show earlier messages (${hiddenMessagesLabel})`}
 									</button>
@@ -2637,7 +2637,7 @@ export function Chat({
 										type="button"
 										data-testid="setup-cta"
 										onClick={() => setSetupOpen(true)}
-										className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+										className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-row-hover cursor-pointer"
 									>
 										Set up your models
 									</button>
@@ -3626,7 +3626,7 @@ export function DockOverlay({
 							claim={revealPending}
 						/>
 					)}
-					<div ref={shellRef} data-attachment-composer="" className={cn("pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg", !ownsDock && "rounded-[24px]")}>
+					<div ref={shellRef} data-attachment-composer="" className={cn("pointer-events-auto overflow-hidden rounded-2xl border bg-composer shadow-lg", !ownsDock && "rounded-[24px]")}>
 						{preparationStatus}
 						{/* Include descendant margins (notably practice thinking's
 						    bottom margin) in the natural content measurement. */}

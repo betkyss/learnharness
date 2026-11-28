@@ -229,7 +229,7 @@ export function DeleteSessionBody({
 			aria-label={copy.label}
 			data-testid={copy.testid}
 			onClick={(e) => e.stopPropagation()}
-			className="lh-confirm w-[32rem] max-w-[calc(100vw-2rem)] rounded-xl border bg-card p-5 shadow-xl"
+			className="lh-confirm w-[32rem] max-w-[calc(100vw-2rem)] rounded-xl border lh-menu-surface p-5 shadow-xl"
 		>
 			<h2 className="text-sm font-semibold text-destructive">{copy.heading}</h2>
 			<div className="lh-confirm-body">
@@ -279,7 +279,7 @@ export function DeleteSessionBody({
 									data-testid="delete-stop-turn"
 									onClick={onStopTurn}
 									disabled={disabled}
-									className="rounded-sm border border-border px-2.5 py-1 max-md:min-h-9 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-40"
+									className="rounded-sm border border-border px-2.5 py-1 max-md:min-h-9 text-xs text-foreground transition-colors hover:bg-row-hover disabled:opacity-40"
 								>
 									{stopping ? "Stopping…" : "Stop active turn"}
 								</button>

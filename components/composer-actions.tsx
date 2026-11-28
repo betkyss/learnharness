@@ -38,8 +38,8 @@ export function NodePickerControl({ count, onOpen, onClear, disabled, triggerRef
 				className={
 					"flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 font-ui text-xs transition-colors " +
 					(count > 0
-						? "border-border bg-card text-foreground hover:bg-accent"
-						: "border-dashed border-border/80 bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground")
+						? "border-border bg-card text-foreground hover:bg-row-hover"
+						: "border-dashed border-border/80 bg-transparent text-muted-foreground hover:bg-row-hover hover:text-foreground")
 				}
 			>
 				<DumbbellIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
@@ -51,7 +51,7 @@ export function NodePickerControl({ count, onOpen, onClear, disabled, triggerRef
 					data-testid="practice-props-clear"
 					disabled={disabled}
 					onClick={onClear}
-					className="cursor-pointer rounded-full px-2 py-1 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="cursor-pointer rounded-full px-2 py-1 font-ui text-xs text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
 				>
 					Clear
 				</button>

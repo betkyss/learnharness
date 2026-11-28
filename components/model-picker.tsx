@@ -296,7 +296,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				// view's floating top-right buttons (import notes, gear,
 				// coverage) — blurred, fuller opacity, shadowed — so the
 				// graph no longer bleeds through these pills.
-				className="flex items-center gap-1.5 rounded-full border bg-card/85 px-2.5 py-1 max-md:min-h-9 shadow-lg backdrop-blur transition-colors hover:border-border hover:bg-muted"
+				className="flex items-center gap-1.5 rounded-full border border-control-edge bg-control px-2.5 py-1 max-md:min-h-9 shadow-lg transition-colors hover:border-border hover:bg-row-hover"
 			>
 				<span className="text-card-foreground">{effectiveId ? prettyModel(effectiveId) : "Model"}</span>
 				<span aria-hidden className="text-xs text-muted-foreground">▾</span>
@@ -324,7 +324,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				// view's floating top-right buttons (import notes, gear,
 				// coverage) — blurred, fuller opacity, shadowed — so the
 				// graph no longer bleeds through these pills.
-				className="flex items-center gap-1.5 rounded-full border bg-card/85 px-2.5 py-1 max-md:min-h-9 shadow-lg backdrop-blur transition-colors hover:border-border hover:bg-muted"
+				className="flex items-center gap-1.5 rounded-full border border-control-edge bg-control px-2.5 py-1 max-md:min-h-9 shadow-lg transition-colors hover:border-border hover:bg-row-hover"
 			>
 				{/* Just the level — the button reads like the model button reads
 				   the model name (owner, stats-control round 1). */}
@@ -350,11 +350,11 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					anchorRef={containerRef}
 					testid="model-menu" onClose={() => { setOpen(null); return "closed"; }}
 					preferredSide="up"
-					menuClass="flex w-[22rem] flex-col rounded-xl border bg-card p-2 text-xs shadow-xl"
+					menuClass="flex w-[22rem] flex-col rounded-xl border lh-menu-surface p-2 text-xs shadow-xl"
 				>
 					{error && <div className="mb-1.5 text-destructive">{error}</div>}
 					{strong?.model && <button type="button" aria-pressed={followsStrong} onClick={pickStrong}
-						className="rounded-lg px-2 py-1.5 text-left hover:bg-muted aria-pressed:bg-accent">
+						className="rounded-lg px-2 py-1.5 text-left hover:bg-row-hover aria-pressed:bg-row-selected">
 						Use Strong · {prettyModel(strong.model.id)}
 					</button>}
 					<ModelMenuList
@@ -378,7 +378,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					anchorRef={containerRef}
 					testid="thinking-menu" onClose={() => { setOpen(null); return "closed"; }}
 					preferredSide="up"
-					menuClass="flex w-44 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+					menuClass="flex w-44 flex-col gap-0.5 rounded-xl border lh-menu-surface p-2 text-xs shadow-xl"
 				>
 					<ThinkingMenuList
 						levels={catalog ? levels : []}

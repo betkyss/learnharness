@@ -137,7 +137,7 @@ function SessionStatsCard({
 	return (
 		<section data-testid="mobile-session-stats" className="flex flex-col gap-1.5">
 			<div className="px-1 text-xs font-medium text-muted-foreground">Session stats</div>
-			<div className="overflow-hidden rounded-2xl border border-border/70 bg-card divide-y divide-border/50">
+			<div className="overflow-hidden rounded-2xl border border-divider bg-control divide-y divide-divider">
 				<div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2 text-sm">
 					<span className="text-muted-foreground">Context</span>
 					<span data-testid="mobile-stats-context" className="tabular-nums font-medium text-card-foreground">
@@ -177,7 +177,7 @@ function SessionStatsCard({
 									onOpenDetail();
 								}
 							}}
-							className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm transition-colors active:bg-accent"
+							className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm transition-colors active:bg-row-pressed"
 						>
 							<span className="text-muted-foreground">Turns</span>
 							<span className="flex items-center gap-1 tabular-nums text-muted-foreground">
@@ -373,7 +373,7 @@ export function MobileSessionSheetBody({
 		>
 			{/* Header: T3 Code exact geometry (54px + safe-area-top, subtle iOS grabber, circular ✕ and ✓) */}
 			<header
-				className="lh-mobile-fs-header shrink-0 border-b border-border/60 bg-background"
+				className="lh-mobile-fs-header shrink-0 border-b border-divider bg-background"
 				onTouchStart={(e) => beginSwipe(e, true)}
 				onTouchMove={moveSwipe}
 				onTouchEnd={endSwipe}
@@ -389,7 +389,7 @@ export function MobileSessionSheetBody({
 						aria-label="Close session settings"
 						data-testid="mobile-session-sheet-close"
 						onClick={onClose}
-						className="flex size-10 shrink-0 items-center justify-center rounded-full border border-border/80 bg-card text-foreground transition-colors active:bg-accent"
+						className="flex size-10 shrink-0 items-center justify-center rounded-full border border-control-edge bg-control text-foreground transition-colors active:bg-row-pressed"
 					>
 						<XIcon className="size-4" />
 					</button>
@@ -434,7 +434,7 @@ export function MobileSessionSheetBody({
 					{!searching && (
 						<section data-testid="mobile-session-options" className="flex flex-col gap-1.5">
 							<div className="px-1 text-xs font-medium text-muted-foreground">Options</div>
-							<div className="overflow-hidden rounded-2xl border border-border/70 bg-card divide-y divide-border/50">
+							<div className="overflow-hidden rounded-2xl border border-divider bg-control divide-y divide-divider">
 								{/* Thinking */}
 								<div>
 									<button
@@ -443,7 +443,7 @@ export function MobileSessionSheetBody({
 										disabled={levels.length === 0}
 										aria-expanded={expandedOption === "thinking"}
 										onClick={() => setExpandedOption((prev) => (prev === "thinking" ? null : "thinking"))}
-										className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors active:bg-accent disabled:opacity-50"
+										className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors active:bg-row-pressed disabled:opacity-50"
 									>
 										<span className="font-medium text-card-foreground">Thinking</span>
 										<span className="flex items-center gap-1.5 text-muted-foreground">
@@ -456,7 +456,7 @@ export function MobileSessionSheetBody({
 										</span>
 									</button>
 									{expandedOption === "thinking" && levels.length > 0 && (
-										<div className="border-t border-border/50 bg-background/50 px-2 py-1.5">
+										<div className="border-t border-divider bg-background px-2 py-1.5">
 											{levels.map((level) => {
 												const active = level === effectiveLevel;
 												return (
@@ -469,7 +469,7 @@ export function MobileSessionSheetBody({
 															setExpandedOption(null);
 														}}
 														className={`flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-sm transition-colors ${
-															active ? "bg-accent font-medium text-foreground" : "text-foreground/90 active:bg-accent"
+															active ? "bg-row-selected font-medium text-foreground" : "text-foreground/90 active:bg-row-pressed"
 														}`}
 													>
 														<span>{THINKING_LABEL[level as ThinkingLevel] ?? level}</span>
@@ -489,7 +489,7 @@ export function MobileSessionSheetBody({
 											data-testid="mobile-option-speed"
 											aria-expanded={expandedOption === "speed"}
 											onClick={() => setExpandedOption((prev) => (prev === "speed" ? null : "speed"))}
-											className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors active:bg-accent"
+											className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors active:bg-row-pressed"
 										>
 											<span className="font-medium text-card-foreground">Speed</span>
 											<span className="flex items-center gap-1.5 text-muted-foreground">
@@ -500,7 +500,7 @@ export function MobileSessionSheetBody({
 											</span>
 										</button>
 										{expandedOption === "speed" && (
-											<div className="border-t border-border/50 bg-background/50 px-2 py-1.5">
+											<div className="border-t border-divider bg-background px-2 py-1.5">
 												{speeds.map((speed) => {
 													const active = effectiveSpeed === speed;
 													return (
@@ -513,7 +513,7 @@ export function MobileSessionSheetBody({
 																setExpandedOption(null);
 															}}
 															className={`flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-sm transition-colors ${
-																active ? "bg-accent font-medium text-foreground" : "text-foreground/90 active:bg-accent"
+																active ? "bg-row-selected font-medium text-foreground" : "text-foreground/90 active:bg-row-pressed"
 															}`}
 														>
 															<span>{SPEED_LABEL[speed]}</span>
@@ -537,18 +537,18 @@ export function MobileSessionSheetBody({
 						{strongOption && (!query.trim() || `Use Strong ${strongOption.modelName}`.toLowerCase().includes(query.trim().toLowerCase())) && (
 							<button type="button" data-testid="mobile-model-option-strong" aria-pressed={strongOption.selected}
 								onClick={strongOption.onPick}
-								className="flex min-h-12 items-center gap-2 rounded-2xl border border-border/70 bg-card px-4 py-2.5 text-left text-sm active:bg-accent aria-pressed:bg-accent/55">
+								className="flex min-h-12 items-center gap-2 rounded-2xl border border-control-edge bg-control px-4 py-2.5 text-left text-sm active:bg-row-pressed aria-pressed:bg-row-selected">
 								<span>Use Strong</span>
 								<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{strongOption.modelName}</span>
 								{strongOption.selected && <CheckIcon aria-label="Selected" className="size-4 shrink-0" />}
 							</button>
 						)}
 						{models === undefined ? (
-							<div className="rounded-2xl border border-border/70 bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+							<div className="rounded-2xl border border-control-edge bg-control px-4 py-6 text-center text-sm text-muted-foreground">
 								Loading models…
 							</div>
 						) : groups.length === 0 ? (
-							<div className="rounded-2xl border border-border/70 bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+							<div className="rounded-2xl border border-control-edge bg-control px-4 py-6 text-center text-sm text-muted-foreground">
 								{models.length === 0 ? "No models — add a provider key in Settings → Providers." : "No models match."}
 							</div>
 						) : (
@@ -569,7 +569,7 @@ export function MobileSessionSheetBody({
 											</span>
 										</button>
 										{open && (
-											<div className="overflow-hidden rounded-2xl border border-border/70 bg-card divide-y divide-border/50">
+											<div className="overflow-hidden rounded-2xl border border-divider bg-control divide-y divide-divider">
 												{group.models.map((m) => {
 													const active = !strongOption?.selected && m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider);
 													return (
@@ -578,8 +578,8 @@ export function MobileSessionSheetBody({
 															type="button"
 															data-testid={`mobile-model-option-${m.id.replace(/[^a-z0-9-]/gi, "_")}`}
 															onClick={() => onPickModel(m)}
-															className={`flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors active:bg-accent ${
-																active ? "bg-accent/55" : ""
+															className={`flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors active:bg-row-pressed ${
+																active ? "bg-row-selected" : ""
 															}`}
 														>
 															<span className="min-w-0 flex-1">
@@ -605,8 +605,8 @@ export function MobileSessionSheetBody({
 			</div>
 
 			{/* Sticky bottom search bar (SYM-1 unified h-10 rounded-xl + SPACE-1 compact safe bottom, 16px anti-zoom) */}
-			<div className="lh-mobile-sheet-footer shrink-0 border-t border-border/50 bg-background/95 px-4 pt-2 pb-[var(--mobile-safe-bottom,calc(10px+env(safe-area-inset-bottom,0px)))] backdrop-blur">
-				<div className="flex h-10 items-center gap-2 rounded-xl border border-border/80 bg-card px-3">
+			<div className="lh-mobile-sheet-footer shrink-0 border-t border-divider bg-background/95 px-4 pt-2 pb-[var(--mobile-safe-bottom,calc(10px+env(safe-area-inset-bottom,0px)))] backdrop-blur">
+				<div className="flex h-10 items-center gap-2 rounded-xl border border-control-edge bg-control px-3">
 					<SearchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
 					<input
 						type="search"
@@ -622,7 +622,7 @@ export function MobileSessionSheetBody({
 							type="button"
 							aria-label="Clear model search"
 							onClick={() => setQuery("")}
-							className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-accent"
+							className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-row-pressed"
 						>
 							<XIcon className="size-3.5" />
 						</button>
@@ -762,7 +762,7 @@ export function MobileSessionControl({
 				aria-expanded={open}
 				aria-haspopup="dialog"
 				onClick={open ? handleClose : handleOpen}
-				className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
+				className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors active:bg-row-pressed hover:text-foreground"
 			>
 				<SparklesIcon className="size-4" aria-hidden />
 			</button>

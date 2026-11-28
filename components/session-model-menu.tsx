@@ -42,13 +42,13 @@ export function SessionModelMenu({
 		<button key={value} type="button" disabled={pending} aria-pressed={active}
 			data-testid={`session-speed-${value}`} onClick={() => onPickSpeed(value)}
 			title={label}
-			className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:bg-accent aria-pressed:text-foreground">
+			className="rounded-md px-2 py-1 text-muted-foreground hover:bg-row-hover hover:text-foreground aria-pressed:bg-row-selected aria-pressed:text-foreground">
 			{label}
 		</button>
 	);
 	return (
 		<MenuShell anchorRef={anchorRef} testid={menuId} preferredSide="up" align="right"
-			menuClass="flex w-[31rem] flex-col rounded-xl border border-border bg-popover text-sm text-popover-foreground shadow-xl"
+			menuClass="flex w-[31rem] flex-col rounded-xl border border-border lh-menu-surface text-sm text-popover-foreground shadow-xl"
 			onClose={reason => {
 				onClose();
 				if (reason === "escape") anchorRef.current?.focus({ preventScroll: true });
@@ -91,7 +91,7 @@ export function SessionModelMenu({
 							{levels.length ? levels.map(level => (
 								<button type="button" key={level} disabled={pending} data-testid={`session-thinking-${level}`}
 									aria-pressed={level === effectiveLevel} onClick={() => onPickThinking(level as ThinkingLevel)}
-									className="flex shrink-0 items-center justify-between rounded-md px-2 py-1.5 text-left hover:bg-accent aria-pressed:bg-accent/60">
+									className="flex shrink-0 items-center justify-between rounded-md px-2 py-1.5 text-left hover:bg-row-hover aria-pressed:bg-row-selected">
 									{THINKING_LABEL[level] ?? level}
 									{level === effectiveLevel && <CheckIcon aria-hidden className="size-3.5" />}
 								</button>
@@ -107,7 +107,7 @@ export function SessionModelMenu({
 							</div>
 						)}
 						{stats && <button type="button" aria-expanded={showStats} onClick={() => setShowStats(!showStats)}
-							className="ml-auto flex items-center gap-1.5 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">
+							className="ml-auto flex items-center gap-1.5 rounded-md px-2 py-1 text-muted-foreground hover:bg-row-hover hover:text-foreground">
 							<ChartNoAxesColumnIcon aria-hidden className="size-3.5" />{showStats ? "Back to models" : "Stats"}
 						</button>}
 					</div>

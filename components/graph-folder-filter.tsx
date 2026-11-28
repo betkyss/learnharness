@@ -104,7 +104,7 @@ export function GraphFolderFilterControl({ organization, listed, selected, onCha
 		const check = graphFolderCheck(organization, selected, folder.id, listed);
 		return (
 			<div key={folder.id}>
-				<label data-testid={`graph-folder-option-${folder.id}`} className="flex cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 hover:bg-accent has-[:focus-visible]:bg-accent"
+				<label data-testid={`graph-folder-option-${folder.id}`} className="flex cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 hover:bg-row-hover has-[:focus-visible]:bg-row-selected"
 					style={{ paddingLeft: 8 + depth * 18 }}>
 					<TreeCheckbox data-folder-filter-control checked={check.checked} indeterminate={check.indeterminate}
 						aria-label={`Show folder ${folder.name}`}
@@ -131,9 +131,9 @@ export function GraphFolderFilterControl({ organization, listed, selected, onCha
 						setOpen(!open);
 					}}
 					className={cn(
-						"flex h-9 items-center gap-1.5 rounded-xl transition-colors hover:bg-accent",
+						"flex h-9 items-center gap-1.5 rounded-xl transition-colors hover:bg-row-hover",
 						activeCount > 0
-							? "border border-ring/60 bg-card/85 px-2.5 text-foreground shadow-lg backdrop-blur"
+							? "border border-ring/60 bg-control px-2.5 text-foreground shadow-lg"
 							: cn("w-[38px] justify-center", open ? "text-foreground" : "text-muted-foreground hover:text-foreground"),
 					)}
 				>
@@ -145,7 +145,7 @@ export function GraphFolderFilterControl({ organization, listed, selected, onCha
 			</Hint>
 			{open && (
 				<div ref={panelRef} role="group" aria-label="Show folders" tabIndex={-1} data-testid="graph-folder-filter-panel" style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
-					className="absolute left-0 top-full mt-2 flex max-h-[60vh] w-64 flex-col rounded-xl border bg-card/85 p-2 shadow-lg backdrop-blur">
+					className="absolute left-0 top-full mt-2 flex max-h-[60vh] w-64 flex-col rounded-xl border lh-menu-surface p-2 shadow-lg">
 					<div className="mb-1 flex items-center justify-between gap-2 px-2">
 						<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Show folders</span>
 						{activeCount > 0 && (

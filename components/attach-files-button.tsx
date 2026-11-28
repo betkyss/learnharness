@@ -166,7 +166,7 @@ export function AttachFilesButton({ editorRef, compact = false }: { editorRef: R
 					aria-expanded={open}
 					data-testid="attach-files"
 					onClick={() => { if (desktop) { setNotice(""); setOpen(!open); } }}
-					className={`flex shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground ${compact ? "lh-composer-add size-11 rounded-full" : "size-10 rounded-[10px] hover:bg-accent"}`}
+					className={`flex shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground ${compact ? "lh-composer-add size-11 rounded-full" : "size-10 rounded-[10px] hover:bg-row-hover"}`}
 				>
 					{compact ? <PlusIcon className="size-4" /> : <PaperclipIcon className="size-4" />}
 				</button>
@@ -175,7 +175,7 @@ export function AttachFilesButton({ editorRef, compact = false }: { editorRef: R
 				aria-label={open ? "Attach files or a folder" : undefined}
 				data-testid="attachment-popup"
 				style={{ position: "fixed", zIndex: 60, ...(placement ?? { left: 0, top: 0, visibility: "hidden" }), overflowY: "auto" }}
-				className={open ? "w-max rounded-lg border bg-card p-1 shadow-lg" : "w-64 rounded-lg border bg-card p-2 text-xs text-muted-foreground shadow-lg"}
+				className={open ? "w-max rounded-lg border lh-menu-surface p-1 shadow-lg" : "w-64 rounded-lg border lh-menu-surface p-2 text-xs text-muted-foreground shadow-lg"}
 				onKeyDown={(event) => {
 					const buttons = Array.from(popupRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
 					const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
@@ -183,9 +183,9 @@ export function AttachFilesButton({ editorRef, compact = false }: { editorRef: R
 					if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); }
 				}}>
 				{open ? <>
-					<button type="button" role="menuitem" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-accent"
+					<button type="button" role="menuitem" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-row-hover"
 						onClick={() => { setOpen(false); pickerRef.current?.click(); }}>Files</button>
-					<button type="button" role="menuitem" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-accent"
+					<button type="button" role="menuitem" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-row-hover"
 						onClick={() => { void chooseFolder(); }}>Folder</button>
 				</> : notice}
 			</div></AttachmentPopup>}

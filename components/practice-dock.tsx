@@ -176,7 +176,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 					aria-label="Collapse problem"
 					title="Hide problem"
 					onClick={onCollapse}
-					className="dock-hide absolute right-2.5 top-2 z-10 flex items-center gap-1 rounded-full border border-border/70 bg-card/90 px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-accent hover:text-foreground active:bg-accent"
+					className="dock-hide absolute right-2.5 top-2 z-10 flex items-center gap-1 rounded-full border border-control-edge bg-control px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
 				>
 					<ChevronDownIcon className="size-3.5" aria-hidden />
 					<span>Hide</span>

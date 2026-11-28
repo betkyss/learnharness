@@ -31,7 +31,7 @@ export default function UpdateBanner() {
 			<button
 				type="button"
 				onClick={() => window.lh?.installUpdate?.()}
-				className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium transition-colors hover:bg-accent/80"
+				className="rounded-md bg-control px-3 py-1.5 text-sm font-medium transition-colors hover:bg-row-hover"
 			>
 				Restart
 			</button>
@@ -39,7 +39,7 @@ export default function UpdateBanner() {
 				type="button"
 				aria-label="Dismiss update notification"
 				onClick={() => setDismissedVersion(ready.version)}
-				className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			>
 				<XIcon className="size-4" aria-hidden="true" />
 			</button>

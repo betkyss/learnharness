@@ -12,7 +12,7 @@ export function DeleteSourceBody({ sources, folders, deleteSessions, onDeleteSes
 	const chats = sources.filter((s) => s.kind === "chat");
 	const names = [...sources.map((s) => s.label ?? s.id), ...folders.map((f) => f.name)];
 	const frame = <div role="dialog" aria-modal="true" aria-label="Delete sources" data-testid="delete-source-dialog"
-		onClick={(e) => e.stopPropagation()} className="lh-confirm w-[32rem] max-w-[calc(100vw-2rem)] rounded-xl border bg-card p-5 shadow-xl">
+		onClick={(e) => e.stopPropagation()} className="lh-confirm w-[32rem] max-w-[calc(100vw-2rem)] rounded-xl border lh-menu-surface p-5 shadow-xl">
 		<h2 className="text-sm font-semibold text-destructive">{sources.length ? "Remove these sources from the graph?" : folders.length === 1 ? "Delete this empty folder?" : "Delete these empty folders?"}</h2>
 <div className="lh-confirm-body">
 		<details className="mt-2" data-testid="source-deletion-names">

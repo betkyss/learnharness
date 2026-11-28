@@ -272,7 +272,7 @@ test("root-local arrows reuse sibling/parent/open-branch navigation without auto
 	assert.equal((await f.key(document.body, "ArrowDown")).defaultPrevented, false, "there is no document/window tree listener");
 	await f.pointer(first.querySelector("div")!);
 	assert.equal(document.activeElement, first); assert.equal(first.dataset.pluginTreeActive, "true");
-	assert.ok(first.classList.contains("data-[plugin-tree-active=true]:bg-accent/50"));
+	assert.ok(first.classList.contains("data-[plugin-tree-active=true]:bg-row-selected"));
 	assert.equal((await f.key(first, "ArrowDown")).defaultPrevented, true); assert.equal(document.activeElement, peer, "Down skips expanded descendants to visit siblings");
 	await f.key(peer, "ArrowUp"); assert.equal(document.activeElement, first);
 	await f.key(first, "ArrowRight"); assert.equal(document.activeElement, childA);

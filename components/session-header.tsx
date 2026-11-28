@@ -21,7 +21,7 @@ export function SessionTitle({ title, onRename, loading }: { title: string; onRe
 					onClick={onRename}
 					title={title}
 					data-plugin-chrome-title
-					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-base leading-5 md:text-sm transition-colors enabled:cursor-text enabled:hover:bg-accent"
+					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-base leading-5 md:text-sm transition-colors enabled:cursor-text enabled:hover:bg-row-hover"
 				>
 					{title}
 					{loading && <BrailleSpinner label="Loading session" className="absolute bottom-0.5 right-1 h-2 text-muted-foreground" />}
@@ -72,7 +72,7 @@ export function SessionHeaderDetails({ kind, phase, hasPlan, onOpenPlan, coverag
 	const graphEnabled = useSyncExternalStore(subscribeSettings, readGraphEnabled, defaultGraphEnabled);
 	return (
 		<>
-			<ConnectionStatusPill className="lh-no-drag inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-card/90 px-2 py-0.5 text-xs text-muted-foreground" />
+			<ConnectionStatusPill className="lh-no-drag inline-flex shrink-0 items-center gap-1 rounded-full border border-control-edge bg-control px-2 py-0.5 text-xs text-muted-foreground" />
 			{hasPlan && <SessionPlanChip onOpen={onOpenPlan} />}
 			{kind === "teach" && graphEnabled && <div className="size-5 shrink-0">{coverage}</div>}
 			<SessionPhase kind={kind} phase={phase} />

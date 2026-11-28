@@ -347,7 +347,7 @@ export function Composer({
 						className={cn(
 							"flex size-10 shrink-0 items-center justify-center rounded-md transition-colors",
 							hasMobilePill ? "size-11 rounded-full bg-transparent" : busy && !canSend
-								? "bg-secondary text-foreground hover:bg-accent"
+								? "bg-secondary text-foreground hover:bg-row-hover"
 								: "bg-action text-action-foreground hover:opacity-90 disabled:opacity-40",
 						)}
 					>

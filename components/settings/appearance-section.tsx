@@ -365,7 +365,7 @@ function FontPicker({ family, label, testid, onPick }: {
 					anchorTestid={`${testid}-trigger`}
 					testid={`${testid}-menu`}
 					onClose={() => { setFontMenuOpen(false); return "closed"; }}
-					menuClass="flex w-[18rem] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+					menuClass="flex w-[18rem] flex-col gap-0.5 rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 				>
 					<FontMenuList
 						families={localFonts === undefined ? undefined : (localFonts ?? [...CURATED_FALLBACK_FONTS])}
@@ -427,7 +427,7 @@ export function AppearanceSection({
 						type="button"
 						data-testid="colors-reset"
 						onClick={() => onSectionChange(clearColorOverrides(appearance))}
-						className="h-6 shrink-0 rounded-sm px-2 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="h-6 shrink-0 rounded-sm px-2 font-ui text-xs text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
 					>
 						Reset all
 					</button>

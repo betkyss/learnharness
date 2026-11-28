@@ -457,7 +457,7 @@ function ActivityBlobRow({
 		<div
 			data-testid={`activity-blob-${blob.process}`}
 			data-activity-id={blob.id}
-			className="rounded-lg px-2 py-1.5 text-xs transition-colors hover:bg-accent"
+			className="rounded-lg px-2 py-1.5 text-xs transition-colors hover:bg-row-hover"
 		>
 			<div className="relative">
 				<button
@@ -503,7 +503,7 @@ function ActivityBlobRow({
 			{detailOpen && (
 				<div
 					data-testid="activity-blob-detail"
-					className="mt-1 flex flex-col gap-1 rounded-lg bg-accent/40 p-2 text-muted-foreground"
+					className="mt-1 flex flex-col gap-1 rounded-lg bg-control p-2 text-muted-foreground"
 				>
 					<div className="mb-1.5 flex items-center gap-2">
 						<Icon className="size-3.5 text-muted-foreground" />

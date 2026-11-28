@@ -46,7 +46,7 @@ export function SettingsGroup({
 	testid?: string;
 }) {
 	return (
-		<div data-testid={testid} className="mt-5 border-t border-border/60 pt-4 first:mt-0 first:border-t-0 first:pt-0">
+		<div data-testid={testid} className="mt-5 border-t border-divider pt-4 first:mt-0 first:border-t-0 first:pt-0">
 			<p className="mb-2 text-sm font-medium text-muted-foreground">{label}</p>
 			<div className="flex flex-col gap-2">{children}</div>
 		</div>
@@ -95,7 +95,7 @@ export function SettingsMenuTrigger({
 		{...props}
 		disabled={disabled}
 		className={cn(
-			"flex h-8 max-md:h-auto max-md:min-h-10 max-md:rounded-xl max-md:px-3 max-md:text-sm items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors active:bg-accent/70",
+			"flex h-8 max-md:h-auto max-md:min-h-10 max-md:rounded-xl max-md:px-3 max-md:text-sm items-center gap-1 rounded-sm border border-control-edge bg-control px-1.5 font-ui text-xs text-foreground transition-colors active:bg-row-pressed",
 			disabled || unavailable ? "cursor-not-allowed" : "hover:border-muted-foreground/50",
 			className,
 		)}
@@ -113,12 +113,12 @@ export function SettingsSegmentedControl<T extends string>({ label, options, val
 	testidPrefix?: string;
 	onChange: (value: T) => void;
 }) {
-	return <div role="radiogroup" aria-label={label} className="flex rounded-lg max-md:rounded-xl border border-border/60 bg-muted/30 p-0.5">
+	return <div role="radiogroup" aria-label={label} className="flex rounded-lg max-md:rounded-xl border border-divider bg-control p-0.5">
 		{options.map(option => <button key={option.value} type="button" role="radio" aria-checked={option.value === value}
 			data-testid={testidPrefix ? `${testidPrefix}-${option.value}` : undefined}
 			disabled={disabled} onClick={() => onChange(option.value)}
 			className={cn("h-8 max-md:min-h-10 max-md:rounded-lg rounded-md px-3 text-sm font-medium transition-colors",
-				option.value === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+				option.value === value ? "bg-row-selected text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground")}>
 			{option.label}
 		</button>)}
 	</div>;
@@ -157,10 +157,8 @@ export function Toggle({
 			onClick={() => onChange(!checked)}
 			className={cn(
 				"relative h-4.5 w-8 shrink-0 rounded-full border border-border transition-colors before:absolute before:-inset-2.5 md:before:inset-0",
-				// Owner (2026-09-20): on is a gray track with a WHITE disc (a full-white
-				// track was too loud); off stays the muted track. Theme wave: the on
-				// track is the theme accent (Default's accent IS that gray).
-				checked ? "bg-(--lh-accent)" : "bg-muted",
+				// The active track uses the theme accent and the idle switch uses the field surface.
+				checked ? "bg-(--lh-accent)" : "bg-control",
 				disabled && "cursor-not-allowed",
 			)}
 		>
@@ -213,7 +211,7 @@ export function ThinSelect({
 			disabled={disabled}
 			onChange={(e) => onChange(e.target.value)}
 			className={cn(
-				"h-10 md:h-8 rounded-xl md:rounded-sm border border-border bg-background px-3 md:px-1.5 font-ui text-base md:text-xs text-foreground outline-none",
+				"h-10 md:h-8 rounded-xl md:rounded-sm border border-control-edge bg-control px-3 md:px-1.5 font-ui text-base md:text-xs text-foreground outline-none",
 				disabled && "cursor-not-allowed",
 			)}
 		>
@@ -342,7 +340,7 @@ export function CommitInput({
 					e.currentTarget.blur();
 				}
 			}}
-			className="h-10 md:h-8 w-full max-w-40 sm:w-40 rounded-xl md:rounded-sm border border-border bg-background px-3 md:px-2 font-ui text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground/60"
+			className="h-10 md:h-8 w-full max-w-40 sm:w-40 rounded-xl md:rounded-sm border border-control-edge bg-control px-3 md:px-2 font-ui text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground"
 		/>
 	);
 }

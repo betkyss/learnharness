@@ -118,7 +118,7 @@ test("an initial load failure is visible and opening the menu again can retry", 
 test("the real picker searches by language, chooses with Arrow/Enter, and restores focus", async () => {
 	const f = await fixture();
 	assert.match(trigger().textContent!, /English/);
-	for (const token of ["h-8", "rounded-sm", "border-border", "bg-background", "font-ui", "text-xs"]) {
+	for (const token of ["h-8", "rounded-sm", "border-control-edge", "bg-control", "font-ui", "text-xs"]) {
 		assert.ok(trigger().className.split(" ").includes(token), `shared settings trigger: ${token}`);
 	}
 	await click(trigger());
@@ -270,8 +270,8 @@ test("the shared model menu preserves ranking, provider identity, keyboard clamp
 	assert.equal(document.activeElement, modelInput);
 	assert.match(options()[0]!.textContent!, /p1 · alpha/);
 	assert.match(options()[1]!.textContent!, /p2 · alpha/);
-	assert.ok(!options()[0]!.className.includes("bg-muted/60"));
-	assert.ok(options()[1]!.className.includes("bg-muted/60"));
+	assert.ok(!options()[0]!.className.includes("bg-row-selected"));
+	assert.ok(options()[1]!.className.includes("bg-row-selected"));
 	assert.match(options()[0]!.textContent!, /\$1\.00\/\$2\.00/);
 	assert.match(options()[0]!.textContent!, /32k/);
 	assert.match(document.body.textContent!, /Model footer/);

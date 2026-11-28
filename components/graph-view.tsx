@@ -388,7 +388,7 @@ export function GraphCostControl({ costs }: { costs: GraphCostSummary }) {
 				type="button"
 				aria-expanded={open}
 				onClick={() => setOpen((o) => !o)}
-				className={`rounded-lg px-2 py-1 max-md:min-h-9 text-xs tabular-nums transition-colors hover:bg-accent ${
+				className={`rounded-lg px-2 py-1 max-md:min-h-9 text-xs tabular-nums transition-colors hover:bg-row-hover ${
 					open ? "text-foreground" : "text-muted-foreground hover:text-foreground"
 				}`}
 			>
@@ -421,7 +421,7 @@ export function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 	// the pill and this panel must agree).
 	const { unpricedRuns } = displayCostTotals(costs);
 	return (
-		<div className="graph-cost-panel w-full min-w-0 max-w-full rounded-xl border bg-card/95 p-3 text-xs shadow-lg backdrop-blur">
+		<div className="graph-cost-panel w-full min-w-0 max-w-full rounded-xl border lh-menu-surface p-3 text-xs shadow-lg">
 			<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
 				<span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
 					Graph pipeline costs
@@ -508,7 +508,7 @@ function GraphSettingsControl({
 				aria-expanded={open}
 				aria-label="Graph display settings"
 				onClick={() => { window.dispatchEvent(new Event("lh:graph-display-open")); setOpen((o) => !o); }}
-				className={`flex size-9 items-center justify-center rounded-xl border bg-card/85 shadow-lg backdrop-blur transition-colors hover:bg-accent ${
+				className={`flex size-9 items-center justify-center rounded-xl border border-control-edge bg-control shadow-lg transition-colors hover:bg-row-hover ${
 					open ? "text-foreground" : "text-muted-foreground hover:text-foreground"
 				}`}
 			>
@@ -527,7 +527,7 @@ function GraphSettingsControl({
 				// (pr-2.5) -> scrollbar -> 10px (p-2.5) -> panel edge. The
 				// scrollbar itself does NOT move: it stays pinned at the same
 				// distance from the panel's right border.
-				<MenuShell anchorRef={rootRef} testid="graph-display-menu" onClose={() => { setOpen(false); return "closed"; }} preferredSide="down" menuClass="flex w-72 flex-col rounded-xl border bg-card p-2.5 shadow-lg">
+				<MenuShell anchorRef={rootRef} testid="graph-display-menu" onClose={() => { setOpen(false); return "closed"; }} preferredSide="down" menuClass="flex w-72 flex-col rounded-xl border lh-menu-surface p-2.5 shadow-lg">
 					<div className="flex flex-col gap-2 overflow-y-auto pr-2.5">
 							{/* Size/zoom/region sliders: LADDER-mapped 0-100, step 10 (11
 							    stops, every DEFAULT dead-center at 50, every value a nice
@@ -907,7 +907,7 @@ export function GraphChromeRow({
 	return (
 		<>
 			{!isEmpty && (
-				<div className="graph-search graph-chrome-fade-in w-56 min-w-0 shrink rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+				<div className="graph-search graph-chrome-fade-in w-56 min-w-0 shrink rounded-xl border border-control-edge bg-control px-1 py-[3px] shadow-lg">
 					<Hint
 						// ⌘F focuses node search (surface-scoped registry action).
 						label="Search knowledge"
@@ -934,13 +934,13 @@ export function GraphChromeRow({
 			)}
 			{/* The chain table (chains overlay, owner plan 2026-09-29). Own
 			    container (36px band), between the search and Import. */}
-			<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+			<div className="graph-chrome-fade-in shrink-0 rounded-xl border border-control-edge bg-control px-1 py-[3px] shadow-lg">
 					<Hint label="Saved sources and reasoning chains" side="bottom">
 						<button
 							type="button"
 							onClick={onOpenChains}
 							data-testid="open-chain-table"
-							className="flex h-7 max-md:h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent"
+							className="flex h-7 max-md:h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-row-hover"
 						>
 							<ListTreeIcon className="size-3" />
 							Sources
@@ -1667,7 +1667,7 @@ export function GraphView({
 					onClose={() => { setCtxNode(null); return "closed"; }}
 					testid="node-context-menu"
 					preferredSide="down"
-					menuClass="flex w-fit flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+					menuClass="flex w-fit flex-col gap-0.5 rounded-xl border lh-menu-surface p-2 text-xs shadow-xl"
 				>
 					<button
 						type="button"
@@ -1676,7 +1676,7 @@ export function GraphView({
 							setDeletingNode({ id: ctxNode.id, name: ctxNode.name });
 							setCtxNode(null);
 						}}
-						className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+						className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-muted-foreground/80 transition-colors hover:bg-row-hover hover:text-foreground"
 					>
 						Delete
 					</button>
@@ -1777,7 +1777,7 @@ export function GraphView({
 			{pipelineRuns.map((run) => (
 				<div
 					key={run.id}
-					className="flex items-center gap-2 rounded-full border bg-card/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur"
+					className="flex items-center gap-2 rounded-full border border-control-edge bg-control px-3 py-1.5 text-xs text-muted-foreground shadow-lg"
 				>
 					<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
 					<span className="capitalize">{run.phase}</span>
@@ -1796,10 +1796,10 @@ export function GraphView({
 					// lh-no-drag: the card is placed anywhere on the canvas —
 					// when it lands in the top strip it must stay interactive
 					// over home.tsx's drag surface (2026-09-17).
-					className="graph-detail lh-no-drag absolute z-10 flex w-80 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-xl border bg-card text-left shadow-lg"
+					className="graph-detail lh-no-drag absolute z-10 flex w-80 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-xl border lh-menu-surface text-left shadow-lg"
 				>
 					<header className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1">
- <span className="text-xs text-muted-foreground">Proposition</span><button type="button" onClick={() => { setSelected(null); }} className="min-h-8 rounded px-2 text-xs hover:bg-accent">Close</button>
+ <span className="text-xs text-muted-foreground">Proposition</span><button type="button" onClick={() => { setSelected(null); }} className="min-h-8 rounded px-2 text-xs hover:bg-row-hover">Close</button>
  </header><div className="min-h-0 overflow-y-auto overscroll-contain p-3">
  <NodeCardText name={selected.node.name} statement={selected.node.statement} />
 					{selected.sourceIds.length > 0 ? (
@@ -1824,7 +1824,7 @@ export function GraphView({
 										<Link
 											href={propositionSessionHref(selected.node, sourceId)}
 											scroll={false}
-											className="min-w-0 flex-1 break-words rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent"
+											className="min-w-0 flex-1 break-words rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-row-hover"
 										>
 											{snapshot?.sessions[sourceId] ?? sourceId}
 										</Link>

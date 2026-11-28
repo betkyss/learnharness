@@ -316,6 +316,8 @@ export function appearanceThemeVars(
 		const rgb = theme.mode === "dark" ? "255 255 255" : "0 0 0";
 		vars["--border"] = vars["--input"] = `rgb(${rgb} / 30%)`;
 		vars["--muted-foreground"] = theme.mode === "dark" ? "#d4d4d8" : "#3f3f46";
+		vars["--lh-divider"] = vars["--lh-control-edge"] = "var(--border)";
+		vars["--lh-menu-surface"] = "var(--popover)";
 	}
 	return vars;
 }

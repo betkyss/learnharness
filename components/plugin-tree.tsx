@@ -135,7 +135,7 @@ export function PluginTree({ label, rows, header, columns = [], signal, onError,
 		const hasVisibleChildren = open && !!row.children?.length;
 		return <div key={row.key} {...treeBranchLayout()}>
 			<TreeRow depth={depth} data-plugin-tree-row={row.key} data-plugin-tree-depth={depth} data-plugin-tree-expanded={row.disclosure?.expanded ?? (row.children?.length ? true : undefined)} tabIndex={-1}
-				className="outline-none [&>div]:text-sm [&>div]:font-medium data-[plugin-tree-active=true]:bg-accent/50" selectionColumn={selectionColumn}
+				className="outline-none [&>div]:text-sm [&>div]:font-medium data-[plugin-tree-active=true]:bg-row-selected" selectionColumn={selectionColumn}
 				selection={row.selection && <TreeCheckbox data-plugin-tree-control="selection" aria-label={row.selection.label} checked={row.selection.checked} indeterminate={row.selection.indeterminate} disabled={row.selection.disabled}
 					onChange={event => { invoke(row.selection!.onChange, event.currentTarget.checked, row.selection!.disabled); }} />}
 				disclosure={row.disclosure ? <TreeDisclosure data-plugin-tree-control="disclosure" aria-label={row.disclosure.label} open={row.disclosure.expanded}

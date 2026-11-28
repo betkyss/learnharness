@@ -66,7 +66,7 @@ export function AbortTurnBody({
 	const copy = COPY[mode];
 	const frame = (
 			<div
-				className="lh-confirm mx-4 w-full max-w-sm rounded-xl border bg-card p-5 shadow-lg"
+				className="lh-confirm mx-4 w-full max-w-sm rounded-xl border lh-menu-surface p-5 shadow-lg"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<h2 className="text-sm font-semibold text-card-foreground" data-testid="abort-turn-title">

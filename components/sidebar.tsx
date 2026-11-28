@@ -374,11 +374,11 @@ export function SessionRow({
 			data-session-id={chat.id}
 			aria-current={active ? "page" : undefined}
 			className={cn(
-				"relative flex w-full items-center gap-2 rounded-md text-left hover:bg-accent active:bg-accent/80",
+				"relative flex w-full items-center gap-2 rounded-md text-left hover:bg-row-hover active:bg-row-pressed",
 				onContextMenu ? "pr-10 md:pr-3" : "pr-3",
 				compact ? SIDEBAR_COMPACT_ROW : "py-2 max-md:min-h-11 max-md:py-2.5",
-				active && "bg-accent",
-				kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-ring",
+				active && "bg-row-selected",
+				kbdSelected && !active && "bg-row-selected ring-1 ring-inset ring-ring",
 			)}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
@@ -407,7 +407,7 @@ export function SessionRow({
 					e.stopPropagation();
 					onContextMenu(e);
 				}}
-				className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:opacity-100 md:size-6 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100"
+				className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-row-hover hover:text-foreground focus-visible:opacity-100 md:size-6 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100"
 			>
 				<MoreHorizontalIcon aria-hidden="true" className="size-4" />
 			</button>
@@ -433,7 +433,7 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 	return (
 		<div
 			data-testid="session-rename-row"
-			className={cn("relative flex w-full items-center bg-accent pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-2")}
+			className={cn("relative flex w-full items-center bg-row-selected pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-2")}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
 			{/* NOTHING MOVES (owner, polish round): an idle row renders no
@@ -992,7 +992,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 					    The 92px .lh-lights-gutter keeps it clear of the traffic lights
 					    with the lights' own edge-inset as the gap. */}
 					{/* Hover mirrors the ghost toggle buttons (owner ask, 2026-09-17):
-					    same size-9 chip geometry, same hover:bg-accent treatment. */}
+					    same size-9 chip geometry, same hover:bg-row-hover treatment. */}
 					<Hint
 						// Kept (owner, subtlety round 2026-09-25) but to the RIGHT
 						// of the logo, carrying its real shortcut: ⌘G jumps to
@@ -1005,7 +1005,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						<Link
 							href="/"
 							aria-label="Home"
-							className="lh-no-drag flex size-9 max-md:size-10 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
+							className="lh-no-drag flex size-9 max-md:size-10 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-row-hover hover:text-accent-foreground"
 						>
 							<LhMark className="size-6" />
 						</Link>
@@ -1016,7 +1016,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							size="icon"
 							aria-label="Close sidebar"
 							onClick={toggle}
-							className={cn("lh-no-drag", overlay && "size-10 rounded-full border border-border/70 bg-card/80")}
+							className={cn("lh-no-drag", overlay && "size-10 rounded-full border border-control-edge bg-control")}
 						>
 							{overlay ? <XIcon className="size-4" /> : <PanelLeftCloseIcon className="size-4" />}
 						</Button>
@@ -1030,7 +1030,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						data-testid="new-session"
 						title="Teaching"
 						onClick={() => void newSession()}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-control-edge max-md:bg-control max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
 					>
 						<PlusIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Teaching</span>
@@ -1041,7 +1041,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						data-testid="new-session-practice"
 						title="Practice"
 						onClick={() => router.push("/chat/new?mode=practice")}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-control-edge max-md:bg-control max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
 					>
 						<DumbbellIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Practice</span>
@@ -1105,7 +1105,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							}}
 							placeholder="Search…"
 							aria-label="Search sessions"
-							className="h-10 md:h-6 rounded-xl md:rounded-sm border-border bg-background pl-8 md:pl-7 text-base md:text-xs placeholder:text-muted-foreground/60"
+							className="h-10 md:h-6 rounded-xl md:rounded-sm border-control-edge bg-control pl-8 md:pl-7 text-base md:text-xs placeholder:text-muted-foreground"
 						/>
 						<SearchIcon className="pointer-events-none absolute left-2.5 md:left-1.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground/70" />
 					</span>
@@ -1116,7 +1116,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 								aria-label="Add folder"
 								data-testid="sidebar-add-folder"
 								onClick={() => setCreatingFolder({ parentId: null })}
-								className="flex size-9 md:size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex size-9 md:size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
 							>
 								<FolderPlusIcon className="size-4" />
 							</button>
@@ -1132,7 +1132,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 				    hatch on the right, mirroring the create-buttons above.
 				    Persisted client-side. */}
 				<div data-testid="session-kind-filter-band" className="pb-2">
-				<div className="mx-3 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="session-kind-filter">
+				<div className="mx-3 flex items-center gap-0.5 rounded-md border border-control-edge bg-control p-0.5" data-testid="session-kind-filter">
 					{(["teach", "practice", "all"] as const).map((f) => (
 						<button
 							key={f}
@@ -1143,7 +1143,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							className={cn(
 								"flex-1 rounded-sm px-2 py-1 max-md:min-h-9 text-xs font-medium transition-colors",
 								kindFilter === f
-									? "bg-accent text-foreground"
+									? "bg-row-selected text-foreground"
 									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
@@ -1182,7 +1182,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 					{/* Empty space below the list: drop here to move out of all folders. */}
 					{organization && (
 						<div data-testid="sidebar-root-drop" aria-label="Move outside folders" data-drop-active={folderDrop.dropTarget === null}
-							className={cn("min-h-16 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-accent/30")}
+							className={cn("min-h-16 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-row-selected")}
 							{...folderDrop.dropProps(null)} />
 					)}
 				</OverlayScrollArea>
@@ -1206,7 +1206,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 									openSettings();
 								}}
 								data-testid="settings-entry"
-								className="flex max-md:min-h-11 max-md:w-full max-md:rounded-xl max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+								className="flex max-md:min-h-11 max-md:w-full max-md:rounded-xl max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
 							>
 								<SettingsIcon className="size-4" />
 								Settings
@@ -1224,7 +1224,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						anchorRef={ctxAnchorRef}
 						testid="session-context-menu"
 						preferredSide="down"
-						menuClass="flex w-52 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+						menuClass="flex w-52 flex-col gap-0.5 rounded-xl border lh-menu-surface p-2 text-xs shadow-xl"
 					>
 						{/* The two management actions first, then the extraction block
 						    (owner refinement round, 2026-09-24): Rename/Delete stay at the
@@ -1239,7 +1239,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 								setRenamingId(ctxChatId);
 								setCtxChatId(null);
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-row-hover"
 						>
 							Rename
 						</button>
@@ -1261,7 +1261,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 								a.click();
 								a.remove();
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-row-hover"
 						>
 							Export as Markdown…
 						</button>
@@ -1290,13 +1290,13 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						anchorRef={folderAnchorRef}
 						testid="folder-context-menu"
 						preferredSide="down"
-						menuClass="flex w-52 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+						menuClass="flex w-52 flex-col gap-0.5 rounded-xl border lh-menu-surface p-2 text-xs shadow-xl"
 					>
 						<button
 							type="button"
 							data-testid="folder-ctx-rename"
 							onClick={() => { setRenamingFolderId(ctxFolderId); setCtxFolderId(null); }}
-							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-row-hover"
 						>
 							Rename
 						</button>
@@ -1310,7 +1310,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 								else setFolderOpen(id, true);
 								setCreatingFolder({ parentId: id });
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-foreground transition-colors hover:bg-row-hover"
 						>
 							New subfolder
 						</button>
@@ -1318,7 +1318,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							type="button"
 							data-testid="folder-ctx-delete"
 							onClick={() => deleteFolder(ctxFolderId)}
-							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+							className="flex items-center rounded-lg px-2.5 py-1.5 max-md:min-h-10 max-md:py-2 text-left text-muted-foreground/80 transition-colors hover:bg-row-hover hover:text-foreground"
 						>
 							Delete
 						</button>

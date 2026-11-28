@@ -115,7 +115,7 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 	return (
 		<SourceDragRow kind="folder" id={folder.id} name={folder.name} enabled={draggable && !renaming}
 			data-testid={`sidebar-folder-row-${folder.id}`} data-drop-active={dropActive}
-			style={{ marginLeft: sidebarRowBox(depth).marginLeft }} className={cn("relative transition-colors", dropActive && "bg-accent/50")}>
+			style={{ marginLeft: sidebarRowBox(depth).marginLeft }} className={cn("relative transition-colors", dropActive && "bg-row-selected")}>
 			{renaming ? (
 				<div className={cn("flex w-full items-center gap-1 pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")} style={{ paddingLeft: sidebarFolderBox(depth).paddingLeft }}>
 					<ChevronRightIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground/70", open && "rotate-90")} />
@@ -128,7 +128,7 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 					<button type="button" data-testid={`sidebar-folder-${folder.id}`} aria-expanded={open}
 						aria-label={`${open ? "Collapse" : "Expand"} folder ${folder.name}`}
 						title={folder.name} onClick={onToggle} onContextMenu={onContextMenu}
-						className={cn("flex min-w-0 flex-1 items-center gap-1 pr-10 md:pr-8 text-left hover:bg-accent", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")}
+						className={cn("flex min-w-0 flex-1 items-center gap-1 pr-10 md:pr-8 text-left hover:bg-row-hover", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")}
 						style={{ paddingLeft: sidebarFolderBox(depth).paddingLeft }}>
 						<ChevronRightIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground/70", open && "rotate-90")} />
 						<Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
@@ -142,7 +142,7 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 							e.stopPropagation();
 							onContextMenu(e);
 						}}
-						className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:opacity-100 md:size-6 md:opacity-0 md:group-hover/folder:opacity-100 md:group-focus-within/folder:opacity-100"
+						className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-row-hover hover:text-foreground focus-visible:opacity-100 md:size-6 md:opacity-0 md:group-hover/folder:opacity-100 md:group-focus-within/folder:opacity-100"
 					>
 						<MoreHorizontalIcon aria-hidden="true" className="size-4 md:size-3.5" />
 					</button>

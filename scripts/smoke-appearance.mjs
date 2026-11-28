@@ -149,8 +149,44 @@ async function openSettings() {
 async function edit(id,value){await page.$eval(q(id),e=>{e.focus();e.select();});await page.keyboard.press('Backspace');if(value)await page.type(q(id),value);await page.keyboard.press('Enter');}
 async function waitVar(name,value){await page.waitForFunction((n,v)=>document.documentElement.style.getPropertyValue(n)===v,{},name,value);}
 async function styles(){await new Promise(r=>setTimeout(r,350));return page.evaluate(()=>{const get=(s)=>getComputedStyle(document.querySelector(s));return {body:get('body').fontFamily,background:get('body').backgroundColor,sidebar:get('.bg-sidebar').backgroundColor,control:get('[data-testid="interface-font-trigger"]').fontFamily,radius:get('[data-testid="interface-font-trigger"]').borderRadius,panel:get('[data-testid="settings-dialog"]').backgroundColor,panelRadius:get('[data-testid="settings-dialog"]').borderRadius,border:get('[data-testid="settings-dialog"]').borderColor,muted:get('[data-testid="settings-close"]').color,title:get('.font-title').fontWeight,prose:get('.lh-input').fontFamily,label:get('[data-testid="row-interface-font"] .font-ui').fontFamily,overflow:document.documentElement.scrollWidth>innerWidth,contentOverflow:document.querySelector('[data-testid="settings-content"]').scrollWidth>document.querySelector('[data-testid="settings-content"]').clientWidth};});}
+// Sample the rendered CSS color in sRGB. Chromium serializes color-mix() in
+// several color spaces. An optional backdrop measures a translucent row as seen.
+async function paint(selector, property = "backgroundColor", backdrop) {
+	return page.$eval(selector, (node, property, backdrop) => {
+		const ctx = document.createElement("canvas").getContext("2d");
+		if (backdrop) {
+			ctx.fillStyle = backdrop;
+			ctx.fillRect(0, 0, 1, 1);
+		}
+		ctx.fillStyle = getComputedStyle(node)[property];
+		ctx.fillRect(0, 0, 1, 1);
+		return [...ctx.getImageData(0, 0, 1, 1).data];
+	}, property, backdrop);
+}
+async function fontMenuPaint() {
+	await page.click(q("interface-font-trigger"));
+	await page.waitForSelector(q("interface-font-menu"));
+	const surface = await paint(q("interface-font-menu"));
+	await page.keyboard.press("Escape");
+	await page.waitForSelector(q("interface-font-menu"), { hidden: true });
+	return surface;
+}
 await openSettings();
-const defaults=await styles();assert.equal(defaults.background,'rgb(0, 0, 0)');assert.equal(defaults.sidebar,'rgb(0, 0, 0)');assert.equal(defaults.panel,'rgb(17, 17, 17)');assert.equal(defaults.radius,'4px');assert.equal(defaults.title,'600');assert.match(defaults.body,/system-ui/);assert.equal(defaults.overflow,false);
+const defaults=await styles();assert.equal(defaults.background,'rgb(0, 0, 0)');assert.equal(defaults.sidebar,'rgb(0, 0, 0)');assert.equal(defaults.panel,defaults.background);assert.equal(defaults.radius,'4px');assert.equal(defaults.title,'600');assert.match(defaults.body,/system-ui/);assert.equal(defaults.overflow,false);
+assert.deepEqual(await paint(q("settings-nav")), [17, 17, 17, 255], "navigation panel");
+assert.deepEqual(await paint(q("settings-nav-appearance"), "backgroundColor", "#111"), [24, 24, 24, 255], "active settings section");
+assert.deepEqual(await paint(q("interface-font-trigger")), [9, 9, 9, 255], "settings control");
+assert.deepEqual(await paint(q("session-search")), [10, 10, 10, 255], "sidebar control");
+assert.deepEqual(await paint(q("session-search"), "borderColor"), [28, 28, 28, 255], "search border");
+assert.deepEqual(await paint("[data-attachment-composer]"), [14, 14, 14, 255], "composer");
+assert.deepEqual(await fontMenuPaint(), [17, 17, 17, 213], "floating menu");
+
+await page.click(q("theme-card-catppuccin-latte"));
+await waitVar("--background", "#eff1f5");
+assert.deepEqual(await paint(q("settings-dialog")), [239, 241, 245, 255], "light theme canvas");
+assert.deepEqual(await paint(q("settings-nav")), [230, 233, 239, 255], "light theme navigation");
+await page.click(q("theme-card-default"));
+await waitVar("--background", "#000000");
 const defaultTypography=await typography();checkTypography(defaultTypography);
 await screenshot('settings-wide');
 await edit('input-prose-size','24');await waitVar('--lh-prose-size','24px');
@@ -165,8 +201,9 @@ await page.click(q('interface-font-trigger'));await page.waitForSelector(q('font
 await edit('input-corner-radius','0');await waitVar('--radius','0px');
 await page.select(q('select-contrast'),'high');await waitVar('--muted-foreground','#d4d4d8');
 await edit('input-background','#102030');await waitVar('--background','#102030');
-const changed=await styles();assert.match(changed.control,/Arial/);assert.match(changed.label,/Arial/);assert.match(changed.body,/Arial/);assert.equal(changed.radius,'0px');assert.equal(changed.panelRadius,'0px');assert.equal(changed.sidebar,defaults.sidebar);assert.equal(changed.panel,defaults.panel);assert.equal(changed.border,'rgba(255, 255, 255, 0.3)');assert.equal(changed.muted,'rgb(212, 212, 216)');assert.match(changed.prose,/Georgia/);
-const saved=await page.evaluate(async()=>(await (await fetch('/api/settings')).json()).settings.appearance);assert.deepEqual(saved,{fontFamily:'Georgia',interfaceFontFamily:'Arial',cornerRadius:0,contrast:'high',background:'#102030'});
+const changed=await styles();assert.match(changed.control,/Arial/);assert.match(changed.label,/Arial/);assert.match(changed.body,/Arial/);assert.equal(changed.radius,'0px');assert.equal(changed.panelRadius,'0px');assert.equal(changed.sidebar,defaults.sidebar);assert.equal(changed.panel,changed.background);assert.equal(changed.border,'rgba(255, 255, 255, 0.3)');assert.equal(changed.muted,'rgb(212, 212, 216)');assert.match(changed.prose,/Georgia/);
+assert.deepEqual(await fontMenuPaint(), [17, 17, 17, 255], "high contrast uses an opaque floating menu");
+const saved=await page.evaluate(async()=>(await (await fetch('/api/settings')).json()).settings.appearance);assert.deepEqual(saved,{theme:'default',fontFamily:'Georgia',interfaceFontFamily:'Arial',cornerRadius:0,contrast:'high',background:'#102030'});
 await page.reload({waitUntil:'domcontentloaded'});await waitVar('--radius','0px');await new Promise(r=>setTimeout(r,1000));await openSettings();assert.equal((await styles()).sidebar,changed.sidebar);
 await page.click(q('interface-font-trigger'));await page.waitForSelector(q('font-option-default'));await page.click(q('font-option-default'));await waitVar('--font-ui','');
 await page.click(q('font-trigger'));await page.waitForSelector(q('font-option-default'));await page.click(q('font-option-default'));await waitVar('--font-prose','');

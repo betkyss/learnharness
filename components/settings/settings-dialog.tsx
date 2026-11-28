@@ -10,7 +10,7 @@
  *   backdrop, and ✕ all close. Modal-only — /settings redirects, so
  *   nothing links into a dead surface.
  * - Left section nav in the app's mono chrome, with small decorative
- *   Lucide icons for the built-in sections; active = bg-accent. Icons
+ *   Lucide icons for the built-in sections; active = bg-row-selected. Icons
  *   inherit the row's color, without a separate palette.
  * - The dialog is surface-agnostic by construction: the sections talk to
  *   /api/settings* and localStorage only, so this shell can be re-mounted
@@ -406,11 +406,11 @@ export function SettingsDialogBody({
 			aria-modal="true"
 			aria-label="Settings"
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[620px] max-h-[min(90dvh,calc(var(--vvh,var(--lh-app-height,100dvh))-16px))] w-[920px] max-w-[90vw] max-md:h-full max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:shadow-none flex-col overflow-hidden rounded-xl border border-border bg-card max-md:bg-background shadow-xl"
+			className="settings-dialog-pop flex h-[620px] max-h-[min(90dvh,calc(var(--vvh,var(--lh-app-height,100dvh))-16px))] w-[920px] max-w-[90vw] max-md:h-full max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:shadow-none flex-col overflow-hidden rounded-xl border border-divider bg-background shadow-xl"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language; 100% fullscreen edge-to-edge on mobile. */}
-			<header className="lh-mobile-fs-header flex h-15 max-md:h-auto max-md:min-h-[54px] shrink-0 items-center gap-3 border-b border-border px-5 max-md:px-4 max-md:py-2">
+			<header className="lh-mobile-fs-header flex h-15 max-md:h-auto max-md:min-h-[54px] shrink-0 items-center gap-3 border-b border-divider px-5 max-md:px-4 max-md:py-2">
 				<h2 className="font-title text-2xl max-md:text-xl tracking-tight">Settings</h2>
 				<Hint
 						// Esc closes through the shared interaction owner.
@@ -422,7 +422,7 @@ export function SettingsDialogBody({
 					type="button"
 					aria-label="Close settings"
 					data-testid="settings-close"
-					className="ml-auto size-7 max-md:size-10 max-md:rounded-full max-md:border max-md:border-border/70 max-md:bg-card rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="ml-auto size-7 max-md:size-10 max-md:rounded-full max-md:border max-md:border-control-edge max-md:bg-control rounded-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
 					onClick={onClose}
 				>
 					<svg
@@ -440,13 +440,13 @@ export function SettingsDialogBody({
 
 			<div className="flex min-h-0 flex-1 flex-col md:flex-row">
 				{/* Left nav — text-only, the session-list mono language,
-					    active = bg-accent. */}
+					    active = bg-row-selected. */}
 				<select
 					aria-label="Settings section"
 					data-testid="settings-section-select"
 					value={selected}
 					onChange={(event) => setActive(event.target.value as SectionId)}
-					className="mx-4 mt-2.5 mb-1 h-10 rounded-xl border border-border/80 bg-card px-3 text-base md:hidden"
+					className="mx-4 mt-2.5 mb-1 h-10 rounded-xl border border-control-edge bg-control px-3 text-base md:hidden"
 				>
 					<optgroup label="Settings">
 						{SECTIONS.map((section) => (
@@ -462,7 +462,7 @@ export function SettingsDialogBody({
 <nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="hidden min-h-0 w-full shrink-0 gap-1 overflow-x-auto md:flex border-b border-border p-2 md:w-44 md:flex-col md:overflow-y-auto md:border-r md:border-b-0"
+					className="lh-settings-nav hidden min-h-0 w-full shrink-0 gap-1 overflow-x-auto md:flex border-b border-divider bg-card p-2 md:w-44 md:flex-col md:overflow-y-auto md:border-r md:border-b-0"
 				>
 					{navSections.map((s, index) => (
 						<div key={s.id} className="shrink-0">
@@ -473,8 +473,8 @@ export function SettingsDialogBody({
 								aria-current={selected === s.id}
 								className={`flex w-full items-center gap-2 break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
 									selected === s.id
-										? "bg-accent text-foreground"
-										: "text-muted-foreground hover:bg-accent hover:text-foreground"
+										? "bg-row-selected text-foreground"
+										: "text-muted-foreground hover:bg-row-hover hover:text-foreground"
 								}`}
 								onClick={() => setActive(s.id)}
 							>
