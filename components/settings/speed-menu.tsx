@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { resolveModelSpeed, supportedModelSpeeds, type ModelSpeed } from "@/src/core";
+import { MODEL_SPEEDS, resolveModelSpeed, supportedModelSpeeds, type ModelSpeed } from "@/src/core";
 import { MenuShell } from "@/components/menu-shell";
 import { SettingsMenuTrigger } from "./controls";
 
@@ -9,12 +9,13 @@ export const SPEED_LABEL: Record<ModelSpeed, string> = { standard: "Standard", f
 const OPEN_EVENT = "lh:speed-open";
 
 /** Uses the same control for chats, model slots and per-worker overrides. */
-export function SpeedControl({ provider, modelId, value, inherited, inheritLabel, testid, onPick, onOpen, compact = false }: {
+export function SpeedControl({ provider, modelId, value, inherited, inheritLabel, conversation = false, testid, onPick, onOpen, compact = false }: {
 	provider?: string;
 	modelId?: string;
 	value?: ModelSpeed;
 	inherited?: ModelSpeed;
 	inheritLabel?: string;
+	conversation?: boolean;
 	testid: string;
 	onPick: (speed: ModelSpeed | undefined) => void;
 	onOpen?: () => void;
@@ -23,8 +24,8 @@ export function SpeedControl({ provider, modelId, value, inherited, inheritLabel
 	const [open, setOpen] = useState(false);
 	const anchor = useRef<HTMLSpanElement>(null);
 	const menuId = `${testid}-menu`;
-	const speeds = supportedModelSpeeds(provider ?? "", modelId ?? "");
-	const effective = resolveModelSpeed(provider ?? "", modelId ?? "", value ?? inherited);
+	const speeds = conversation ? MODEL_SPEEDS : supportedModelSpeeds(provider ?? "", modelId ?? "");
+	const effective = conversation ? value : resolveModelSpeed(provider ?? "", modelId ?? "", value ?? inherited);
 	useEffect(() => {
 		if (!open) return;
 		const outside = (event: PointerEvent) => {
@@ -42,8 +43,9 @@ export function SpeedControl({ provider, modelId, value, inherited, inheritLabel
 		const frame = requestAnimationFrame(() => document.getElementById(menuId)?.querySelector<HTMLButtonElement>("button")?.focus());
 		return () => cancelAnimationFrame(frame);
 	}, [open, menuId]);
-	if (!effective) return null;
-	const label = value === undefined && inheritLabel ? `${SPEED_LABEL[effective]} · ${inheritLabel}` : SPEED_LABEL[effective];
+	if (!effective && !conversation) return null;
+	const label = !effective ? "Use conversation speed"
+		: value === undefined && inheritLabel ? `${SPEED_LABEL[effective]} · ${inheritLabel}` : SPEED_LABEL[effective];
 	const choose = (speed: ModelSpeed | undefined) => { onPick(speed); setOpen(false); anchor.current?.querySelector<HTMLButtonElement>("button")?.focus(); };
 	return <span ref={anchor} className="relative inline-flex" onKeyDown={(event) => {
 		if (event.key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); anchor.current?.querySelector<HTMLButtonElement>("button")?.focus(); }

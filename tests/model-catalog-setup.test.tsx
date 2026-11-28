@@ -8,6 +8,7 @@ import { parseHTML } from "linkedom";
 import { SetupDialog } from "../components/setup-dialog.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { AgentSection } from "../components/settings/agent-section.tsx";
+import { SettingsDialogBody } from "../components/settings/settings-dialog.tsx";
 import { providerKeyLabel, classifyKeys } from "../components/settings/keys-section.tsx";
 import { useModelCatalog } from "../components/model-catalog.ts";
 import { _resetSwrCacheForTests } from "../components/client-swr.ts";
@@ -82,6 +83,63 @@ test("cold setup is loading, not keyless; failure/Retry does not invent a key st
 	await click("setup-retry"); assert.ok(element("setup-stage-loading"));
 	const empty = catalog(false); empty.slots = { strong: null, cheap: null, vision: null };
 	await answer(1, empty); assert.ok(element("setup-stage-keys"));
+});
+
+test("setup can pick a Gemini model and its level in one menu and save its exact provider for every slot", async () => {
+	installFetch();
+	const gemini: ModelCatalogEntry = { ...a, provider: "antigravity", id: "gemini-pro", name: "Gemini Pro", supportedLevels: ["low", "high"] };
+	const body = catalog();
+	body.models = [{ ...gemini, provider: "google", name: "Gemini via API", supportedLevels: ["off"] }, gemini];
+	body.providers = [{ id: "google", envVar: "GOOGLE_KEY", keyPresent: true }, { id: "antigravity", envVar: "", keyPresent: true }];
+	body.slots = { strong: { model: { provider: "google", id: "gemini-pro" } }, cheap: null, vision: null };
+	await warm(body);
+	await render(setup());
+	for (const slot of ["strong", "cheap", "vision"]) {
+		await click(`setup-trigger-${slot}`);
+		await click("model-provider-antigravity");
+		await click("model-option-gemini-pro");
+		assert.ok(element(`setup-menu-${slot}`), "the model pick leaves its supported levels available");
+		assert.equal(document.querySelector('[data-testid="thinking-option-off"]'), null);
+		await click("thinking-option-high");
+		assert.equal(document.querySelector(`[data-testid="setup-menu-${slot}"]`), null);
+	}
+	assert.deepEqual(writes, [], "setup saves its draft when the learner chooses Save models");
+	await click("setup-save");
+	const selected = { model: { provider: "antigravity", id: "gemini-pro" }, thinkingLevel: "high" };
+	assert.deepEqual(writes[0], { strong: selected, cheap: selected, vision: selected });
+});
+
+test("setup shows the supported level a saved preference resolves to when swapping models", async () => {
+	installFetch();
+	const body = catalog();
+	body.slots.strong!.thinkingLevel = "high";
+	body.models[1] = { ...b, supportedLevels: ["low", "xhigh"] };
+	await warm(body);
+	await render(setup());
+	await click("setup-trigger-strong");
+	await click("model-option-claude-opus-5-5");
+	assert.equal(element("thinking-option-xhigh").getAttribute("aria-pressed"), "true");
+	assert.equal(element("setup-thinking-strong").textContent?.trim(), "xhigh▾");
+	await click("model-option-vendor_model_free");
+	assert.equal(element("thinking-option-high").getAttribute("aria-pressed"), "true");
+	await click("setup-save");
+	assert.equal(writes[0]?.strong?.thinkingLevel, "high");
+});
+
+test("a temporary model choice in setup never erases the learner's reasoning preference", async () => {
+	installFetch();
+	const body = catalog();
+	body.slots.strong!.thinkingLevel = "high";
+	body.models[1] = { ...b, reasoning: false, supportedLevels: ["off"] };
+	await warm(body);
+	await render(setup());
+	await click("setup-trigger-strong");
+	await click("model-option-claude-opus-5-5");
+	assert.equal(element("setup-thinking-strong").textContent?.trim(), "off▾");
+	await click("model-option-vendor_model_free");
+	assert.equal(element("thinking-option-high").getAttribute("aria-pressed"), "true");
+	await click("setup-save");
+	assert.equal(writes[0]?.strong?.thinkingLevel, "high");
 });
 
 test("cached setup is immediately usable; fresh metadata/untouched slots update without wiping model or thinking edits; failed refresh still allows exact-ID Save", async () => {
@@ -171,7 +229,10 @@ for (const count of [0, 1, 2]) test(`connecting with ${count} saved slots only r
 		if (before.slots[slot]) continue;
 		await click(`setup-trigger-${slot}`); await click("model-option-claude-opus-5-5");
 	}
-	if (count > 0) assert.equal(element("setup-thinking-strong").textContent?.trim(), "xhigh▾");
+	if (count > 0) {
+		assert.equal(element("setup-thinking-strong").textContent?.trim(), "xhigh▾");
+		assert.equal(element("setup-thinking-strong").hasAttribute("disabled"), true, "an unavailable model cannot advertise supported levels");
+	}
 	await click("setup-save");
 	for (const slot of ["strong", "cheap", "vision"] as const) {
 		if (before.slots[slot]) assert.deepEqual(writes[0]?.[slot], before.slots[slot]);
@@ -202,9 +263,59 @@ test("Agent opens with cached thinking metadata; refresh and disconnect never cl
 	await click("slot-thinking-strong"); assert.deepEqual(levels(), ["off", "low✓", "high"]);
 	assert.equal(element("slot-model-strong").textContent, "model:free▾");
 	await answer(1, catalog());
-	await act(async () => notifySettingsSaved("keys")); await answer(2, catalog(false));
+	const disconnected = catalog(false);
+	disconnected.models = [a]; // Old metadata can outlive a connection.
+	await act(async () => notifySettingsSaved("keys")); await answer(2, disconnected);
 	assert.equal(element("slot-thinking-strong").textContent, "low▾");
-	await click("thinking-option-xhigh"); assert.equal(changed?.strong?.thinkingLevel, "xhigh"); assert.equal(changed?.strong?.model?.id, a.id);
+	assert.deepEqual(levels(), [], "a disconnected provider no longer offers levels");
+	assert.equal(changed, undefined, "disconnecting did not edit the saved preference");
+});
+
+test("settings waits for each slot write and keeps the acknowledged selection when a level save fails", async () => {
+	installFetch();
+	const body = catalog();
+	const gemini: ModelCatalogEntry = { ...a, provider: "antigravity", id: "gemini-pro", supportedLevels: ["low", "high"] };
+	body.models.push(gemini);
+	body.providers.push({ id: gemini.provider, envVar: "", keyPresent: true });
+	const strong = { model: { provider: a.provider, id: a.id }, thinkingLevel: "low", cacheRetention: "long" } as const;
+	const settings = { version: 1, models: { strong, cheap: body.slots.cheap, vision: body.slots.vision } };
+	const pending: ReturnType<typeof deferred<Response>>[] = [];
+	const fetchCatalog = globalThis.fetch;
+	globalThis.fetch = async (input, init) => {
+		if (input === "/api/settings") return Response.json({ settings });
+		if (input === "/api/settings/models") {
+			writes.push(JSON.parse(String(init?.body)));
+			const response = deferred<Response>();
+			pending.push(response);
+			return response.promise;
+		}
+		return fetchCatalog(input, init);
+	};
+	await warm(body);
+	await render(<SettingsDialogBody initialSection="agent" onClose={() => {}} />);
+	await click("slot-model-strong");
+	await click("model-provider-antigravity");
+	await click("model-option-gemini-pro");
+	const first = { model: { provider: "antigravity", id: "gemini-pro" }, thinkingLevel: "low", cacheRetention: "long" };
+	assert.deepEqual(writes, [{ ...settings.models, strong: first }]);
+	assert.equal(element("model-option-gemini-pro").hasAttribute("disabled"), true);
+	assert.equal(element("slot-model-strong").textContent, "model:free▾");
+	await act(async () => pending[0]!.resolve(Response.json({ settings: { version: 1, models: writes[0] } })));
+	assert.equal(element("slot-model-strong").textContent, "gemini-pro▾");
+	await click("thinking-option-high");
+	assert.deepEqual(writes[1], { ...settings.models, strong: { ...first, thinkingLevel: "high" } });
+	assert.equal(element("thinking-option-high").hasAttribute("disabled"), true);
+	await act(async () => pending[1]!.resolve(Response.json({ error: "fixture save failure" }, { status: 503 })));
+	assert.ok(element("settings-dialog").textContent?.includes("fixture save failure"));
+	assert.equal(element("slot-thinking-strong").textContent, "low▾");
+	assert.equal(element("thinking-option-low").getAttribute("aria-pressed"), "true");
+	await click("thinking-option-high");
+	await act(async () => pending[2]!.resolve(Response.json({ settings: { version: 1, models: writes[0] } })));
+	assert.ok(element("slot-model-menu-strong"), "a successful response with a different saved level leaves the menu open");
+	await click("thinking-option-high");
+	await act(async () => pending[3]!.resolve(Response.json({ settings: { version: 1, models: writes[3] } })));
+	assert.equal(element("slot-thinking-strong").textContent, "high▾");
+	assert.equal(document.querySelector('[data-testid="slot-model-menu-strong"]'), null);
 });
 
 test("saved completeness follows ordinary repairs and survives temporary connection invalidation", async () => {

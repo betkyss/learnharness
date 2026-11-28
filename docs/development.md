@@ -53,6 +53,7 @@ Nonsecret settings are deltas in `<data root>/settings.json`; absent values reso
 | Provider API-key variables | Optional, selected-provider dependent; UI names are in `src/core/auth-keys.ts`. |
 | `TAVILY_API_KEY`, `BRAVE_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `OLLAMA_API_KEY` | Optional search adapters. Without a Settings pin, the first keyed engine wins: Tavily → Brave → Exa → Firecrawl → Ollama. A pinned engine requires its own key; no silent fallback. Ollama search is hosted at ollama.com, not a local model server. Page fetching is independent; research can fetch known URLs without a search key. |
 | `DEEPGRAM_API_KEY` | Optional dictation token minting. |
+| `LH_ANTIGRAVITY_BIN` | Absolute path to the server's `agy` executable. ACP integration tests point this at a synthetic CLI. |
 | `CHROME_PATH` | Chrome/Chromium executable fallback for demo verification; Electron's browser helper is primary. No extra Chromium is downloaded. |
 | `LH_ALLOWED_HOSTS` | Browser-only mode: extra host names the API accepts besides `localhost` and IP addresses. Comma-separated, case-insensitive, port ignored, no wildcards. |
 
@@ -65,6 +66,10 @@ Provider-specific setup and limitations: [Claude Code](claude-code.md), [custom 
 `npm run dev` and `npm start` support ChatGPT, GitHub Copilot, and Grok sign-in. `desktop:dev` uses those same dev-server connections; packaged desktop has a separate main-process credential owner/private transport. Subscription routes do not fall back to API-key billing.
 
 Web/dev writes `chatgpt-credentials.json`, `github-copilot-credentials.json`, and `xai-credentials.json` **beside `LH_AUTH_FILE`**, in the repo by default—not under `data/` or a global Pi profile. Git/build exclusions cover these files and their write temporaries. Refresh serialization is process-local: use one server per credential directory.
+
+For Antigravity, install the official CLI on the LearnHarness server and select **Connect Antigravity** in **Settings → Providers**. If the card asks for Google sign-in, complete the personal login there or run `agy acp --login` as the server's OS user and select **Check again**. The CLI owns the credentials. Browser and PWA sessions use its Gemini catalog and personal quota.
+
+Each Gemini request uses a private workspace and CLI profile. LearnHarness supplies the lesson tools over MCP and reads the model choices and thinking levels from ACP. Automatic tasks need **Allow background use**, which starts off. **Disconnect** removes the app's permission to use the CLI. The opt-in `LH_TEST_LIVE_ANTIGRAVITY=1` test uses the signed-in account's quota to check an image and a real tool result.
 
 ChatGPT's callback listener is `127.0.0.1` on the **server's machine**; complete sign-in in a browser there. Copilot/Grok use device codes. Allow the initiating browser's sign-in tab if blocked; Electron dev opens provider pages in the system browser. Connected browsers share server credentials, background-use consent, keys, and learning data.
 

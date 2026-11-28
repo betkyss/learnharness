@@ -43,18 +43,18 @@ import { useInteractionLayers } from "@/components/interaction-layers";
 import type React from "react";
 import { type ModelCatalogEntry, type ModelSlotName, type ModelsSettings, CUSTOM_PROVIDER } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
-import { ModelMenuList } from "@/components/settings/model-menu";
+import { MODEL_MENU_CLASS, ModelMenuList, ThinkingMenuList } from "@/components/settings/model-menu";
 import { MenuShell } from "@/components/menu-shell";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
-import { useModelCatalog } from "@/components/model-catalog";
+import { connectedModelEntry, useModelCatalog } from "@/components/model-catalog";
 import { savedSlotsConfigured } from "@/components/setup-cta";
 import { Hint } from "@/components/ui/hint";
 import { type ProviderKeyInfo, CUSTOM_PROVIDER_INFO, CustomEndpointSetup } from "@/components/settings/keys-section";
 import { ProviderMenuList } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess, SubscriptionConnections } from "@/components/settings/subscription-connections";
-import { defaultOrderLevel, populateLevel, THINKING_LABEL } from "@/components/thinking-default";
-import { ThinkingMenuList } from "@/components/settings/model-menu";
+import { AntigravityConnection } from "@/components/settings/antigravity-connection";
+import { populateLevel, supportedThinkingLevel, THINKING_LABEL } from "@/components/thinking-default";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 
 /** The pickers' slot identity — same roster language as the Agent
@@ -224,6 +224,10 @@ export function SetupKeysBody({
 				)}
 			</div>
 			<div className="mt-2 border-t border-border/60 pt-4"><h3 className="mb-3 font-ui text-xs text-muted-foreground">Subscriptions</h3><SubscriptionConnections setup /></div>
+			<div className="mt-2 border-t border-border/60 pt-4">
+				<h3 className="mb-3 font-ui text-xs text-muted-foreground">External CLI</h3>
+				<AntigravityConnection />
+			</div>
 </div><div className="flex shrink-0 justify-end gap-2 border-t px-6 py-3">{onCancel && <button type="button" onClick={onCancel} className="px-3 py-1.5 text-xs text-muted-foreground">Cancel</button>}{!isCustom && <>
 							<button
 								type="button"
@@ -242,7 +246,7 @@ function prefillLevels(body: ModelsBody | undefined): Partial<Record<ModelSlotNa
 	const levels: Partial<Record<ModelSlotName, ThinkingLevel>> = {};
 	for (const slot of SLOT_ORDER) {
 		const pin = body?.slots?.[slot];
-		const entry = body?.models.find((m) => m.provider === pin?.model.provider && m.id === pin.model.id);
+		const entry = connectedModelEntry(body, pin?.model);
 		if (pin?.thinkingLevel !== undefined) levels[slot] = pin.thinkingLevel;
 		else if (entry) levels[slot] = prefillLevelFromPin(entry, pin);
 	}
@@ -366,6 +370,13 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 
 	const allPicked = SLOT_ORDER.every((s) => picked[s]);
 
+	function pickSlot(slot: ModelSlotName, entry: ModelCatalogEntry, level?: ThinkingLevel) {
+		editedSlots.current.add(slot);
+		setPicked(prev => ({ ...prev, [slot]: { provider: entry.provider, id: entry.id } }));
+		setLevels(prev => ({ ...prev, [slot]: level ?? populateLevel(prev[slot], entry.supportedLevels) }));
+		if (level !== undefined) setOpenMenu(null);
+	}
+
 	/** Stage 1's save: PUT the pasted key, dispatch the keys signal, and
 	 *  CLEAN the local key field. The fresh catalog decides whether to
 	 *  close recovery or advance to the missing model slots. Shape-gate
@@ -397,7 +408,10 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		setError(null);
 		const models: ModelsSettings = {};
 		for (const slot of SLOT_ORDER) {
-			const level = levels[slot];
+			const metadata = connectedModelEntry(catalog, picked[slot]);
+			const level = metadata && editedSlots.current.has(slot)
+				? supportedThinkingLevel(levels[slot], metadata.supportedLevels)
+				: levels[slot];
 			models[slot] = {
 				...(catalog?.slots[slot]?.speed !== undefined ? { speed: resolveModelSpeed(picked[slot]!.provider, picked[slot]!.id, catalog.slots[slot]!.speed) } : {}),
 				// Advanced controls stay out of setup; never erase their saved choice.
@@ -474,10 +488,9 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 						</p>
 						{SLOT_ORDER.map((slot) => {
 							const entry = picked[slot];
-							const level = levels[slot];
-							const metadata = catalog?.models.find((m) => m.id === entry?.id && m.provider === entry.provider);
-							// Unavailable metadata cannot erase or clamp a saved preference.
-							const levelsForEntry = metadata?.supportedLevels ?? (entry ? Object.keys(THINKING_LABEL) : []);
+							const metadata = connectedModelEntry(catalog, entry);
+							const levelsForEntry = metadata?.supportedLevels ?? [];
+							const level = metadata ? supportedThinkingLevel(levels[slot], levelsForEntry) : levels[slot];
 							const available = catalog?.models ?? (failed ? [] : undefined);
 							const slotCatalog = slot === "vision"
 								? available?.filter((m) => m.input.includes("image") || m.provider === CUSTOM_PROVIDER.id)
@@ -527,30 +540,25 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												<MenuShell
 													anchorTestid={`setup-trigger-${slot}`}
 													testid={`setup-menu-${slot}`}
+													pending={saving}
 													onClose={() => { setOpenMenu(null); return "closed"; }}
 													preferredSide="down"
 													align="left"
-													menuClass="flex w-[22rem] flex-col rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
+													menuClass={MODEL_MENU_CLASS}
 												>
 													<ModelMenuList
 														models={slotCatalog}
+														providers={catalog?.providers}
 														effectiveId={entry?.id}
 														effectiveProvider={entry?.provider}
 														vision={slot === "vision"}
-														onPick={(m) => {
-															editedSlots.current.add(slot);
-															setPicked((prev) => ({ ...prev, [slot]: m }));
-															// Auto-populate (chunk 2, owner: "populate
-															// everywhere"): no explicit level → the
-															// ordering's level for the fresh pick; an
-															// explicit one rides (Save clamps server-side).
-															setLevels((prev) => ({
-																...prev,
-																[slot]: populateLevel(prev[slot], m.supportedLevels),
-															}));
-															setOpenMenu(null);
+														onPick={model => pickSlot(slot, model)}
+														reasoning={{
+															effectiveLevel: level,
+															onPick: (model, nextLevel) => pickSlot(slot, model, nextLevel),
 														}}
-														footer={slotCatalog && slotCatalog.length === 0 && slot === "vision" ? "No image-capable models. Add a provider key with access to a vision model." : undefined}
+														disabled={saving}
+														footer={slotCatalog?.length === 0 && slot === "vision" ? "Connect a provider with an image-capable model." : undefined}
 													/>
 												</MenuShell>
 											)}
@@ -563,7 +571,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												aria-label={`${SLOT_META[slot].label} thinking`}
 												data-testid={`setup-thinking-${slot}`}
 												aria-expanded={openMenu?.slot === slot && openMenu.kind === "thinking"}
-												disabled={!entry}
+												disabled={!levelsForEntry.length || saving}
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "thinking" ? null : { slot, kind: "thinking" })}
 												className="flex h-7 w-24 items-center gap-1 rounded-sm border border-control-edge bg-control px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 											>
@@ -578,19 +586,17 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												<MenuShell
 													anchorTestid={`setup-thinking-${slot}`}
 													testid={`setup-thinking-menu-${slot}`}
+													pending={saving}
 													onClose={() => { setOpenMenu(null); return "closed"; }}
 													preferredSide="down"
 													align="left"
 													menuClass="flex w-44 flex-col gap-0.5 rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 												>
 													<ThinkingMenuList
-														levels={levelsForEntry.map(String)}
+														levels={levelsForEntry}
 														effectiveLevel={level}
-														onPick={(lv) => {
-															editedSlots.current.add(slot);
-															setLevels((prev) => ({ ...prev, [slot]: lv as ThinkingLevel }));
-															setOpenMenu(null);
-														}}
+														disabled={saving}
+														onPick={nextLevel => { if (metadata) pickSlot(slot, metadata, nextLevel); }}
 													/>
 												</MenuShell>
 											)}

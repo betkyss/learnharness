@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ModelMenuList } from "../components/settings/model-menu.tsx";
 import { Composer } from "../components/composer.tsx";
 import { InlineDictationIndicator, type Dictation } from "../components/dictation.tsx";
 import {
@@ -15,7 +16,6 @@ import {
 } from "../components/mobile-image-attachments.tsx";
 import {
 	formatProviderName,
-	groupModelsByProvider,
 	MobileSessionSheetBody,
 } from "../components/mobile-session-sheet.tsx";
 import { SettingsDialogBody } from "../components/settings/settings-dialog.tsx";
@@ -154,30 +154,30 @@ describe("Mobile image attachments (magic-byte sniffing, batch prep, opening han
 });
 
 describe("MobileSessionSheet (T3-Code-inspired fullscreen model/options/stats sheet)", () => {
-	it("groups models by provider with active provider first and supports fuzzy search", () => {
+	it("names the available connections", () => {
 		assert.equal(formatProviderName("chatgpt"), "ChatGPT");
 		assert.equal(formatProviderName("openai-codex"), "ChatGPT");
 		assert.equal(formatProviderName("anthropic"), "Anthropic");
-
-		const grouped = groupModelsByProvider(SAMPLE_MODELS, "", "chatgpt");
-		assert.deepEqual(grouped.map((g) => g.provider), ["chatgpt", "anthropic", "google"]);
-		assert.equal(grouped[0]!.models.length, 2);
-
-		const searched = groupModelsByProvider(SAMPLE_MODELS, "sonnet", "chatgpt");
-		assert.equal(searched.length, 1);
-		assert.equal(searched[0]!.provider, "anthropic");
-		assert.equal(searched[0]!.models[0]!.id, "claude-sonnet-4-5");
+		assert.equal(formatProviderName("antigravity"), "Antigravity");
+		assert.equal(formatProviderName("opencode"), "OpenCode Zen");
+		assert.equal(formatProviderName("xai-subscription"), "Grok (subscription)");
 	});
 
-	it("renders fullscreen header (✕/✓), Session stats, Options (Thinking + Speed), provider-grouped Models, and 16px anti-zoom search bar", () => {
+	it("a phone with no saved model opens at the provider list without marking a connection as selected", () => {
+		const html = renderToStaticMarkup(createElement(ModelMenuList, { models: SAMPLE_MODELS, effectiveId: undefined, onPick() {}, steps: true }));
+		assert.ok(html.includes('data-testid="model-provider-chatgpt"'));
+		assert.doesNotMatch(html, /aria-pressed="true"/);
+	});
+
+	it("opens at the provider step, marks the saved provider, and retains session speed and stats", () => {
 		const html = renderToStaticMarkup(
 			createElement(MobileSessionSheetBody, {
 				chatId: "chat_mobile_ux",
-				models: SAMPLE_MODELS,
-				effectiveId: "gpt-5.4",
-				effectiveProvider: "chatgpt",
-				effectiveLevel: "high",
-				levels: ["low", "medium", "high", "xhigh"],
+				modelMenu: {
+					models: SAMPLE_MODELS, effectiveId: "gpt-5.4", effectiveProvider: "chatgpt",
+					onPick: () => {}, reasoning: { effectiveLevel: "high", onPick: () => {} },
+				},
+				pending: false,
 				speedValue: "fast",
 				inheritedSpeed: "standard",
 				error: null,
@@ -194,8 +194,6 @@ describe("MobileSessionSheet (T3-Code-inspired fullscreen model/options/stats sh
 					cliBilled: false,
 					cacheHitRate: 0.72,
 				},
-				onPickModel: () => {},
-				onPickThinking: () => {},
 				onPickSpeed: () => {},
 				onClose: () => {},
 			}),
@@ -208,11 +206,11 @@ describe("MobileSessionSheet (T3-Code-inspired fullscreen model/options/stats sh
 		assert.ok(html.includes('data-testid="mobile-session-stats"'));
 		assert.ok(html.includes("116.7k / 272k"), `expected formatted context measurement, got: ${html}`);
 		assert.ok(html.includes("72.0%"), "expected cache hit rate");
-		assert.ok(html.includes('data-testid="mobile-option-thinking"'));
 		assert.ok(html.includes('data-testid="mobile-option-speed"'));
-		assert.ok(html.includes('data-testid="mobile-model-option-gpt-5_4"'));
-		const searchTag = html.match(/<input[^>]*data-testid="mobile-model-search"[^>]*>/)?.[0] ?? "";
-		assert.ok(searchTag.includes("text-base"), `mobile model search must use >=16px text-base, got: ${searchTag}`);
+		assert.match(html, /<button[^>]*data-testid="model-provider-chatgpt"[^>]*aria-pressed="true"/);
+		assert.ok(html.includes('data-testid="model-provider-google"'));
+		assert.ok(!html.includes('data-testid="model-search"'));
+		assert.ok(!html.includes('data-testid="thinking-option-high"'));
 	});
 });
 

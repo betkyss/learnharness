@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { fuzzyScore } from "@/src/core";
 
 /** The model picker's search, arrow-walk, row styling and scrolling machine.
@@ -9,7 +9,7 @@ import { fuzzyScore } from "@/src/core";
 export function SearchMenuList<T>({
 	items, itemKey, searchTerms, compare, prioritize, isSelected, onPick, renderItem,
 	searchTestid, listTestid, optionTestid, placeholder, ariaLabel, loading, empty,
-	disabled = false,
+	disabled = false, searchDisabled = disabled, autoFocus = true,
 }: {
 	items: readonly T[] | undefined;
 	itemKey: (item: T) => string;
@@ -30,19 +30,21 @@ export function SearchMenuList<T>({
 	loading?: string;
 	empty: string;
 	disabled?: boolean;
+	searchDisabled?: boolean;
+	autoFocus?: boolean;
 }) {
 	const [query, setQuery] = useState("");
 	const [menuIdx, setMenuIdx] = useState<number | null>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLUListElement>(null);
 
-	useEffect(() => { searchRef.current?.focus(); }, []);
+	useEffect(() => { if (autoFocus) searchRef.current?.focus(); }, [autoFocus]);
 	useEffect(() => {
 		if (menuIdx === null) return;
 		listRef.current?.querySelector(`[data-idx="${menuIdx}"]`)?.scrollIntoView({ block: "nearest" });
 	}, [menuIdx]);
 
-	const results = (items ?? [])
+	const results = useMemo(() => (items ?? [])
 		.map((item) => ({ item, score: fuzzyScore(query, ...searchTerms(item)) }))
 		.filter((result) => result.score !== null)
 		.sort(
@@ -51,7 +53,7 @@ export function SearchMenuList<T>({
 				b.score! - a.score! ||
 				(compare?.(a.item, b.item) ?? 0),
 		)
-		.map(({ item }) => item);
+		.map(({ item }) => item), [items, query, searchTerms, prioritize, compare]);
 
 	return <>
 		<input
@@ -60,7 +62,7 @@ export function SearchMenuList<T>({
 			data-testid={searchTestid}
 			aria-label={ariaLabel}
 			value={query}
-			disabled={disabled}
+			disabled={searchDisabled}
 			onChange={(event) => { setQuery(event.target.value); setMenuIdx(null); }}
 			onKeyDown={(event) => {
 				if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -91,8 +93,9 @@ export function SearchMenuList<T>({
 					data-testid={optionTestid(item)}
 					data-idx={i}
 					disabled={disabled}
+					aria-pressed={isSelected(item)}
 					onClick={() => onPick(item)}
-					className={`flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-row-hover ${
+					className={`flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring ${
 						i === menuIdx ? "bg-row-selected ring-1 ring-inset ring-border" : ""
 					}${isSelected(item) && i !== menuIdx ? " bg-row-selected" : ""}`}
 				>{renderItem(item)}</button>

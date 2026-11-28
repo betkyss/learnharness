@@ -70,6 +70,7 @@ import type { TurnInput, UserSteerInput } from "../core/input-events.ts";
 import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, type LhMessage } from "../core/native-messages.ts";
 import { prepareSubmissionImages, submissionImagePolicyKey } from "./submission-images.ts";
 import { fireJobAbort, isJobLive } from "../agent/subagents/aborts.ts";
+import { initialAntigravityDiscovery } from "./antigravity-connection.ts";
 import { stores, effectiveSettings } from "./stores.ts";
 import { resolveConversationSpec } from "../core/settings-resolution.ts";
 import { connectionBackgroundAllowed, isSubscriptionProvider, onSubscriptionChange } from "../agent/subscription-connections.ts";
@@ -795,6 +796,10 @@ export function recoverStaleJobs(): void {
 
 /** The /api/jobs entry: job list for the client poll (+ lazy recovery). */
 export function listJobs(chatId: string): JobRecord[] {
-	if (process.env.NODE_ENV !== "test") recoverStaleJobs();
+	if (process.env.NODE_ENV !== "test") {
+		const initialCatalog = initialAntigravityDiscovery();
+		if (initialCatalog) void initialCatalog.then(recoverStaleJobs, recoverStaleJobs);
+		else recoverStaleJobs();
+	}
 	return stores.jobStore.listJobs(chatId);
 }

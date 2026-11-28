@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -6,10 +7,11 @@ import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-s
 import type { PiEngine } from "../agent/models.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { markUnadmittedUsage, usageWasAdmitted, type SubscriptionDispatchLifecycle } from "../agent/subscription-request-cycle.ts";
+import { forwardWorkerContinuation } from "../agent/worker-request-admission.ts";
 import type { PluginCallPurpose, PluginModelSpec } from "../core/plugin-agents.ts";
 import type { PluginInference, PluginInferenceOptions, PluginInferenceRequest } from "../core/plugins.ts";
 import type { ModelCatalogResponse } from "../core/contracts/models.ts";
-import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
+import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { providerKeyMissing } from "../core/settings.ts";
 import { validatePluginInferenceOptions as optionsFor } from "../core/plugin-validation.ts";
 
@@ -26,7 +28,6 @@ export interface PluginInferenceAdapter {
 	onUsage(model: PluginModelSpec, usage: Usage): void;
 }
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const subscription = (provider: string) => provider === "chatgpt" || NATIVE_SUBSCRIPTIONS.some((p) => p.logicalId === provider);
 function abortError(): Error { return new DOMException("Plugin inference cancelled or disabled", "AbortError"); }
 function check(signal: AbortSignal): void { if (signal.aborted) throw abortError(); }
 /** Cancel the wait, not just the eventual transport. Removes listeners on every path. */
@@ -128,13 +129,15 @@ export function createPluginInference(
 			const controller = new AbortController();
 			const combined = AbortSignal.any([signal, controller.signal, ...(runtime?.signal ? [runtime.signal] : [])]);
 			return new PluginStream(async function* (finish) {
+				const managedAcp = spec.provider === ANTIGRAVITY_PROVIDER && !!runtime?.sessionId && !runtime.disableContinuation;
+				const handoff = managedAcp ? forwardWorkerContinuation(runtime?.signal, combined, signal) : undefined;
 				let source: AssistantMessageEventStream | undefined;
 				let iterator: AsyncIterator<AssistantMessageEvent> | undefined;
 				let partial: AssistantMessage | undefined;
 				let terminal = false;
 				let finalMessage: AssistantMessage | undefined;
 				const stopSource = () => { source?.end(finalMessage ?? failure(base, partial, true)); };
-				let admitted = !subscription(spec.provider);
+				let admitted = !isSubscriptionProvider(spec.provider);
 				const lifecycle: SubscriptionDispatchLifecycle = {
 					captured: () => { check(combined); },
 					beforeDispatch: () => { check(combined); admitted = true; },
@@ -142,6 +145,7 @@ export function createPluginInference(
 				};
 				const finalize = (message: AssistantMessage) => {
 					if (!admitted) markUnadmittedUsage(message.usage);
+					handoff?.();
 					terminal = true; finalMessage = message; finish(message);
 				};
 				try {
@@ -158,6 +162,7 @@ export function createPluginInference(
 					const engine = await bounded(current.engineForSpec(spec, classified === "background", lifecycle), combined);
 					if (engine.model.provider !== spec.provider || engine.model.id !== spec.id) throw new Error("Inference engine changed the explicitly selected model");
 					const providerOptions: SimpleStreamOptions = { ...safe, signal: combined, reasoning: engine.level === "off" ? undefined : engine.level, ...(typeof sessionId === "string" && sessionId.length > 0 ? { sessionId } : {}) };
+					if (spec.provider === ANTIGRAVITY_PROVIDER && !managedAcp) providerOptions.disableContinuation = true;
 					source = engine.streamFn(engine.model, context, providerOptions);
 					combined.addEventListener("abort", stopSource, { once: true });
 					if (combined.aborted) stopSource();
@@ -181,7 +186,10 @@ export function createPluginInference(
 						yield { type: "error", reason: message.stopReason as "error" | "aborted", error: message };
 					}
 				} finally {
-					controller.abort();
+					if (!terminal) handoff?.();
+					// The managed Agent still owes the live MCP client its tool result.
+					// The activation and run signals continue to cancel that client.
+					if (!(managedAcp && finalMessage?.stopReason === "toolUse")) controller.abort();
 					// Resolve a pending SDK next()/result() before returning the iterator.
 					// Native producers ignore pushes after end, so an early-detached view
 					// cannot leave an accumulating queue or a stranded iterator wait.
@@ -202,7 +210,7 @@ export function createPluginInference(
 		// One-shot calls have no saved conversation. Own one routing identity per
 		// invocation (also stable across transport retries), never a plugin option.
 		// Claude Code must not retain/reuse a live process for a one-shot request.
-		const sessionId = model.provider === CLAUDE_CODE_PROVIDER ? undefined : randomUUID();
+		const sessionId = model.provider === CLAUDE_CODE_PROVIDER || model.provider === ANTIGRAVITY_PROVIDER ? undefined : randomUUID();
 		const source = engine.streamFn(engine.model, normalizeContext(request.context), { ...options, signal: combined, ...(sessionId ? { sessionId } : {}) });
 		for await (const event of source) {
 			if (event.type === "done" || event.type === "error") {

@@ -73,12 +73,30 @@ const CONTINUATIONS_KEY = Symbol.for("lh.worker-request-admission.continuations.
 const continuationGlobal = globalThis as typeof globalThis & { [CONTINUATIONS_KEY]?: WeakMap<AbortSignal, { offer?: Continuation }> };
 const continuations = continuationGlobal[CONTINUATIONS_KEY] ??= new WeakMap();
 
-/** The native Claude adapter offers a real, parked tool continuation. Key it
+/** A CLI adapter offers a real, parked tool continuation. Key it
  * by the internal request signal so it survives Pi's lazy stream forwarding;
  * no provider ID, stop reason alone, or transcript field grants a handoff. */
 export function offerWorkerContinuation(signal: AbortSignal | undefined, offer: Continuation): void {
 	const request = signal && continuations.get(signal);
 	if (request) request.offer = offer;
+}
+
+/** A managed plugin composes the worker's signal with its activation lifetime.
+ * Forward a transport's actual parked call before exposing the terminal result
+ * to the worker. Plugin deactivation must still retire the transferred child. */
+export function forwardWorkerContinuation(requestSignal: AbortSignal | undefined, transportSignal: AbortSignal, activation: AbortSignal): () => void {
+	const request = requestSignal && continuations.get(requestSignal);
+	if (!request) return () => {};
+	const transport: { offer?: Continuation } = {};
+	continuations.set(transportSignal, transport);
+	return () => {
+		continuations.delete(transportSignal);
+		const offer = transport.offer;
+		if (offer) request.offer = {
+			message: offer.message,
+			handoff: owner => offer.handoff(AbortSignal.any([owner, activation])),
+		};
+	};
 }
 
 /** One pull-through consumer, no copied event queue. Native producers retain

@@ -23,14 +23,16 @@ const TOKEN_BYTES = 32;
 export type PendingToolCall = { id: string; name: string; arguments: JsonObject };
 
 type BridgeCallbacks = { onCall(): void; onError(error: Error): void; onCancel?(call: PendingToolCall): void };
+type CallIdentity = "claude-code" | "bridge";
 
 export const MCP_IDENTITY_ERROR = "claude CLI compatibility error: MCP calls must include a unique claudecode/toolUseId";
 
 export type ToolBridge = {
 	mcpConfig: string;
+	acpServer: { type: "http"; name: string; url: string; headers: { name: string; value: string }[] };
 	allowedTools: string[];
 	waitForToolCalls(count: number): Promise<PendingToolCall[]>;
-	resolveToolCall(call: PendingToolCall, result: ToolResultMessage): void;
+	resolveToolCall(call: PendingToolCall, result: ToolResultMessage): boolean;
 	getPendingToolCalls(): PendingToolCall[];
 	close(): Promise<void>;
 };
@@ -96,8 +98,11 @@ class ToolCallQueue {
 		});
 	}
 
-	resolve(call: PendingToolCall, result: ToolResultMessage): void {
-		this.results.get(call)?.(toCallToolResult(result));
+	resolve(call: PendingToolCall, result: ToolResultMessage): boolean {
+		const settle = this.results.get(call);
+		if (!settle) return false;
+		settle(toCallToolResult(result));
+		return true;
 	}
 
 	list(): PendingToolCall[] {
@@ -125,21 +130,22 @@ class ToolCallQueue {
 
 // Low-level Server on purpose: McpServer.registerTool only takes zod schemas, and pi tools carry
 // JSON Schema that must reach the CLI unchanged.
-function createMcpServer(tools: Tool[], queue: ToolCallQueue, callbacks?: BridgeCallbacks): Server {
+function createMcpServer(tools: Tool[], queue: ToolCallQueue, identity: CallIdentity, callbacks?: BridgeCallbacks): Server {
 	const server = new Server({ name: BRIDGE_SERVER_NAME, version: "1.0.0" }, { capabilities: { tools: {} } });
 
 	server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: tools.map(toMcpTool) }));
 
 	const seenIds = new Set<string>();
 	server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
-		const id = request.params._meta?.["claudecode/toolUseId"];
+		const id = identity === "bridge" ? randomUUID() : request.params._meta?.["claudecode/toolUseId"];
 		if (typeof id !== "string" || !id.trim() || seenIds.has(id)) {
 			const error = new McpError(ErrorCode.InvalidParams, MCP_IDENTITY_ERROR);
 			callbacks?.onError(error);
 			throw error;
 		}
 		if (!tools.some((tool) => tool.name === request.params.name)) {
-			const error = new McpError(ErrorCode.InvalidParams, "claude CLI requested an undeclared harness tool");
+			const client = identity === "claude-code" ? "claude CLI" : "The MCP client";
+			const error = new McpError(ErrorCode.InvalidParams, `${client} requested an undeclared harness tool`);
 			callbacks?.onError(error);
 			throw error;
 		}
@@ -196,17 +202,11 @@ function closeHttpServer(server: http.Server): Promise<void> {
 	});
 }
 
-function toMcpConfig(port: number, authorization: string): string {
-	const server = { type: "http", url: `http://${LOOPBACK_HOST}:${port}/mcp`, headers: { Authorization: authorization } };
-
-	return JSON.stringify({ mcpServers: { [BRIDGE_SERVER_NAME]: server } });
-}
-
-export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallbacks): Promise<ToolBridge> {
+export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallbacks, identity: CallIdentity = "claude-code"): Promise<ToolBridge> {
 	const authorization = `Bearer ${randomBytes(TOKEN_BYTES).toString("hex")}`;
 
 	const queue = new ToolCallQueue();
-	const mcpServer = createMcpServer(tools, queue, callbacks);
+	const mcpServer = createMcpServer(tools, queue, identity, callbacks);
 	const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
 	await mcpServer.connect(transport);
 
@@ -219,16 +219,18 @@ export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallback
 		throw error;
 	}
 
+	const url = `http://${LOOPBACK_HOST}:${port}/mcp`;
 	return {
-		mcpConfig: toMcpConfig(port, authorization),
+		mcpConfig: JSON.stringify({ mcpServers: { [BRIDGE_SERVER_NAME]: { type: "http", url, headers: { Authorization: authorization } } } }),
+		acpServer: { type: "http", name: BRIDGE_SERVER_NAME, url, headers: [{ name: "Authorization", value: authorization }] },
 		allowedTools: tools.map((tool) => `${MCP_TOOL_PREFIX}${tool.name}`),
 		waitForToolCalls: (count) => queue.waitFor(count),
 		resolveToolCall: (call, result) => queue.resolve(call, result),
 		getPendingToolCalls: () => queue.list(),
 		close: async () => {
 			queue.clear();
-			await mcpServer.close();
-			await closeHttpServer(httpServer);
+			try { await mcpServer.close(); }
+			finally { await closeHttpServer(httpServer); }
 		},
 	};
 }

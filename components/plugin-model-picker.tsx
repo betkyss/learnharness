@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { PluginModelPickerProps, PluginThinkingPickerProps } from "@/src/core";
-import { useModelCatalog } from "@/components/model-catalog";
+import { connectedModelEntry, useModelCatalog } from "@/components/model-catalog";
 import { ModelPickerPill } from "@/components/model-picker-pill";
-import { ModelMenuList, ThinkingMenuList } from "@/components/settings/model-menu";
+import { MODEL_MENU_CLASS, ModelMenuList, ThinkingMenuList } from "@/components/settings/model-menu";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { isInputShortcutScopeEligible } from "@/components/plugin-input-focus";
@@ -36,14 +36,45 @@ export function usePluginMenuDismiss(open: boolean, root: RefObject<HTMLElement 
 	}, [open, root, close, interactions]);
 }
 
-export function PluginModelPicker({ value, onChange, disabled, onError, commandRef }: PluginModelPickerProps & Extra) {
-	const { catalog, refresh } = useModelCatalog();
-	const root = useRef<HTMLDivElement>(null);
+/** Async plugin callbacks belong to the menu opening that initiated them.
+ * Closing/reopening while a save is in flight must not close the new menu. */
+function usePickerState(onError: Extra["onError"]) {
 	const [open, setOpen] = useState(false);
 	const [error, setError] = useState<string>();
-	const close = () => setOpen(false);
+	const [pending, setPending] = useState(false);
+	const busy = useRef(false);
+	const version = useRef(0);
+	const show = () => { version.current++; setError(undefined); setOpen(true); };
+	const close = () => { version.current++; setOpen(false); };
+	async function commit(change: () => void | Promise<void>, closeOnSuccess = true) {
+		if (busy.current) return;
+		const opening = version.current;
+		busy.current = true;
+		setPending(true);
+		setError(undefined);
+		try {
+			await change();
+			if (closeOnSuccess && opening === version.current) close();
+		} catch (error) {
+			if (opening === version.current) setError(error instanceof Error ? error.message : String(error));
+			onError?.(error);
+		} finally {
+			busy.current = false;
+			setPending(false);
+		}
+	}
+	return { open, error, pending, show, close, commit };
+}
+
+export function PluginModelPicker({ value, onChange, disabled, onError, commandRef, thinking }: PluginModelPickerProps & Extra & { thinking?: PluginThinkingPickerProps }) {
+	const { catalog, refresh } = useModelCatalog();
+	const root = useRef<HTMLDivElement>(null);
+	const { open, error, pending, show, close, commit } = usePickerState(onError);
+	// A plugin controls these values independently. Only expose reasoning
+	// when its callback owns this model coordinate.
+	const canPickLevel = thinking && !thinking.disabled && thinking.model?.provider === value?.provider && thinking.model?.id === value?.id;
 	const interactions = useInteractionLayers();
-	const invoke = () => { if (!disabled && isInputShortcutScopeEligible(root.current, interactions)) { setOpen(true); refresh(); } };
+	const invoke = () => { if (!disabled && isInputShortcutScopeEligible(root.current, interactions)) { if (!open) show(); refresh(); } };
 	usePluginMenuDismiss(open, root, close);
 	useEffect(() => {
 		if (commandRef) commandRef.current = { invoke };
@@ -54,31 +85,21 @@ export function PluginModelPicker({ value, onChange, disabled, onError, commandR
 		<ModelPickerPill disabled={disabled} aria-label="Model selector" aria-expanded={open} onClick={() => { if (open) close(); else invoke(); }}>
 			{value ? prettyModel(value.id) : "—"}
 		</ModelPickerPill>
-		{open && !disabled && <MenuShell anchorRef={root} preferredSide="up" testid="plugin-model-menu" onClose={() => { close(); return "closed"; }} menuClass="flex w-[22rem] flex-col rounded-xl border lh-menu-surface p-2 text-xs shadow-xl">
+		{open && !disabled && <MenuShell anchorRef={root} preferredSide="up" testid="plugin-model-menu" pending={pending} onClose={() => { close(); return "closed"; }} menuClass={MODEL_MENU_CLASS}>
 			{error && <div role="alert" className="text-destructive">{error}</div>}
-			<ModelMenuList models={catalog?.models} effectiveId={value?.id} effectiveProvider={value?.provider} onPick={(model) => {
-				setError(undefined);
-				Promise.resolve().then(() => onChange({ provider: model.provider, id: model.id })).then(close).catch((error: unknown) => {
-					setError(error instanceof Error ? error.message : String(error)); onError?.(error);
-				});
-			}} />
+			<ModelMenuList models={catalog?.models} providers={catalog?.providers} effectiveId={value?.id} effectiveProvider={value?.provider}
+				disabled={pending} onPick={model => commit(() => onChange({ provider: model.provider, id: model.id }), !thinking)}
+				reasoning={canPickLevel ? { effectiveLevel: thinking.value, onPick: (_, level) => commit(() => thinking.onChange(level), true) } : undefined} />
 		</MenuShell>}
 	</div>;
 }
 
 export function PluginThinkingPicker({ model, value, onChange, disabled, onError, commandRef }: PluginThinkingPickerProps & Extra) {
 	const { catalog } = useModelCatalog();
-	const levels = catalog?.models.find((entry) => entry.id === model?.id && entry.provider === model?.provider)?.supportedLevels ?? [];
+	const levels = connectedModelEntry(catalog, model)?.supportedLevels ?? [];
 	const root = useRef<HTMLDivElement>(null);
-	const [open, setOpen] = useState(false);
-	const [error, setError] = useState<string>();
-	const close = () => setOpen(false);
-	const pick = (level: ThinkingLevel) => {
-		setError(undefined);
-		Promise.resolve().then(() => onChange(level)).then(close).catch((error: unknown) => {
-			setError(error instanceof Error ? error.message : String(error)); onError?.(error);
-		});
-	};
+	const { open, error, pending, show, close, commit } = usePickerState(onError);
+	const pick = (level: ThinkingLevel) => commit(() => onChange(level));
 	const interactions = useInteractionLayers();
 	const cycle = () => {
 		if (disabled || levels.length === 0 || !isInputShortcutScopeEligible(root.current, interactions)) return;
@@ -92,11 +113,11 @@ export function PluginThinkingPicker({ model, value, onChange, disabled, onError
 		return () => { off?.(); if (commandRef) commandRef.current = null; };
 	});
 	return <div ref={root} className="relative inline-flex" data-plugin-thinking-picker="">
-		<ModelPickerPill disabled={disabled || !model} aria-label="Thinking" aria-expanded={open} onClick={() => setOpen(!open)}>
+		<ModelPickerPill disabled={disabled || !model} aria-label="Thinking" aria-expanded={open} onClick={open ? close : show}>
 			{value === undefined ? "—" : THINKING_LABEL[value] ?? value}
 		</ModelPickerPill>
-		{open && !disabled && <MenuShell anchorRef={root} preferredSide="up" testid="plugin-thinking-menu" onClose={() => { close(); return "closed"; }} menuClass="flex w-44 flex-col gap-0.5 rounded-xl border lh-menu-surface p-2 text-xs shadow-xl">
-			<ThinkingMenuList levels={levels} effectiveLevel={value} onPick={(level) => pick(level as ThinkingLevel)} empty={catalog ? "No thinking levels." : "Loading…"} />
+		{open && !disabled && <MenuShell anchorRef={root} preferredSide="up" testid="plugin-thinking-menu" pending={pending} onClose={() => { close(); return "closed"; }} menuClass="flex w-44 flex-col gap-0.5 rounded-xl border lh-menu-surface p-2 text-xs shadow-xl">
+			<ThinkingMenuList levels={levels} effectiveLevel={value} disabled={pending} onPick={(level) => pick(level as ThinkingLevel)} empty={catalog ? "No thinking levels." : "Loading…"} />
 			{error && <div role="alert" className="text-destructive">{error}</div>}
 		</MenuShell>}
 	</div>;

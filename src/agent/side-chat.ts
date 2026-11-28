@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 /**
  * The SIDE-QUESTION model call: #487's tool-less streamed generation,
  * using the session's conversation model. No agent loop, no tools, and no
@@ -115,7 +116,8 @@ export async function streamSideAnswer(opts: {
 	// OpenCode Go rejects requests without `x-opencode-session`; pi-ai derives
 	// it from this option. Claude Code treats it as a live process to resume,
 	// which a side question must never do.
-	const sessionId = opts.chatId && opts.engine.model.provider !== CLAUDE_CODE_PROVIDER ? opts.chatId : undefined;
+	const liveCli = opts.engine.model.provider === CLAUDE_CODE_PROVIDER || opts.engine.model.provider === ANTIGRAVITY_PROVIDER;
+	const sessionId = !liveCli ? opts.chatId : undefined;
 	try {
 		const stream = backgroundCaptureStream(opts.engine.streamFn, capture)(opts.engine.model, normalizeContext({ systemPrompt: opts.instructions, messages, tools: [] }), {
 			signal: opts.signal,

@@ -174,6 +174,27 @@ describe("setup polish interactions", () => {
 		assert.equal(closed, 0);
 	});
 
+	it("phone setup walks provider, model and thinking steps, and Escape dismisses only the open picker", async t => {
+		const originalWidth = window.innerWidth;
+		Object.assign(window, { innerWidth: 390 });
+		t.after(() => { Object.assign(window, { innerWidth: originalWidth }); });
+		await mount({ keyed: true });
+		await click(element('[data-testid="setup-trigger-strong"]'));
+		const menu = element('[data-testid="setup-menu-strong"]');
+		assert.equal(menu.querySelector('[data-testid="model-search"]'), null);
+		await click(element('[data-testid="model-provider-openrouter"]'));
+		assert.equal(menu.querySelector('[data-testid="thinking-option-off"]'), null);
+		await click(element('[data-testid="model-option-fixture-text"]'));
+		assert.equal(menu.querySelector('[data-testid="model-search"]'), null);
+		await click(element('[data-testid="thinking-option-off"]'));
+		assert.equal(document.querySelector('[data-testid="setup-menu-strong"]'), null);
+		assert.equal(element('[data-testid="setup-thinking-strong"]').textContent?.trim(), "off▾");
+		await click(element('[data-testid="setup-trigger-strong"]'));
+		await escape();
+		assert.equal(document.querySelector('[data-testid="setup-menu-strong"]'), null);
+		assert.equal(closed, 0);
+	});
+
 	it("the vision slot filters out built-in text-only models (image-capable or custom only)", async () => {
 		await mount({ keyed: true });
 		await click(element('[data-testid="setup-trigger-vision"]'));

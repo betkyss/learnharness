@@ -133,7 +133,10 @@ export function resolveSideQuestionSpec(chat: ChatSettings | undefined, record: 
 	const override = record?.agent?.models?.sideQuestion;
 	const model = override?.model ?? (conversation ? { provider: conversation.provider, id: conversation.id } : undefined);
 	if (!model) return null;
-	return { provider: model.provider, id: model.id, thinkingLevel: override?.thinkingLevel ?? conversation?.thinkingLevel };
+	const preference = override?.speed ?? conversation?.speed;
+	const speed = preference === undefined ? undefined : resolveModelSpeed(model.provider, model.id, preference);
+	return { provider: model.provider, id: model.id, thinkingLevel: override?.thinkingLevel ?? conversation?.thinkingLevel,
+		...(speed === undefined ? {} : { speed }) };
 }
 
 /** Full-chain resolution for ANY role (BYOK, owner 2026-09-22):

@@ -55,6 +55,8 @@ import {
 import { authStore } from "../store/auth.ts";
 import { isSubscriptionProvider, subscriptionConnected } from "../agent/subscription-connections.ts";
 import { customProviderAvailable, installCustomProviderSource } from "./custom-provider.ts";
+import { configureAntigravityConnection } from "../agent/antigravity-admission.ts";
+import { antigravityModels, antigravityConnected, antigravityBackgroundAllowed, antigravityAuthRequired } from "./antigravity-connection.ts";
 import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { CUSTOM_AUTH_BINDING } from "../core/custom-provider-auth.ts";
@@ -248,3 +250,4 @@ export function deleteKey(id: string): AuthKeyStatus {
 // imported by every route/handler path that touches keys).
 initAuthEnv();
 installCustomProviderSource();
+configureAntigravityConnection({ models: antigravityModels, connected: antigravityConnected, backgroundAllowed: antigravityBackgroundAllowed, authRequired: antigravityAuthRequired });

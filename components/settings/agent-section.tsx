@@ -5,23 +5,10 @@
  * switches — three GROUPS (owner, 2026-09-20: clear separation — Models /
  * Tools / System prompts).
  *
- * Model slots (model-slots wave, 2026-09-20, owner ruling: SLOTS ONLY —
- * the six per-role rows disappeared; per-role overrides remain in the
- * schema for a future advanced surface): Strong = Prober + Teacher, Cheap
- * = the five workhorse roles, Vision = Visual maker + PDF reader. Each
- * slot row carries the shared dropdown (fuzzy search, arrow-walk, Enter
- * pick — ModelMenuList/ThinkingMenuList from ./model-menu.tsx) over the
- * FEDERATED catalog (/api/models serves only keyed providers, fresh per
- * call — saving a key in Providers immediately widens this picker). The
- * vision slot filters to image-capable models (Model.input). The slots
- * live in the `models` settings section (PUT /api/settings/models — slot
- * pins are engine-level, not per-chat); the rest of the section writes
- * the `agent` section as before. Resolution per tier: slot override →
- * factory pin (GET /api/models' `slots` — resolved, cannot drift from
- * what runs). The Default row clears the slot override; a stored id stays
- * VISIBLE even when its provider's key lapsed out of the catalog — a
- * trigger showing "Default" over a live override would lie about the
- * record.
+ * Settings stores the three slot pins in `models`. Advanced settings
+ * also edits the individual role overrides in `agent.models`. Each menu
+ * gets its provider roster and supported thinking levels from /api/models.
+ * Saved model coordinates remain visible when a provider disconnects.
  *
  * Search engine (search wave, 2026-09-20, owner: no default — an engine
  * is live iff its key is present; with a key the engine AUTO-activates,
@@ -50,14 +37,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CacheRetention } from "@earendil-works/pi-ai";
 import { SpeedControl } from "./speed-menu";
-import { BACKGROUND_MODEL_ROLES, ROLE_SLOT, resolveModelSpec, resolveModelSpeed, type BackgroundModelRole } from "@/src/core";
+import { resolveModelSpeed } from "@/src/core";
 import { CacheRetentionMenu, cacheRetentionLabel } from "./cache-retention-menu.tsx";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { useSettingsSaved } from "@/components/settings-signal";
-import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
+import { populateLevel, supportedThinkingLevel } from "@/components/thinking-default";
 import { RefreshCw } from "lucide-react";
-import { refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
+import { connectedModelEntry, refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
 import type { ModelCatalogRefreshOutcome } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
@@ -81,9 +68,10 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { prettyModel } from "@/components/usage-format";
 import { cn } from "@/lib/utils";
 import { SettingsGroup, SettingsRow, SettingsMenuTrigger, SettingsSegmentedControl, Toggle, CommitInput } from "./controls.tsx";
-import { ModelMenuList, ThinkingMenuList } from "./model-menu";
+import { MODEL_MENU_CLASS, ModelMenuList, ThinkingMenuList } from "./model-menu";
 import { ChatGPTBackgroundAccess } from "./chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess } from "./subscription-connections";
+import { RoleModelSettings, type RoleMenu } from "./role-model-settings";
 
 /** One slot's display identity — the tier's roster as the row hint rides
  *  with the resolved default (owner: the hint ALWAYS names the default). */
@@ -125,7 +113,10 @@ function ModelCatalogRefreshRow() {
 	</SettingsRow>;
 }
 
-const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+type AgentSectionMenu =
+	| { target: ModelSlotName; kind: "model" | "thinking" | "cache" }
+	| RoleMenu
+	| { target: "search"; kind: "engine" };
 
 /** SegmentInfo as GET /api/settings/prompts returns it. */
 interface SegmentInfo {
@@ -348,6 +339,7 @@ function MenuTrigger({
 			aria-label={ariaLabel}
 			aria-expanded={open}
 			data-testid={testid}
+			aria-disabled={disabled || undefined}
 			onClick={() => {
 				if (!disabled) onClick();
 			}}
@@ -367,6 +359,7 @@ function MenuTrigger({
 export function AgentSection({
 	agent,
 	fileAccessError,
+	writeErrorShown = false,
 	models,
 	graph,
 	compaction,
@@ -377,6 +370,7 @@ export function AgentSection({
 }: {
 	agent: AgentSettings | undefined;
 	fileAccessError?: string | null;
+	writeErrorShown?: boolean;
 	/** The `models` section (slot pins — engine-level, PUT /api/settings/models). */
 	models: ModelsSettings | undefined;
 	/** The `graph` section — READ ONLY here: the graphTools row composes its
@@ -391,13 +385,12 @@ export function AgentSection({
 	/** Order the override DELETE against Settings' full-record acknowledgements. */
 	onDeletePromptOverride?: (path: string, remove: () => Promise<boolean>) => Promise<PromptDeleteOutcome>;
 	/** Writes the composed models section (slots — replace-PUT discipline). */
-	onModelsChange: (next: ModelsSettings) => void;
+	onModelsChange: (next: ModelsSettings, confirms?: (stored: ModelsSettings) => boolean) => void | boolean | Promise<boolean>;
 	/** Writes the whole compaction section (replace-PUT discipline). */
 	onCompactionChange: (next: CompactionSettings) => boolean | Promise<boolean>;
 }) {
 	const { catalog: body, failed: catalogFailed, refresh: refreshCatalog } = useModelCatalog();
 	const catalog = body?.models;
-	const slots = body?.slots;
 	/** The live search state (/api/search) — the row's reason line. */
 	const [folderInput, setFolderInput] = useState("");
 	const [folderError, setFolderError] = useState<string | null>(null);
@@ -416,11 +409,38 @@ export function AgentSection({
 	const [switchError, setSwitchError] = useState<string | null>(null);
 	/** One open dropdown for the whole section: which slot (or the search
 	 *  row), which kind. */
-	const [openMenu, setOpenMenu] = useState<{ target: ModelSlotName | "search"; kind: "model" | "thinking" | "engine" | "cache" } | null>(null);
+	const [openMenu, setOpenMenu] = useState<AgentSectionMenu | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
+	const [modelSaving, setModelSaving] = useState(false);
+	const modelWriteInFlight = useRef(false);
+	const [modelWriteError, setModelWriteError] = useState<string | null>(null);
 	const [workerConcurrencyError, setWorkerConcurrencyError] = useState<string | null>(null);
-	const menuAnchorRef = useRef<HTMLSpanElement>(null);
+	const menuAnchorRef = useRef<HTMLDivElement>(null);
 	const interactions = useInteractionLayers();
+
+	// Each settings PUT replaces a whole section. Wait for its canonical
+	// record before composing the next model, level, speed or retention edit.
+	async function saveModelChoice(write: () => void | boolean | Promise<boolean>, dismiss = false) {
+		if (modelWriteInFlight.current) return;
+		modelWriteInFlight.current = true;
+		setModelSaving(true);
+		setModelWriteError(null);
+		try {
+			const saved = await write();
+			if (saved === false) setModelWriteError(current => current ?? "Could not save this model setting. Try again.");
+			else if (dismiss) setOpenMenu(current => current === openMenu ? null : current);
+		} catch (error) {
+			setModelWriteError(error instanceof Error ? error.message : "Could not save model settings.");
+		} finally {
+			modelWriteInFlight.current = false;
+			setModelSaving(false);
+		}
+	}
+
+	function confirmedModelChoice(matches: boolean) {
+		if (!matches) setModelWriteError("The server saved a different model setting. Check the selection and try again.");
+		return matches;
+	}
 
 	const refreshSearch = () =>
 		fetch("/api/search")
@@ -493,7 +513,8 @@ export function AgentSection({
 	useEffect(() => {
 		if (openMenu === null) return;
 		const onPointerDown = (e: PointerEvent) => {
-			const testid = openMenu.target === "search" ? "search-engine-menu" : `slot-${openMenu.kind}-menu-${openMenu.target}`;
+			const testid = openMenu.kind === "engine" ? "search-engine-menu" :
+				openMenu.kind === "role-model" || openMenu.kind === "role-thinking" ? `${openMenu.kind}-menu-${openMenu.target}` : `slot-${openMenu.kind}-menu-${openMenu.target}`;
 			if (!interactions.isElementEligible(document.querySelector<HTMLElement>(`[data-testid="${testid}"]`))) return;
 			const target = e.target as Node;
 			if (menuAnchorRef.current?.contains(target)) return;
@@ -613,24 +634,24 @@ export function AgentSection({
 					className="mb-1 self-start text-xs text-muted-foreground hover:text-foreground"
 				>{advancedModels ? "Hide advanced settings" : "Show advanced settings"}</button>
 				{catalogFailed && <p role="alert" className="text-xs text-error">Model catalog could not be loaded. Check the connection and retry. <button type="button" className="underline" onClick={refreshCatalog}>Retry</button></p>}
+				{modelWriteError && !writeErrorShown && <p role="alert" className="text-xs text-error">{modelWriteError}</p>}
 				{MODEL_SLOTS.map((slot) => {
 					const override = models?.[slot];
-					const modelId = override?.model?.id ?? "";
-					const provider = override?.model?.provider ?? "";
-					const thinking = override?.thinkingLevel ?? "";
-					// The tier's resolved pin is machinery only now (owner, fix
-					// wave): the UI never names the factory fallback — the hint
-					// carries the roster, the triggers read "—" when unpicked — but
-					// the pin still governs the thinking level LIST when no override
-					// names a model to read levels from.
-					const pin = slots?.[slot];
-					// The model whose levels govern the thinking list: the
-					// override, else the resolved pin (when it's in the federated
-					// catalog); the standard ladder as the last fallback.
-					const coord = override?.model ?? pin?.model;
-					const chosen = coord ? catalog?.find((m) => m.id === coord.id && m.provider === coord.provider) : undefined;
-					const levels = chosen ? chosen.supportedLevels : THINKING_LEVELS;
+					const coord = override?.model;
+					const modelId = coord?.id ?? "";
+					const provider = coord?.provider ?? "";
+					const thinking = override?.thinkingLevel;
+					const chosen = connectedModelEntry(body, coord);
+					const levels = chosen?.supportedLevels ?? [];
+					const effectiveLevel = chosen ? supportedThinkingLevel(thinking, levels) : thinking;
 					const thisMenuOpen = openMenu?.target === slot ? openMenu.kind : null;
+					const saveSlot = (next: ModelsSettings, dismiss = false, confirmLevel = false) =>
+						void saveModelChoice(() => onModelsChange(next, stored => {
+							const expected = next[slot];
+							const actual = stored[slot];
+							return confirmedModelChoice(actual?.model?.provider === expected?.model?.provider && actual?.model?.id === expected?.model?.id
+								&& (!confirmLevel || actual?.thinkingLevel === expected?.thinkingLevel));
+						}), dismiss);
 					return (
 						<SettingsRow
 							key={slot}
@@ -638,9 +659,7 @@ export function AgentSection({
 							hint={SLOT_META[slot].roster}
 							testid={`slot-row-${slot}`}
 						>
-							{/* The anchor for the outside-click contract is the
-							    span holding BOTH triggers of the open menu. */}
-							<span
+							<div
 								ref={thisMenuOpen ? menuAnchorRef : undefined}
 								className={`relative flex min-w-0 max-w-full flex-wrap items-center gap-2 `}
 								onKeyDown={(event) => {
@@ -665,22 +684,25 @@ export function AgentSection({
 									// Legacy display (chunk 2 item 4): no stored level + a known
 									// model → the RESOLVED level (the ordering's first supported —
 									// what the engine build runs). Display-only until a pick writes.
-									value={thinking || (chosen ? defaultOrderLevel(levels) : "")}
+									value={effectiveLevel ?? ""}
 									emptyLabel="Thinking"
 									ariaLabel={`${SLOT_META[slot].label} thinking`}
 									testid={`slot-thinking-${slot}`}
 									open={thisMenuOpen === "thinking"}
+									disabled={levels.length === 0}
 									onClick={() => setOpenMenu(thisMenuOpen === "thinking" ? null : { target: slot, kind: "thinking" })}
 									widthClass="w-20"
 								/>
-								<SpeedControl provider={coord?.provider} modelId={coord?.id} value={override?.speed} testid={`slot-speed-${slot}`} onOpen={() => setOpenMenu(null)} onPick={(speed) => onModelsChange({ ...models, [slot]: { ...override, speed } })} />
+								<fieldset className="contents" disabled={modelSaving}>
+									<SpeedControl provider={coord?.provider} modelId={coord?.id} value={override?.speed} testid={`slot-speed-${slot}`} onOpen={() => setOpenMenu(null)} onPick={(speed) => saveSlot({ ...models, [slot]: { ...override, speed } })} />
+								</fieldset>
 								{advancedModels && <MenuTrigger
 									value={cacheRetentionLabel(override?.cacheRetention)}
 									emptyLabel="Cache: default"
 									ariaLabel={`${SLOT_META[slot].label} cache retention`}
 									testid={`slot-cache-${slot}`}
 									open={thisMenuOpen === "cache"}
-									disabled={!override?.model}
+									disabled={!override?.model || modelSaving}
 									onClick={() => setOpenMenu(thisMenuOpen === "cache" ? null : { target: slot, kind: "cache" })}
 									widthClass="w-40"
 								/>}
@@ -688,64 +710,60 @@ export function AgentSection({
 									preferredSide="down"
 									anchorTestid={`slot-cache-${slot}`}
 									testid={`slot-cache-menu-${slot}`}
+									pending={modelSaving}
 									onClose={() => { setOpenMenu(null); return "closed"; }}
 									menuClass="flex w-80 flex-col gap-0.5 rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 								>
-									<CacheRetentionMenu value={override?.cacheRetention} onPick={(value) => {
-										onModelsChange(composeSlotCacheRetention(models, slot, value));
-										setOpenMenu(null);
-									}} />
+									<fieldset className="contents" disabled={modelSaving}>
+										<CacheRetentionMenu value={override?.cacheRetention} onPick={value => saveSlot(composeSlotCacheRetention(models, slot, value), true)} />
+									</fieldset>
 								</MenuShell>}
 								{thisMenuOpen === "model" && (
 									<MenuShell
 										preferredSide="down"
-											anchorTestid={`slot-model-${slot}`}
+										anchorTestid={`slot-model-${slot}`}
 										testid={`slot-model-menu-${slot}`}
+										pending={modelSaving}
 										onClose={() => { setOpenMenu(null); return "closed"; }}
-										menuClass="flex w-[22rem] flex-col rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
+										menuClass={MODEL_MENU_CLASS}
 									>
 										<ModelMenuList
-											models={catalog ?? undefined}
-											effectiveId={modelId}
-											effectiveProvider={provider}
+											models={catalog}
+											providers={body?.providers}
+											effectiveId={coord?.id}
+											effectiveProvider={coord?.provider}
+											disabled={modelSaving}
 											vision={slot === "vision"}
 											onPick={(entry) => {
-												// Auto-populate (chunk 2, owner: "populate everywhere"): the
-												// fresh pick writes a level — the stored one rides as-is
-												// (the write clamps server-side), else the ordering's level.
-												const next = populateLevel(thinking || undefined, entry.supportedLevels);
-												onModelsChange(composeSlotModel(models, slot, entry.provider, entry.id, next));
-												setOpenMenu(null);
+												const next = populateLevel(thinking, entry.supportedLevels);
+												saveSlot(composeSlotModel(models, slot, entry.provider, entry.id, next));
 											}}
-											footer={
-												catalog && catalog.length === 0
-													? "No models — add a provider key in Providers"
-													: "Runs every agent of this tier"
-											}
+											reasoning={{
+												effectiveLevel,
+												onPick: (entry, level) => saveSlot(composeSlotModel(models, slot, entry.provider, entry.id, level), true, true),
+											}}
+											footer={catalog?.length === 0 ? "Connect a model provider in Providers." : undefined}
 										/>
 									</MenuShell>
 								)}
 								{thisMenuOpen === "thinking" && (
 									<MenuShell
 										preferredSide="down"
-											anchorTestid={`slot-thinking-${slot}`}
+										anchorTestid={`slot-thinking-${slot}`}
 										testid={`slot-thinking-menu-${slot}`}
+										pending={modelSaving}
 										onClose={() => { setOpenMenu(null); return "closed"; }}
 										menuClass="flex w-44 flex-col gap-0.5 rounded-xl border border-border lh-menu-surface p-2 text-xs shadow-xl"
 									>
 										<ThinkingMenuList
-											levels={levels.map(String)}
-											// The ✓ sits on the RESOLVED level for legacy unset records —
-											// the same one the trigger shows.
-											effectiveLevel={thinking || (chosen ? defaultOrderLevel(levels) : undefined)}
-											onPick={(level) => {
-												onModelsChange(composeSlotModel(models, slot, provider, modelId, level));
-												setOpenMenu(null);
-											}}
+											levels={levels}
+											effectiveLevel={effectiveLevel}
+											disabled={modelSaving}
+											onPick={level => saveSlot(composeSlotModel(models, slot, provider, modelId, level), true, true)}
 										/>
 									</MenuShell>
 								)}
-							</span>
+							</div>
 						</SettingsRow>
 					);
 				})}
@@ -786,23 +804,13 @@ export function AgentSection({
 				</SettingsRow>
 			</SettingsGroup>
 
-			{BACKGROUND_MODEL_ROLES.some(role => resolveModelSpec(role, agent?.models?.[role], models)?.provider === "chatgpt") && <SettingsGroup label="Worker speeds" testid="group-worker-speeds">
-				{BACKGROUND_MODEL_ROLES.map(role => {
-					const spec = resolveModelSpec(role, agent?.models?.[role], models);
-					if (spec?.provider !== "chatgpt") return null;
-					const slot = ROLE_SLOT[role];
-					const names: Record<BackgroundModelRole, string> = { researcher: "Researcher", demoBuilder: "Demo builder", visualMaker: "Visual maker", extractor: "Extractor", auditor: "Auditor", pdfReader: "PDF reader", sideQuestion: "Side questions" };
-					return <SettingsRow key={role} label={names[role]} hint={prettyModel(spec.id)} testid={`role-row-${role}`}>
-						<SpeedControl provider={spec.provider} modelId={spec.id} value={agent?.models?.[role]?.speed} inherited={models?.[slot]?.speed} inheritLabel={SLOT_META[slot].label} testid={`role-speed-${role}`} onOpen={() => setOpenMenu(null)} onPick={(speed) => {
-							const overrides = { ...agent?.models };
-							const next = { ...overrides[role] };
-							if (speed === undefined) delete next.speed; else next.speed = speed;
-							if (Object.keys(next).length) overrides[role] = next; else delete overrides[role];
-							onSectionChange({ ...agent, models: overrides });
-						}} />
-					</SettingsRow>;
-				})}
-			</SettingsGroup>}
+			<RoleModelSettings
+				agent={agent} models={models} catalog={body} advanced={advancedModels}
+				menu={openMenu?.kind === "role-model" || openMenu?.kind === "role-thinking" ? openMenu : undefined}
+				onOpen={next => setOpenMenu(next ?? null)}
+				anchorRef={menuAnchorRef} saving={modelSaving}
+				onChange={(next, dismiss, confirms) => void saveModelChoice(() => onSectionChange(next, stored => confirmedModelChoice(confirms(stored))), dismiss)}
+			/>
 
 			<SettingsGroup label="Tools" testid="group-tools">
 				{/* The prober's graph tools (wave 7, owner ruling 2026-09-23):
@@ -914,7 +922,7 @@ export function AgentSection({
 							testid="search-engine-row"
 							dimmed={!anyKey}
 						>
-							<span ref={open ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
+							<div ref={open ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
 								<MenuTrigger
 									value={SEARCH_ENGINES.find(({ id }) => id === engine)?.label ?? ""}
 									emptyLabel="Automatic"
@@ -945,7 +953,7 @@ export function AgentSection({
 										)}
 									</MenuShell>
 								)}
-							</span>
+							</div>
 						</SettingsRow>
 					);
 				})()}

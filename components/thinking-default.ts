@@ -40,6 +40,18 @@ export function defaultOrderLevel(supported: readonly ThinkingLevel[]): Thinking
 	return supported[0] ?? "off";
 }
 
+const levelOrder: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** Pi's clampThinkingLevel over the levels in the catalog DTO. An explicit
+ * preference rounds up to a supported level, then down if none is higher. */
+export function supportedThinkingLevel(preference: ThinkingLevel | undefined, supported: readonly ThinkingLevel[]): ThinkingLevel {
+	if (preference === undefined) return defaultOrderLevel(supported);
+	if (supported.includes(preference)) return preference;
+	const available = levelOrder.filter(level => supported.includes(level));
+	const requested = levelOrder.indexOf(preference);
+	return available.find(level => levelOrder.indexOf(level) >= requested) ?? available.at(-1) ?? "off";
+}
+
 /** An EXPLICIT level always rides — even when the fresh pick's model
  *  doesn't support it: the WRITE clamps it to the nearest supported level
  *  server-side (Platform's interlude bd68486 — the owner's swap-400 case

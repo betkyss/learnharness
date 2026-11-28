@@ -38,6 +38,7 @@ import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
 	CURRENT_SETTINGS_VERSION,
+	type AgentSettings,
 	type AppearanceSettings,
 	type CompactionSettings,
 	type GraphSettings,
@@ -88,6 +89,7 @@ interface SettingsWriteOrder {
 	record?: UserSettings;
 	fileAccessError?: string | null;
 	pendingWrites: number;
+	agentWrite?: Promise<{ accepted: boolean; agent: AgentSettings }>;
 	promptDeletion?: Promise<void>;
 	listeners: Set<(record: UserSettings, fileAccessError: string | null) => void>;
 }
@@ -97,6 +99,23 @@ function settingsCompletion() {
 	let resolve!: () => void;
 	const promise = new Promise<void>(done => { resolve = done; });
 	return { promise, resolve };
+}
+
+/** Reapply the fields the user edited to the last acknowledged agent section.
+ * A model's provider and id form one value. Role overrides and tool toggles
+ * can change independently while a preceding PUT is awaiting a response. */
+function applyAgentEdit(confirmed: object, before: object, next: object): Record<string, unknown> {
+	const result: Record<string, unknown> = { ...confirmed };
+	for (const key of new Set([...Object.keys(before), ...Object.keys(next)])) {
+		const previous = Reflect.get(before, key);
+		const value = Reflect.get(next, key);
+		if (value === previous) continue;
+		if (value === undefined) delete result[key];
+		else if (key !== "model" && value !== null && typeof value === "object" && !Array.isArray(value)) {
+			result[key] = applyAgentEdit(Reflect.get(confirmed, key) ?? {}, previous ?? {}, value);
+		} else result[key] = value;
+	}
+	return result;
 }
 const WriteOrderContext = createContext<RefObject<SettingsWriteOrder> | null>(null);
 
@@ -376,11 +395,32 @@ export function SettingsDialogBody({
 		[onAppearanceChange, writeOrder],
 	);
 
+	async function writeAgent(next: AgentSettings, confirms?: (stored: AgentSettings) => boolean) {
+		const authority = writeOrder.current;
+		const previous = authority.agentWrite;
+		const before = record?.agent ?? {};
+		async function persist() {
+			const prior = previous && await previous;
+			while (authority.promptDeletion) await authority.promptDeletion;
+			const current = prior?.agent ?? (authority.record ? authority.record.agent ?? {} : before);
+			let acknowledged = current;
+			const accepted = await write("agent", applyAgentEdit(current, before, next), stored => {
+				acknowledged = stored.agent ?? {};
+				return confirms?.(acknowledged) ?? true;
+			});
+			return { accepted, agent: acknowledged };
+		}
+		const pending = persist();
+		authority.agentWrite = pending;
+		try { return (await pending).accepted; }
+		finally { if (authority.agentWrite === pending) delete authority.agentWrite; }
+	}
+
 	async function deletePromptOverride(path: string, remove: () => Promise<boolean>) {
 		const authority = writeOrder.current;
 		// DELETE only acknowledges a key removal. Don't patch a mirror that
 		// hasn't seen preceding full-record ACKs, and never queue a delete.
-		if (authority.promptDeletion || authority.pendingWrites) return "settings-busy" as const;
+		if (authority.promptDeletion || authority.pendingWrites || authority.agentWrite) return "settings-busy" as const;
 		const settled = settingsCompletion();
 		authority.promptDeletion = settled.promise;
 		try {
@@ -545,15 +585,12 @@ export function SettingsDialogBody({
 									<AgentSection
 										agent={record.agent}
 										fileAccessError={fileAccessError}
+										writeErrorShown={Boolean(error)}
 										models={record.models}
 										graph={record.graph}
 										compaction={record.compaction}
-										onModelsChange={(next: ModelsSettings) =>
-											void write("models", next)
-										}
-										onSectionChange={(next, confirms) =>
-											write("agent", next, confirms && (stored => confirms(stored.agent ?? {})))
-										}
+										onModelsChange={(next: ModelsSettings, confirms) => write("models", next, confirms && (stored => confirms(stored.models ?? {})))}
+										onSectionChange={writeAgent}
 										onDeletePromptOverride={deletePromptOverride}
 										onCompactionChange={(next: CompactionSettings) =>
 											write("compaction", next)

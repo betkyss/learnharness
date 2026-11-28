@@ -1,111 +1,41 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Hint } from "./ui/hint";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SearchIcon, SparklesIcon, XIcon } from "lucide-react";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SparklesIcon, XIcon } from "lucide-react";
 import {
 	CLAUDE_CODE_PROVIDER,
-	fuzzyScore,
 	resolveModelSpeed,
 	sessionCacheHitRate,
 	subscriptionLabel,
 	subscriptionLabels,
 	supportedModelSpeeds,
 	type cliContextWindowOf,
-	type ModelCatalogEntry,
-	type ModelSpeed,
 	type SessionPricing,
 	type TurnUsage,
 } from "@/src/core";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInputShortcutScopeEligible } from "./plugin-input-focus";
 import { DockSettingsContext } from "./dock-input-controls";
-import { formatProviderName } from "./model-catalog";
-import { SessionModelMenu } from "./session-model-menu";
+import { SessionModelMenu, type SessionMenuProps } from "./session-model-menu";
+import { cycleModelPickerFocus, useMenuSaveFocus, walkMenuButtons } from "./menu-keyboard";
+import { ModelMenuList, type ModelMenuProps } from "./settings/model-menu";
+import { useNarrowViewport } from "./use-narrow-viewport";
 import { HostDialog } from "@/components/host-dialog";
 import { catalogLimits, useSessionModelState, type DraftModelSelection } from "@/components/model-picker";
 import { contextLimitForModel, formatContextMeasurement } from "@/components/stats-bar";
-import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
+import { formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { THINKING_LABEL } from "@/components/thinking-default";
 import { SPEED_LABEL } from "@/components/settings/speed-menu";
 
 export { formatProviderName } from "./model-catalog";
 
-function modelPriceSummary(m: ModelCatalogEntry): string {
-	if (m.provider === CLAUDE_CODE_PROVIDER) return "CLI";
-	const sub = subscriptionLabel(`${m.provider}:${m.id}`);
-	if (sub) return sub;
-	if (!m.cost) return "Unpriced";
-	const fmt = (n: number) => `$${n < 1 ? n.toFixed(2).replace(/0$/, "") : n.toFixed(2)}`;
-	return `${fmt(m.cost.input)}/${fmt(m.cost.output)}`;
-}
-
-export interface ProviderModelGroup {
-	provider: string;
-	label: string;
-	models: ModelCatalogEntry[];
-}
-
-/** Filter and group catalog models by provider for the T3-Code-style fullscreen mobile sheet. */
-export function groupModelsByProvider(
-	models: readonly ModelCatalogEntry[] | undefined,
-	query: string,
-	activeProvider?: string,
-): ProviderModelGroup[] {
-	if (!models || models.length === 0) return [];
-	const trimmed = query.trim();
-	const filtered = trimmed
-		? models
-				.map((m) => ({
-					model: m,
-					score: fuzzyScore(trimmed, m.name, m.id, m.provider, formatProviderName(m.provider)),
-				}))
-				.filter((item): item is { model: ModelCatalogEntry; score: number } => item.score !== null)
-				.sort((a, b) => b.score - a.score || a.model.id.localeCompare(b.model.id))
-				.map((item) => item.model)
-		: [...models].sort((a, b) => a.id.localeCompare(b.id));
-
-	const byProvider = new Map<string, ModelCatalogEntry[]>();
-	for (const m of filtered) {
-		const bucket = byProvider.get(m.provider) ?? [];
-		bucket.push(m);
-		byProvider.set(m.provider, bucket);
-	}
-
-	const groups: ProviderModelGroup[] = Array.from(byProvider.entries()).map(([provider, list]) => ({
-		provider,
-		label: formatProviderName(provider),
-		models: list,
-	}));
-
-	groups.sort((a, b) => {
-		if (activeProvider && a.provider === activeProvider && b.provider !== activeProvider) return -1;
-		if (activeProvider && b.provider === activeProvider && a.provider !== activeProvider) return 1;
-		return a.label.localeCompare(b.label);
-	});
-	return groups;
-}
-
-export interface MobileSessionSheetBodyProps {
-	strongOption?: { modelName: string; selected: boolean; onPick: () => void };
-	chatId?: string;
+export interface MobileSessionSheetBodyProps extends SessionMenuProps {
 	title?: string;
-	models: readonly ModelCatalogEntry[] | undefined;
-	effectiveId: string | undefined;
-	effectiveProvider: string | undefined;
-	effectiveLevel: ThinkingLevel | undefined;
-	levels: readonly string[];
-	speedValue: ModelSpeed | undefined;
-	inheritedSpeed: ModelSpeed | undefined;
-	error: string | null;
 	turns: readonly TurnUsage[];
 	contextTokens: number | null;
 	cliContextWindow: ReturnType<typeof cliContextWindowOf>;
 	pricing?: SessionPricing;
-	onPickModel: (m: ModelCatalogEntry) => void;
-	onPickThinking: (level: ThinkingLevel) => void;
-	onPickSpeed: (speed: ModelSpeed | undefined) => void;
 	onOpenDetail?: () => void;
 	onClose: () => void;
 	closeBtnRef?: React.RefObject<HTMLButtonElement | null>;
@@ -113,7 +43,7 @@ export interface MobileSessionSheetBodyProps {
 
 function SessionStatsCard({
 	models, effectiveId, effectiveProvider, turns, contextTokens, cliContextWindow, pricing, onOpenDetail,
-}: Pick<MobileSessionSheetBodyProps, "models" | "effectiveId" | "effectiveProvider" | "turns" | "contextTokens" | "cliContextWindow" | "pricing" | "onOpenDetail">) {
+}: Pick<ModelMenuProps, "models" | "effectiveId" | "effectiveProvider"> & Pick<MobileSessionSheetBodyProps, "turns" | "contextTokens" | "cliContextWindow" | "pricing" | "onOpenDetail">) {
 	const [turnsExpanded, setTurnsExpanded] = useState(false);
 	// Session stats calculation — mirrors StatsBar exactly.
 	const limits = useMemo(() => (models ? catalogLimits({ models: [...models] }) : undefined), [models]);
@@ -235,31 +165,13 @@ export function shouldCommitSheetDismiss(opts: {
 
 /** Pure fullscreen T3-Code-inspired session settings body (exportable for SSR/unit tests). */
 export function MobileSessionSheetBody({
-	strongOption,
-	chatId,
-	title,
-	models,
-	effectiveId,
-	effectiveProvider,
-	effectiveLevel,
-	levels,
-	speedValue,
-	inheritedSpeed,
-	error,
-	turns,
-	contextTokens,
-	cliContextWindow,
-	pricing,
-	onPickModel,
-	onPickThinking,
-	onPickSpeed,
-	onOpenDetail,
-	onClose,
-	closeBtnRef,
+	chatId, title, modelMenu, speedValue, inheritedSpeed, pending, error,
+	turns, contextTokens, cliContextWindow, pricing, onPickSpeed, onOpenDetail, onClose, closeBtnRef,
 }: MobileSessionSheetBodyProps) {
-	const [query, setQuery] = useState("");
-	const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-	const [expandedOption, setExpandedOption] = useState<"thinking" | "speed" | null>(null);
+	const { effectiveProvider, effectiveId } = modelMenu;
+	const [speedOpen, setSpeedOpen] = useState(false);
+	const speedTriggerRef = useRef<HTMLButtonElement>(null);
+	const rememberFocus = useMenuSaveFocus(pending);
 	const [dragY, setDragY] = useState(0);
 	const [dragging, setDragging] = useState(false);
 	const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -275,8 +187,10 @@ export function MobileSessionSheetBody({
 	} | null>(null);
 
 	const beginSwipe = useCallback((e: React.TouchEvent, startedInHeader: boolean) => {
+		swipeRef.current = null;
 		if (e.touches.length !== 1) return;
-		const scrollTopAtStart = scrollBodyRef.current?.scrollTop ?? 0;
+		const resultList = e.target instanceof Element ? e.target.closest("[data-lh-model-results] ul") : null;
+		const scrollTopAtStart = Math.max(scrollBodyRef.current?.scrollTop ?? 0, resultList?.scrollTop ?? 0);
 		if (!startedInHeader && scrollTopAtStart > 2) return;
 		const touch = e.touches[0]!;
 		swipeRef.current = {
@@ -340,31 +254,21 @@ export function MobileSessionSheetBody({
 		}
 	}, [onClose]);
 
-	const groups = useMemo(
-		() => groupModelsByProvider(models, query, effectiveProvider),
-		[models, query, effectiveProvider],
-	);
-
 	const speeds = supportedModelSpeeds(effectiveProvider ?? "", effectiveId ?? "");
 	const effectiveSpeed = resolveModelSpeed(effectiveProvider ?? "", effectiveId ?? "", speedValue ?? inheritedSpeed);
 	const speedSummary = effectiveSpeed ? SPEED_LABEL[effectiveSpeed] : null;
-	const thinkingSummary = effectiveLevel === undefined
-		? (levels.length === 0 ? "None" : "Default")
-		: (THINKING_LABEL[effectiveLevel] ?? effectiveLevel);
-
-	const isGroupOpen = (provider: string, index: number) => {
-		if (query.trim().length > 0) return true;
-		if (collapsed[provider] !== undefined) return !collapsed[provider];
-		if (effectiveProvider) return provider === effectiveProvider;
-		return index === 0;
-	};
-
 	const showStats = Boolean(chatId || turns.length > 0);
-	const searching = query.trim().length > 0;
 
 	return (
 		<div
 			data-testid="mobile-session-sheet"
+			onFocusCapture={rememberFocus}
+			onKeyDown={event => {
+				if (cycleModelPickerFocus(event) || !(event.target instanceof Element)) return;
+				const picker = event.currentTarget.querySelector<HTMLElement>("[data-lh-model-picker]");
+				const step = picker?.querySelector<HTMLElement>("section");
+				if (step && (picker?.contains(event.target) || event.target.closest("header"))) walkMenuButtons(event, step);
+			}}
 			className="flex h-full w-full flex-col bg-background text-foreground"
 			style={dragY > 0 || dragging ? {
 				transform: `translateY(${dragY}px)`,
@@ -415,7 +319,7 @@ export function MobileSessionSheetBody({
 				onTouchMove={moveSwipe}
 				onTouchEnd={endSwipe}
 				onTouchCancel={endSwipe}
-				className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3"
+				className="lh-mobile-sheet-footer min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3"
 			>
 				<div className="flex flex-col gap-4 pb-3">
 					{error && (
@@ -424,223 +328,43 @@ export function MobileSessionSheetBody({
 						</p>
 					)}
 
-					{showStats && !searching && (
-						<SessionStatsCard models={models} effectiveId={effectiveId} effectiveProvider={effectiveProvider}
-							turns={turns} contextTokens={contextTokens} cliContextWindow={cliContextWindow} pricing={pricing} onOpenDetail={onOpenDetail} />
-					)}
-
-					{/* Options section (T3 Code IMG_1028 style — placed right before or below models;
-					    visible without scrolling past 50 models when not searching) */}
-					{!searching && (
-						<section data-testid="mobile-session-options" className="flex flex-col gap-1.5">
-							<div className="px-1 text-xs font-medium text-muted-foreground">Options</div>
-							<div className="overflow-hidden rounded-2xl border border-divider bg-control divide-y divide-divider">
-								{/* Thinking */}
-								<div>
-									<button
-										type="button"
-										data-testid="mobile-option-thinking"
-										disabled={levels.length === 0}
-										aria-expanded={expandedOption === "thinking"}
-										onClick={() => setExpandedOption((prev) => (prev === "thinking" ? null : "thinking"))}
-										className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors active:bg-row-pressed disabled:opacity-50"
-									>
-										<span className="font-medium text-card-foreground">Thinking</span>
-										<span className="flex items-center gap-1.5 text-muted-foreground">
-											<span>{thinkingSummary}</span>
-											{levels.length > 0 && (
-												expandedOption === "thinking"
-													? <ChevronUpIcon className="size-4" />
-													: <ChevronRightIcon className="size-4" />
-											)}
-										</span>
+					<div data-testid="mobile-session-models" className="rounded-2xl border border-divider bg-control">
+						<ModelMenuList {...modelMenu} steps disabled={pending} />
+					</div>
+					{speedSummary && (
+						<section aria-label="Speed" className="overflow-hidden rounded-2xl border border-divider bg-control">
+							<button ref={speedTriggerRef} type="button" data-testid="mobile-option-speed" disabled={pending} aria-expanded={speedOpen}
+								onClick={() => setSpeedOpen(!speedOpen)}
+								className="flex min-h-12 w-full items-center justify-between gap-3 px-4 text-left text-sm active:bg-row-pressed">
+								<span className="font-medium text-card-foreground">Speed</span>
+								<span className="flex items-center gap-1.5 text-muted-foreground">{speedSummary}
+									{speedOpen ? <ChevronUpIcon className="size-4" /> : <ChevronRightIcon className="size-4" />}
+								</span>
+							</button>
+							{speedOpen && <div className="border-t border-divider px-2 py-1.5">
+								{speeds.map(speed => (
+									<button key={speed} type="button" data-testid={`mobile-speed-option-${speed}`}
+										disabled={pending} aria-pressed={speed === effectiveSpeed} onClick={() => {
+											speedTriggerRef.current?.focus({ preventScroll: true });
+											onPickSpeed(speed);
+											setSpeedOpen(false);
+										}}
+										className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-sm active:bg-row-pressed aria-pressed:bg-row-selected">
+										{SPEED_LABEL[speed]}
+										{speed === effectiveSpeed && <CheckIcon aria-hidden className="size-4" />}
 									</button>
-									{expandedOption === "thinking" && levels.length > 0 && (
-										<div className="border-t border-divider bg-background px-2 py-1.5">
-											{levels.map((level) => {
-												const active = level === effectiveLevel;
-												return (
-													<button
-														key={level}
-														type="button"
-														data-testid={`mobile-thinking-option-${level}`}
-														onClick={() => {
-															onPickThinking(level as ThinkingLevel);
-															setExpandedOption(null);
-														}}
-														className={`flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-sm transition-colors ${
-															active ? "bg-row-selected font-medium text-foreground" : "text-foreground/90 active:bg-row-pressed"
-														}`}
-													>
-														<span>{THINKING_LABEL[level as ThinkingLevel] ?? level}</span>
-														{active && <CheckIcon className="size-4 text-foreground" />}
-													</button>
-												);
-											})}
-										</div>
-									)}
-								</div>
-
-								{/* Speed (only when model supports speeds) */}
-								{speeds.length > 0 && speedSummary && (
-									<div>
-										<button
-											type="button"
-											data-testid="mobile-option-speed"
-											aria-expanded={expandedOption === "speed"}
-											onClick={() => setExpandedOption((prev) => (prev === "speed" ? null : "speed"))}
-											className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors active:bg-row-pressed"
-										>
-											<span className="font-medium text-card-foreground">Speed</span>
-											<span className="flex items-center gap-1.5 text-muted-foreground">
-												<span>{speedSummary}</span>
-												{expandedOption === "speed"
-													? <ChevronUpIcon className="size-4" />
-													: <ChevronRightIcon className="size-4" />}
-											</span>
-										</button>
-										{expandedOption === "speed" && (
-											<div className="border-t border-divider bg-background px-2 py-1.5">
-												{speeds.map((speed) => {
-													const active = effectiveSpeed === speed;
-													return (
-														<button
-															key={speed}
-															type="button"
-															data-testid={`mobile-speed-option-${speed}`}
-															onClick={() => {
-																onPickSpeed(speed);
-																setExpandedOption(null);
-															}}
-															className={`flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-sm transition-colors ${
-																active ? "bg-row-selected font-medium text-foreground" : "text-foreground/90 active:bg-row-pressed"
-															}`}
-														>
-															<span>{SPEED_LABEL[speed]}</span>
-															{active && <CheckIcon className="size-4 text-foreground" />}
-														</button>
-													);
-												})}
-											</div>
-										)}
-									</div>
-								)}
-							</div>
+								))}
+							</div>}
 						</section>
 					)}
-
-					{/* Provider-grouped model list (T3 Code IMG_1027 style) */}
-					<section data-testid="mobile-session-models" className="flex flex-col gap-2.5">
-						<div className="px-1 text-xs font-medium text-muted-foreground">
-							Session model
-						</div>
-						{strongOption && (!query.trim() || `Use Strong ${strongOption.modelName}`.toLowerCase().includes(query.trim().toLowerCase())) && (
-							<button type="button" data-testid="mobile-model-option-strong" aria-pressed={strongOption.selected}
-								onClick={strongOption.onPick}
-								className="flex min-h-12 items-center gap-2 rounded-2xl border border-control-edge bg-control px-4 py-2.5 text-left text-sm active:bg-row-pressed aria-pressed:bg-row-selected">
-								<span>Use Strong</span>
-								<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{strongOption.modelName}</span>
-								{strongOption.selected && <CheckIcon aria-label="Selected" className="size-4 shrink-0" />}
-							</button>
-						)}
-						{models === undefined ? (
-							<div className="rounded-2xl border border-control-edge bg-control px-4 py-6 text-center text-sm text-muted-foreground">
-								Loading models…
-							</div>
-						) : groups.length === 0 ? (
-							<div className="rounded-2xl border border-control-edge bg-control px-4 py-6 text-center text-sm text-muted-foreground">
-								{models.length === 0 ? "No models — add a provider key in Settings → Providers." : "No models match."}
-							</div>
-						) : (
-							groups.map((group, idx) => {
-								const open = isGroupOpen(group.provider, idx);
-								return (
-									<div key={group.provider} className="flex flex-col gap-1.5">
-										<button
-											type="button"
-											aria-expanded={open}
-											onClick={() => setCollapsed((prev) => ({ ...prev, [group.provider]: open }))}
-											className="flex min-h-9 items-center justify-between gap-2 px-1 text-left text-xs font-medium text-muted-foreground"
-										>
-											<span className="truncate">{group.label}</span>
-											<span className="flex shrink-0 items-center gap-1 tabular-nums">
-												<span>{group.models.length}</span>
-												{open ? <ChevronUpIcon className="size-3.5" /> : <ChevronDownIcon className="size-3.5" />}
-											</span>
-										</button>
-										{open && (
-											<div className="overflow-hidden rounded-2xl border border-divider bg-control divide-y divide-divider">
-												{group.models.map((m) => {
-													const active = !strongOption?.selected && m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider);
-													return (
-														<button
-															key={`${m.provider}/${m.id}`}
-															type="button"
-															data-testid={`mobile-model-option-${m.id.replace(/[^a-z0-9-]/gi, "_")}`}
-															onClick={() => onPickModel(m)}
-															className={`flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors active:bg-row-pressed ${
-																active ? "bg-row-selected" : ""
-															}`}
-														>
-															<span className="min-w-0 flex-1">
-																<span className="block truncate text-sm font-medium text-card-foreground">{m.name}</span>
-																<span className="block truncate text-xs text-muted-foreground tabular-nums">
-																	{m.id}
-																	{m.contextWindow !== null ? ` · ${formatTokens(m.contextWindow)}` : ""}
-																	{` · ${modelPriceSummary(m)}`}
-																</span>
-															</span>
-															{active && <CheckIcon className="size-4 shrink-0 text-foreground" />}
-														</button>
-													);
-												})}
-											</div>
-										)}
-									</div>
-								);
-							})
-						)}
-					</section>
+					{showStats && <SessionStatsCard {...modelMenu} turns={turns} contextTokens={contextTokens}
+						cliContextWindow={cliContextWindow} pricing={pricing} onOpenDetail={onOpenDetail} />}
 				</div>
 			</div>
 
-			{/* Sticky bottom search bar (SYM-1 unified h-10 rounded-xl + SPACE-1 compact safe bottom, 16px anti-zoom) */}
-			<div className="lh-mobile-sheet-footer shrink-0 border-t border-divider bg-background/95 px-4 pt-2 pb-[var(--mobile-safe-bottom,calc(10px+env(safe-area-inset-bottom,0px)))] backdrop-blur">
-				<div className="flex h-10 items-center gap-2 rounded-xl border border-control-edge bg-control px-3">
-					<SearchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-					<input
-						type="search"
-						value={query}
-						onChange={(e) => setQuery(e.target.value)}
-						placeholder="Find a model"
-						aria-label="Find a model"
-						data-testid="mobile-model-search"
-						className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground"
-					/>
-					{query.length > 0 && (
-						<button
-							type="button"
-							aria-label="Clear model search"
-							onClick={() => setQuery("")}
-							className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-row-pressed"
-						>
-							<XIcon className="size-3.5" />
-						</button>
-					)}
-				</div>
-			</div>
 		</div>
 	);
 }
-
-const wideViewport = "(min-width: 768px)";
-function subscribeToViewport(change: () => void) {
-	const media = window.matchMedia?.(wideViewport);
-	media?.addEventListener("change", change);
-	return () => media?.removeEventListener("change", change);
-}
-const isWideViewport = () => window.matchMedia?.(wideViewport).matches ?? false;
-const serverViewport = () => false;
 
 /** Session settings for the active input on every screen size. */
 export function MobileSessionControl({
@@ -664,20 +388,7 @@ export function MobileSessionControl({
 	onModelChange?: (model: string | undefined) => void;
 	onOpenDetail?: () => void;
 }) {
-	const wide = useSyncExternalStore(subscribeToViewport, isWideViewport, serverViewport);
-	const saving = useRef(false);
-	const [pending, setPending] = useState(false);
-	async function saveSelection(save: () => Promise<void>) {
-		if (saving.current) return;
-		saving.current = true;
-		setPending(true);
-		try {
-			await save();
-		} finally {
-			saving.current = false;
-			setPending(false);
-		}
-	}
+	const narrow = useNarrowViewport();
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const interactions = useOptionalInteractionLayers();
@@ -692,6 +403,7 @@ export function MobileSessionControl({
 		levels,
 		effectiveLevel,
 		error,
+		pending,
 		setError,
 		apply,
 		pickModel,
@@ -738,18 +450,18 @@ export function MobileSessionControl({
 
 	const strongModel = strong?.model;
 	const strongName = catalog?.models.find(m => m.id === strongModel?.id && m.provider === strongModel?.provider)?.name;
-	const menuProps = {
-		strongOption: strongModel ? {
-			modelName: strongName ?? prettyModel(strongModel.id),
-			selected: followsStrong,
-			onPick: () => saveSelection(pickStrong),
-		} : undefined,
-		chatId, models: catalog?.models, effectiveId, effectiveProvider, effectiveLevel, levels, error,
-		speedValue,
-		inheritedSpeed: strong?.speed,
-		onPickModel: (model: ModelCatalogEntry) => saveSelection(() => pickModel(model)),
-		onPickThinking: (level: ThinkingLevel) => saveSelection(() => apply(effectiveProvider ?? "", effectiveId ?? "", level)),
-		onPickSpeed: (speed: ModelSpeed | undefined) => saveSelection(() => pickSpeed(speed)),
+	const menuProps: SessionMenuProps = {
+		modelMenu: {
+			models: catalog?.models, providers: catalog?.providers, effectiveId, effectiveProvider,
+			onPick: pickModel,
+			reasoning: { effectiveLevel, onPick: (model, level) => apply(model.provider, model.id, level) },
+			inherit: strongModel ? {
+				label: "Use Strong", modelName: strongName ?? prettyModel(strongModel.id),
+				selected: followsStrong, onPick: pickStrong,
+			} : undefined,
+		},
+		chatId, error, pending, speedValue, inheritedSpeed: strong?.speed,
+		onPickSpeed: pickSpeed,
 	};
 	const statsProps = { turns, contextTokens, cliContextWindow, pricing, onOpenDetail };
 	const trigger = (
@@ -772,9 +484,9 @@ export function MobileSessionControl({
 		<>
 			{children ? <DockSettingsContext.Provider value={trigger}>{children}</DockSettingsContext.Provider> : trigger}
 
-			{wide ? open && (
-				<SessionModelMenu {...menuProps} anchorRef={triggerRef} pending={pending} onClose={handleClose}
-					stats={chatId || turns.length ? <SessionStatsCard {...menuProps} {...statsProps} /> : undefined} />
+			{!narrow ? open && (
+				<SessionModelMenu {...menuProps} anchorRef={triggerRef} onClose={handleClose}
+					stats={chatId || turns.length ? <SessionStatsCard {...menuProps.modelMenu} {...statsProps} /> : undefined} />
 			) : (
 				<HostDialog
 					open={open}

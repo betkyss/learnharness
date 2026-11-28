@@ -273,6 +273,12 @@ describe("resolveSideQuestionSpec", () => {
 		assert.deepEqual(resolveSideQuestionSpec(undefined, record), { provider: "openrouter", id: "strong-1", thinkingLevel: "low" });
 	});
 	it("is null with no model anywhere", () => { assert.equal(resolveSideQuestionSpec(undefined, null), null); });
+	it("applies side-chat speed to supported models and drops it when a Gemini override is selected", () => {
+		const chat = { model: { provider: "chatgpt", id: "gpt-6.2-astra" }, speed: "fast" as const };
+		assert.equal(resolveSideQuestionSpec(chat, null)?.speed, "fast");
+		assert.equal(resolveSideQuestionSpec(chat, { version: 1, agent: { models: { sideQuestion: { speed: "ultrafast" } } } })?.speed, "ultrafast");
+		assert.equal(resolveSideQuestionSpec(chat, { version: 1, agent: { models: { sideQuestion: { model: { provider: "antigravity", id: "gemini-fixture" } } } } })?.speed, undefined);
+	});
 });
 
 describe("the graph channel gates (the wave's seam honoring)", () => {

@@ -97,7 +97,7 @@ export function PluginStandardComposer({ composer, model, thinking, dictation: d
 		{/* Like the native dock, controls sit below the text-only shell. */}
 		<div className="flex items-center gap-1.5 px-3 pt-2 font-ui text-xs text-muted-foreground">
 			<PluginDictationControl dictation={dictation} disabled={dictationProps.disabled} />
-			<PluginModelPicker {...model} commandRef={modelCommand} onError={onError} />
+			<PluginModelPicker {...model} thinking={thinking} commandRef={modelCommand} onError={onError} />
 			<PluginThinkingPicker {...thinking} commandRef={thinkingCommand} onError={onError} />
 		</div>
 	</div>;

@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { cycleModelPickerFocus, useMenuSaveFocus, walkMenuButtons } from "./menu-keyboard";
 import { INTERACTION_LAYER_Z_BASE } from "./host-dialog";
 import { InteractionLayerOwner, useInteractionLayer, useInteractionLayers, type CloseOutcome, type CloseReason } from "./interaction-layers";
 
@@ -134,6 +135,7 @@ export function MenuShell({
 	children,
 	onClose,
 	ownerId,
+	pending,
 }: {
 	anchorRef?: RefObject<HTMLElement | null>;
 	anchorTestid?: string;
@@ -150,8 +152,11 @@ export function MenuShell({
 	children: ReactNode;
 	onClose?: (reason: CloseReason) => CloseOutcome | void;
 	ownerId?: string;
+	/** Option buttons may be disabled temporarily while their value saves. */
+	pending?: boolean;
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
+	const rememberFocus = useMenuSaveFocus(pending);
 	const [placed, setPlaced] = useState<MenuPlacement | null>(null);
 	const focusedOnceRef = useRef(false);
 	const controller = useInteractionLayers();
@@ -199,29 +204,8 @@ export function MenuShell({
 	// bubble here, and the input/textarea guard is belt-and-braces.
 	const onBodyKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
 		if (!controller.isElementEligible(menuRef.current)) return;
-		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-		const { key } = e;
-		if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
-		const buttons = Array.from(
-			menuRef.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [],
-		);
-		if (buttons.length === 0) return;
-		e.preventDefault();
-		if (key === "Home") {
-			buttons[0]?.focus();
-			return;
-		}
-		if (key === "End") {
-			buttons[buttons.length - 1]?.focus();
-			return;
-		}
-		const delta = key === "ArrowDown" ? 1 : -1;
-		const idx = buttons.findIndex((b) => b === document.activeElement);
-		// From the body (nothing focused yet): ArrowDown enters at the FIRST
-		// option, ArrowUp at the last — the native-select convention.
-		const base = idx === -1 ? (delta > 0 ? -1 : 0) : idx;
-		const next = (base + delta + buttons.length) % buttons.length;
-		buttons[next]?.focus();
+		if (cycleModelPickerFocus(e)) return;
+		walkMenuButtons(e, e.currentTarget);
 	};
 
 	// Read through a ref so a fresh callback each render never re-runs placement.
@@ -300,6 +284,7 @@ export function MenuShell({
 			data-testid={testid}
 			data-lh-menu=""
 			tabIndex={-1}
+			onFocusCapture={pending === undefined ? undefined : rememberFocus}
 			onKeyDown={onBodyKeyDown}
 			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxHeight: placed.maxHeight, overflowY: "auto", overflowX: "hidden", overflowWrap: "anywhere" }}
 			// The body is the arrow machine's focus home (input-less menus

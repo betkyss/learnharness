@@ -127,6 +127,9 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 		for (const role of BACKGROUND_MODEL_ROLES) {
 			const override = agent.models?.[role];
 			if (!override) continue;
+			// Each lesson supplies its own model to an unpinned side question.
+			// The runtime applies the saved speed against that specific model.
+			if (role === "sideQuestion" && !override.model) continue;
 			const spec = resolveRoleSpec(role, { ...record, agent });
 			const verdict = validateModelSpeed(override, spec);
 			if (!verdict.ok) {

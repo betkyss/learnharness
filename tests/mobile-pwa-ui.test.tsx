@@ -606,10 +606,12 @@ describe("SPACE-1..2, SYM-1..2, UX-1..2: standalone bottom inset, search/setting
 	it("SYM-1 & SYM-2: unifies all 3 mobile search inputs (h-10 rounded-xl) and harmonizes SettingsMenuTrigger/SpeedControl for mobile touch", async () => {
 		const sidebarSrc = readFileSync(new URL("../components/sidebar.tsx", import.meta.url), "utf8");
 		const graphSrc = readFileSync(new URL("../components/graph-view.tsx", import.meta.url), "utf8");
-		const sheetSrc = readFileSync(new URL("../components/mobile-session-sheet.tsx", import.meta.url), "utf8");
+		const modelMenuSrc = readFileSync(new URL("../components/settings/model-menu-list.tsx", import.meta.url), "utf8");
 		assert.ok(sidebarSrc.includes("h-10 md:h-6 rounded-xl md:rounded-sm"), "sidebar search must use h-10 rounded-xl on mobile while keeping desktop classes");
 		assert.ok(graphSrc.includes("h-10 md:h-7 w-full rounded-xl md:rounded-lg"), "graph search must use h-10 rounded-xl on mobile while keeping desktop classes");
-		assert.ok(sheetSrc.includes("flex h-10 items-center gap-2 rounded-xl"), "session sheet search must use h-10 rounded-xl");
+		for (const token of ["h-10", "rounded-xl", "text-base"]) {
+			assert.ok(modelMenuSrc.includes(`max-md:[&_input]:${token}`), `the shared mobile model search must apply ${token}`);
+		}
 
 		const controlsSrc = readFileSync(new URL("../components/settings/controls.tsx", import.meta.url), "utf8");
 		assert.ok(controlsSrc.includes("h-8 max-md:h-auto max-md:min-h-10 max-md:rounded-xl max-md:px-3 max-md:text-sm"), "SettingsMenuTrigger must harmonize height/radius/text size on mobile");
