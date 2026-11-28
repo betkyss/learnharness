@@ -374,10 +374,10 @@ export function SessionRow({
 			data-session-id={chat.id}
 			aria-current={active ? "page" : undefined}
 			className={cn(
-				"relative flex w-full items-center gap-2 text-left hover:bg-accent active:bg-accent/80",
+				"relative flex w-full items-center gap-2 rounded-md text-left hover:bg-accent active:bg-accent/80",
 				onContextMenu ? "pr-10 md:pr-3" : "pr-3",
 				compact ? SIDEBAR_COMPACT_ROW : "py-2 max-md:min-h-11 max-md:py-2.5",
-				active && "bg-accent shadow-[inset_2px_0_var(--lh-accent)]",
+				active && "bg-accent",
 				kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-ring",
 			)}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
@@ -981,7 +981,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 			)}
 			aria-hidden={!open}
 		>
-			<div className={cn("flex h-full flex-col bg-sidebar", overlay ? "w-full" : "w-64 border-r")}>
+			<div className={cn("lh-session-sidebar flex h-full flex-col bg-sidebar", overlay ? "w-full" : "w-64 border-r")}>
 				{/* LH wordmark — the owner's header; close toggle sits at the edge.
 				    Merged chrome (2026-09-17): in Electron this band is the
 				    window's drag surface and starts after the traffic lights
@@ -1030,7 +1030,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						data-testid="new-session"
 						title="Teaching"
 						onClick={() => void newSession()}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
 					>
 						<PlusIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Teaching</span>
@@ -1041,7 +1041,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 						data-testid="new-session-practice"
 						title="Practice"
 						onClick={() => router.push("/chat/new?mode=practice")}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-border/70 max-md:bg-card max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
 					>
 						<DumbbellIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Practice</span>
@@ -1050,7 +1050,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 				</PluginSidebarActions>
 
 				<div className="mx-3 mb-2 flex items-center gap-2">
-					<span className="text-xs uppercase tracking-widest text-muted-foreground/70">Sessions</span>
+					<span className="text-xs font-medium text-muted-foreground">Sessions</span>
 					<span className="relative flex-1">
 						<Input
 							ref={searchRef}
@@ -1138,9 +1138,10 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							key={f}
 							type="button"
 							data-testid={`kind-filter-${f}`}
+							aria-pressed={kindFilter === f}
 							onClick={() => setFilter(f)}
 							className={cn(
-								"flex-1 rounded-sm px-2 py-1 max-md:min-h-9 text-xs uppercase tracking-wider transition-colors",
+								"flex-1 rounded-sm px-2 py-1 max-md:min-h-9 text-xs font-medium transition-colors",
 								kindFilter === f
 									? "bg-accent text-foreground"
 									: "text-muted-foreground hover:text-foreground",
@@ -1163,7 +1164,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 				    highlights run to the edge; it shows while scrolling/hovering. */}
 				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
 					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
-						<div data-testid="session-rows">
+						<div data-testid="session-rows" className="px-2">
 							{creatingFolder?.parentId === null && (
 								<NewFolderRow depth={0} compact={compactSessionList} onDone={() => setCreatingFolder(null)}
 									onCreate={(name) => changeFolders({ action: "create-folder", name, parentId: null })} />
@@ -1205,7 +1206,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 									openSettings();
 								}}
 								data-testid="settings-entry"
-								className="flex max-md:min-h-11 max-md:w-full max-md:rounded-xl max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground items-center gap-2 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+								className="flex max-md:min-h-11 max-md:w-full max-md:rounded-xl max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
 							>
 								<SettingsIcon className="size-4" />
 								Settings

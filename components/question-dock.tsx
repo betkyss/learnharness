@@ -70,8 +70,8 @@ const QC_QUESTION = "mb-3 font-medium";
 const QC_CONTEXT = "mb-3 text-sm text-muted-foreground";
 const QC_OPTION_LIST = "flex flex-col gap-2 pb-2";
 const QC_OPTION_ROW = "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-sm outline-none transition-colors";
-const QC_OPTION_MARK = "flex size-4 shrink-0 items-center justify-center border";
-const QC_OPTION_LETTER = "text-[0.625rem] font-medium leading-none";
+const QC_OPTION_MARK = "flex size-[18px] shrink-0 items-center justify-center border";
+const QC_OPTION_LETTER = "text-xs font-medium leading-none";
 const QC_OTHER_INPUT = "lh-input w-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground";
 const OTHER_PLACEHOLDER = "Type your own answer…";
 // The confidence row has no separator: its padding (CONFIDENCE_ROW_PAD,
@@ -128,7 +128,7 @@ export function questionCardStandIn(doc: Document, c: QuestionCardContent): { qu
 		el("div", QC_QUESTION, ...contents(c.question)),
 	);
 	if (c.context) question.append(el("div", QC_CONTEXT, ...contents(c.context)));
-	const mark = (round: boolean) => el("span", cn(QC_OPTION_MARK, round ? "rounded-full" : "rounded-sm", "border-muted-foreground/40"));
+	const mark = (round: boolean) => el("span", cn(QC_OPTION_MARK, round ? "rounded-full" : "rounded-sm", "border-muted-foreground/55"));
 	const list = el("div", QC_OPTION_LIST);
 	for (const [i, option] of c.options.entries()) {
 		const icon = mark(!c.multiSelect);
@@ -175,6 +175,7 @@ export function questionCardStandIn(doc: Document, c: QuestionCardContent): { qu
  */
 
 export interface QuestionDockProps {
+	sideAction?: React.ReactNode;
 	/** Private click-time view read: no draft save or dictation flush. */
 	viewReader?: ViewReaderRef<NativeQuestionViewState>;
 	toolName: "quiz" | "probe" | "ask_user_question" | "explain" | "recall";
@@ -230,7 +231,7 @@ export interface QuestionDockProps {
 }
 
 export function QuestionDock({
-	viewReader,
+	sideAction, viewReader,
 	toolName,
 	toolCallId,
 	input,
@@ -277,22 +278,26 @@ export function QuestionDock({
 	return (
 		<>
 			{!expanded && (
-				<QuestionDockBar
-					toolName={canonical}
-					question={parsed.question}
-					onExpand={onExpand}
-					variant={reveal ? "reveal" : "collapsed"}
-					toolLabel={toolLabel}
-					label={
-						(canonical === "quiz" || canonical === "explain") &&
-						normalizeQuizType((parsed as { type?: unknown }).type) === "predict"
-							? "Prediction"
-							: undefined
-					}
-				/>
+				<div className="flex items-center [&>button]:min-w-0 [&>button]:flex-1">
+					<QuestionDockBar
+						toolName={canonical}
+						question={parsed.question}
+						onExpand={onExpand}
+						variant={reveal ? "reveal" : "collapsed"}
+						toolLabel={toolLabel}
+						label={
+							(canonical === "quiz" || canonical === "explain") &&
+							normalizeQuizType((parsed as { type?: unknown }).type) === "predict"
+								? "Prediction"
+								: undefined
+						}
+					/>
+					{sideAction && <div className="pr-3 [&>div]:mt-0">{sideAction}</div>}
+				</div>
 			)}
 			<div className={expanded ? "dock-variant" : "invisible h-0 overflow-hidden"}>
 				<QuestionDockForm
+					sideAction={expanded ? sideAction : undefined}
 					viewReader={viewReader}
 					toolName={toolName}
 					toolCallId={toolCallId}
@@ -405,7 +410,7 @@ export function QuestionDockBar({
 
 /** The expanded question: label, question, options, and the unified bottom row. */
 function QuestionDockForm({
-	viewReader,
+	sideAction, viewReader,
 	toolName,
 	toolCallId,
 	input,
@@ -923,9 +928,10 @@ function QuestionDockForm({
 	// shared by both arrangements; the refs feed the layout probe.
 	const questionPart = (
 		<div ref={questionPartRef} data-question-part="">
-			<div className={cn(QC_LABEL, onCollapse && "mb-2.5 pr-20")}>
+			<div className={cn(QC_LABEL, sideAction && "flex items-center gap-1.5 [&>div]:mt-0", onCollapse && "mb-2.5 pr-20")}>
 				{questionCardLabel(toolName, kind, qd.questionType)}
 				{qd.mode === "multi-select" && " · select all that apply"}
+				{sideAction}
 			</div>
 			<div className={QC_QUESTION}>
 				<ToolContentResponse>{qd.question}</ToolContentResponse>
@@ -953,7 +959,7 @@ function QuestionDockForm({
 							onClick={() => toggle(i)}
 							className={cn(
 								QC_OPTION_ROW,
-								isSel ? "border-primary bg-accent" : "hover:bg-accent/50",
+								isSel ? "border-ring bg-accent" : "hover:bg-accent/50",
 								i === kbdIdx && !isSel && "ring-1 ring-border bg-accent/40",
 							)}
 						>
@@ -961,11 +967,11 @@ function QuestionDockForm({
 								className={cn(
 									QC_OPTION_MARK,
 									qd.mode === "multi-select" ? "rounded-sm" : "rounded-full",
-									isSel ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40",
+									isSel ? "border-ring bg-primary text-primary-foreground" : "border-muted-foreground/55",
 								)}
 							>
 								{letter ? (
-									<span data-option-letter={letter} className={cn(QC_OPTION_LETTER, !isSel && "text-muted-foreground/70")}>
+									<span data-option-letter={letter} className={cn(QC_OPTION_LETTER, !isSel && "text-muted-foreground")}>
 										{letter}
 									</span>
 								) : isSel && (
@@ -1005,7 +1011,7 @@ function QuestionDockForm({
 							// Option-row layout + radio circle (owner); the dashed
 							// outline stays — this is the deliberate non-answer.
 							QC_OPTION_ROW, "border-dashed",
-							sel.dontKnow ? "border-primary text-foreground" : "text-muted-foreground",
+							sel.dontKnow ? "border-ring text-foreground" : "text-muted-foreground",
 							kbdIdx === optionCount && !sel.dontKnow && "ring-1 ring-border bg-accent/40",
 						)}
 					>
@@ -1013,8 +1019,8 @@ function QuestionDockForm({
 							className={cn(
 								QC_OPTION_MARK, "rounded-full",
 								sel.dontKnow
-									? "border-primary bg-primary text-primary-foreground"
-									: "border-muted-foreground/40",
+									? "border-ring bg-primary text-primary-foreground"
+									: "border-muted-foreground/55",
 							)}
 						>
 							{sel.dontKnow && <span className="size-1.5 rounded-full bg-current" />}
@@ -1032,7 +1038,7 @@ function QuestionDockForm({
 						onClick={selectOther}
 						className={cn(
 							QC_OPTION_ROW,
-							sel.otherSelected ? "border-primary bg-accent" : "border-dashed hover:bg-accent/50",
+							sel.otherSelected ? "border-ring bg-accent" : "border-dashed hover:bg-accent/50",
 							kbdIdx === optionCount && !sel.otherSelected && "ring-1 ring-border bg-accent/40",
 						)}
 					>
@@ -1041,8 +1047,8 @@ function QuestionDockForm({
 								QC_OPTION_MARK,
 								qd.mode === "multi-select" ? "rounded-sm" : "rounded-full",
 								sel.otherSelected
-									? "border-primary bg-primary text-primary-foreground"
-									: "border-muted-foreground/40",
+									? "border-ring bg-primary text-primary-foreground"
+									: "border-muted-foreground/55",
 							)}
 						>
 							{sel.otherSelected && (

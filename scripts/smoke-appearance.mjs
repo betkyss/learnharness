@@ -34,6 +34,16 @@ for (const type of ["check", "predict"]) {
 		],
 	}));
 }
+const probeOnly = {
+	version: 1, id: "probe-only", title: "Temperature", kind: "teach",
+	createdAt: "2026-11-02T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z",
+	messages: [assistant("temperature", [{ type: "toolCall", id: "temperature-check", name: "probe", arguments: {
+		type: "check", nodeId: "functions", question: "What is 0 °C in Fahrenheit?",
+		options: [{ value: "32", label: "32 °F" }, { value: "0", label: "0 °F" }],
+		correctAnswer: "32", explanation: "0 × 9 / 5 + 32 = 32.",
+	} }])],
+};
+fs.writeFileSync(path.join(testHome, "data/chats/probe-only.json"), JSON.stringify(probeOnly));
 seedChatSwitching(path.join(testHome, "data"), "typography");
 // Next's supported font fixture avoids external font downloads in this check.
 const require = createRequire(path.join(root, "package.json"));
@@ -140,7 +150,7 @@ async function edit(id,value){await page.$eval(q(id),e=>{e.focus();e.select();})
 async function waitVar(name,value){await page.waitForFunction((n,v)=>document.documentElement.style.getPropertyValue(n)===v,{},name,value);}
 async function styles(){await new Promise(r=>setTimeout(r,350));return page.evaluate(()=>{const get=(s)=>getComputedStyle(document.querySelector(s));return {body:get('body').fontFamily,background:get('body').backgroundColor,sidebar:get('.bg-sidebar').backgroundColor,control:get('[data-testid="interface-font-trigger"]').fontFamily,radius:get('[data-testid="interface-font-trigger"]').borderRadius,panel:get('[data-testid="settings-dialog"]').backgroundColor,panelRadius:get('[data-testid="settings-dialog"]').borderRadius,border:get('[data-testid="settings-dialog"]').borderColor,muted:get('[data-testid="settings-close"]').color,title:get('.font-title').fontWeight,prose:get('.lh-input').fontFamily,label:get('[data-testid="row-interface-font"] .font-ui').fontFamily,overflow:document.documentElement.scrollWidth>innerWidth,contentOverflow:document.querySelector('[data-testid="settings-content"]').scrollWidth>document.querySelector('[data-testid="settings-content"]').clientWidth};});}
 await openSettings();
-const defaults=await styles();assert.equal(defaults.background,'rgb(0, 0, 0)');assert.equal(defaults.sidebar,'rgb(17, 17, 17)');assert.equal(defaults.panel,'rgb(17, 17, 17)');assert.equal(defaults.radius,'4px');assert.equal(defaults.title,'600');assert.match(defaults.body,/system-ui/);assert.equal(defaults.overflow,false);
+const defaults=await styles();assert.equal(defaults.background,'rgb(0, 0, 0)');assert.equal(defaults.sidebar,'rgb(0, 0, 0)');assert.equal(defaults.panel,'rgb(17, 17, 17)');assert.equal(defaults.radius,'4px');assert.equal(defaults.title,'600');assert.match(defaults.body,/system-ui/);assert.equal(defaults.overflow,false);
 const defaultTypography=await typography();checkTypography(defaultTypography);
 await screenshot('settings-wide');
 await edit('input-prose-size','24');await waitVar('--lh-prose-size','24px');
@@ -174,6 +184,20 @@ for (const width of [1440, 390]) {
 	await screenshot(`lesson-${width}`);
 }
 await checkMobileChat(page, origin + "/chat/prediction");
+await page.goto(origin + "/chat/probe-only");
+const sideAction = q("side-conversation-button");
+await page.waitForSelector(q("question-dock") + " " + sideAction, { visible: true });
+assert.equal(await page.$$eval(sideAction, elements => elements.length), 1, "question-only entry has one side action");
+await page.click(q("question-dock-collapse"));
+await page.waitForFunction(selector => !document.querySelector(selector)?.contains(document.querySelector('[data-testid="side-conversation-button"]')), {}, q("question-dock"));
+await page.click(q("question-dock-bar"));
+await page.waitForSelector(q("question-dock") + " " + sideAction, { visible: true });
+const modelIcon = await page.$eval(q("mobile-session-settings-trigger"), button => ({
+	text: button.textContent.trim(), icons: button.querySelectorAll("svg").length, label: button.getAttribute("aria-label"),
+}));
+assert.equal(modelIcon.text, "");
+assert.equal(modelIcon.icons, 1);
+assert.match(modelIcon.label, /Session settings/);
 for (const width of [390, 1200]) await checkChatSwitching(browser, origin, "prediction", width);
 assert.deepEqual(errors, [], "chat reloads and mobile interactions complete without browser errors");
 console.log(JSON.stringify({defaults,defaultTypography,largerReading,changed,narrow,saved,reset:'restored styles and cleared overrides',reload:'persisted',rootScaling:'12/14px scaled to 15/17.5px',viewports:[1440,640,390]},null,2));

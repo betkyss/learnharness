@@ -227,7 +227,7 @@ export function Composer({
 				data-recording={hasMobilePill && dictationActive ? "true" : undefined}
 				className={cn(
 					"flex items-end gap-1.5 p-1.5",
-					hasMobilePill && "min-h-12 gap-0.5 px-1 py-0.5",
+					hasMobilePill && "min-h-12 gap-0.5 p-0.5",
 				)}
 				onSubmit={(e) => {
 					e.preventDefault();
@@ -258,7 +258,7 @@ export function Composer({
 									aria-label="Attach image"
 									data-testid="mobile-attach-button"
 									onClick={() => mobileImageInputRef.current?.click()}
-									className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
+									className="lh-composer-add flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground"
 								>
 									<PlusIcon className="size-4" />
 								</button>

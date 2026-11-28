@@ -39,8 +39,35 @@
 	outline-offset: -2px;
 }
 
-[data-attachment-composer]:has([contenteditable="true"]:focus-visible) {
-	border-color: var(--ring);
+/* Keep editing feedback at the input. A Probe can share its outer frame
+   with the composer, so focusing the input must not outline the lesson. */
+[data-testid="composer"] [contenteditable="true"]:focus-visible {
+	caret-color: var(--foreground);
+}
+
+.dark .lh-session-sidebar {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)' opacity='.035'/%3E%3C/svg%3E");
+	background-size: 256px 256px;
+}
+
+.lh-session-sidebar {
+	border-color: color-mix(in srgb, var(--border) 56%, var(--sidebar));
+}
+
+/* The attachment target is 44px. Its centered hover disc is 32px. */
+.lh-composer-add {
+	position: relative;
+	isolation: isolate;
+}
+.lh-composer-add::before {
+	content: "";
+	position: absolute;
+	inset: 6px;
+	z-index: -1;
+	border-radius: 50%;
+}
+.lh-composer-add:not([aria-disabled="true"]):is(:hover, :active, :focus-visible)::before {
+	background: var(--accent);
 }
 
 /* Neutral dark factory palette. Appearance overrides these tokens at runtime. */
@@ -51,7 +78,7 @@
 	color-scheme: dark;
 	--radius: 8px;
 	--background: #000000;
-	--sidebar: #111111;
+	--sidebar: #000000;
 	--foreground: #f5f5f5;
 	--card: #111111;
 	--card-foreground: #f5f5f5;
@@ -68,7 +95,7 @@
 	--destructive: #ef4444;
 	--border: #242424;
 	--input: #242424;
-	--ring: #346bf1;
+	--ring: #a1a1a1;
 	/* Emphasis inks default to the REGULAR TEXT COLOR (owner ruling,
 	   appearance wave 2026-09-26 — the old #ee928c/#6fa9d6 factory
 	   emphasis colors are gone). Explicit overrides land via the
@@ -530,6 +557,9 @@ body {
 }
 [data-streamdown="code-block-body"]::-webkit-scrollbar-track {
 	background: transparent;
+}
+[data-streamdown="code-block-body"] pre > code > span::before {
+  color: var(--muted-foreground);
 }
 [data-streamdown="code-block-body"] pre {
 	max-width: 100%;

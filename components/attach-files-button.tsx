@@ -166,7 +166,7 @@ export function AttachFilesButton({ editorRef, compact = false }: { editorRef: R
 					aria-expanded={open}
 					data-testid="attach-files"
 					onClick={() => { if (desktop) { setNotice(""); setOpen(!open); } }}
-					className={`flex shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground ${compact ? "size-11 rounded-full" : "size-10 rounded-[10px]"}`}
+					className={`flex shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground ${compact ? "lh-composer-add size-11 rounded-full" : "size-10 rounded-[10px] hover:bg-accent"}`}
 				>
 					{compact ? <PlusIcon className="size-4" /> : <PaperclipIcon className="size-4" />}
 				</button>

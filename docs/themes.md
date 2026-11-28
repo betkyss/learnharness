@@ -12,9 +12,9 @@ are not rewritten.
 
 Default uses the same twelve-color format and rendering rules as the other
 presets. The T3 Code dark palette supplies its black background, dark gray
-panels (`#111111`), text (`#f5f5f5`) and blue accent (`#346bf1`). The accent
-marks the selected session, keyboard focus and primary chat actions.
-The sidebar shares the surface color. Changing the background alone
+panels (`#111111`), text (`#f5f5f5`) and blue accent (`#346bf1`). Filled chat actions use the accent. Keyboard focus uses a neutral outline.
+The dark session sidebar uses a darker shade of the surface color and a fine grain.
+The current session has a rounded highlight. Changing the background alone
 does not recalculate the other colors; exporting and importing Default preserves
 its palette just like any other theme.
 

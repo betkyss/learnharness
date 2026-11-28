@@ -133,7 +133,7 @@ export function GraphFolderFilterControl({ organization, listed, selected, onCha
 					className={cn(
 						"flex h-9 items-center gap-1.5 rounded-xl transition-colors hover:bg-accent",
 						activeCount > 0
-							? "border border-primary/60 bg-card/85 px-2.5 text-foreground shadow-lg backdrop-blur"
+							? "border border-ring/60 bg-card/85 px-2.5 text-foreground shadow-lg backdrop-blur"
 							: cn("w-[38px] justify-center", open ? "text-foreground" : "text-muted-foreground hover:text-foreground"),
 					)}
 				>

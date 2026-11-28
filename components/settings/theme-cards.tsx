@@ -19,8 +19,8 @@ import { cn } from "@/lib/utils";
 import { exportThemeFile, type AppearanceSettings, type Theme } from "@/src/core";
 
 /** The selected card's frame: a 2px gap in the dialog surface, then a 1px
- *  ring in the theme accent (the check by the name does the rest). */
-const SELECTED_FRAME = "shadow-[0_0_0_2px_var(--card),0_0_0_3px_var(--lh-accent)]";
+ *  neutral selection frame (the check by the name does the rest). */
+const SELECTED_FRAME = "shadow-[0_0_0_2px_var(--card),0_0_0_3px_var(--ring)]";
 
 function Dot({ color, edge }: { color: string; edge?: string }) {
 	return (
@@ -153,15 +153,15 @@ export function ThemeCards({
 								aria-pressed={selected}
 								onClick={() => onSelect(theme.id)}
 								className={cn(
-									"flex w-full flex-col gap-2.5 rounded-lg border border-border bg-background p-3 text-left transition-colors",
+									"flex h-full w-full flex-col gap-2.5 rounded-lg border border-border bg-background p-3 text-left transition-colors",
 									selected ? SELECTED_FRAME : "hover:border-muted-foreground/50",
 								)}
 							>
 								<Preview theme={theme} />
 								<span className={cn("flex items-center justify-between gap-2", !theme.builtin && "pr-6")}>
-									<span className="flex min-w-0 items-center gap-1.5 font-prose text-base">
+									<span className="flex min-w-0 items-center gap-1.5 font-ui text-sm leading-5">
 										{selected && <CheckIcon className="size-3.5 shrink-0" strokeWidth={2.5} />}
-										<span className="truncate">{theme.name}</span>
+										<span className="min-w-0 break-words">{theme.name}</span>
 									</span>
 									<span className="shrink-0 rounded-sm border border-border px-1.5 font-ui text-xs uppercase tracking-wider text-muted-foreground">
 										{theme.builtin ? theme.mode : "custom"}

@@ -105,7 +105,7 @@ describe("themeVars — the adapter", () => {
 		const dark = themeVars(mocha.colors, "dark");
 		assert.equal(dark["--accent"], "#3f4052", "surface #313244 + 14 per channel");
 		assert.equal(dark["--lh-accent"], mocha.colors.accent);
-		assert.equal(dark["--ring"], mocha.colors.accent);
+		assert.equal(dark["--ring"], "#a1a1a1");
 		const latte = BUILTIN_THEMES.find((t) => t.id === "catppuccin-latte")!;
 		assert.equal(themeVars(latte.colors, "light")["--accent"], "#d8dbe1", "light hovers darken: mantle #e6e9ef − 14");
 	});
@@ -148,7 +148,7 @@ describe("themeVars — the adapter", () => {
 			const vars = appearanceThemeVars(DEFAULT_THEME, { colors: { accent } });
 			assert.equal(vars["--lh-accent"], accent ?? "#346bf1");
 			assert.equal(vars["--lh-accent-foreground"], text);
-			assert.equal(vars["--ring"], vars["--lh-accent"]);
+			assert.equal(vars["--ring"], "#a1a1a1", "keyboard focus stays neutral");
 		}
 	});
 });

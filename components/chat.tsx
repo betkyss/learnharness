@@ -1063,6 +1063,16 @@ export function Chat({
 		if ((pluginOwnsDock || pluginProblemIdentity) && status !== "submitted" && status !== "streaming") void reconcile();
 	});
 	const pending = findPendingToolCall(messages, pendingQuestionOf(nativeMessages));
+	// A question-only assistant row has no visible passage for its side conversation.
+	const { messageId: questionMessageId, contentIndex: questionIndex, toolCallId: questionCallId, tool: questionTool } = pending ?? {};
+	const dockSideRow = useMemo(() => {
+		if (!questionMessageId || pluginOwnsDock) return undefined;
+		const isDockPart = (part: LhViewMessage["parts"][number]) => part.type === `tool-${questionTool}` &&
+			part.sourceMessageId === questionMessageId && part.sourceContentIndex === questionIndex && part.toolCallId === questionCallId;
+		return messages.find(row => row.role === "assistant" && row.parts.some(isDockPart) &&
+			row.parts.every(part => part.type === "step-start" || (part.type === "text" && !part.text?.trim()) || isDockPart(part)));
+	}, [messages, questionMessageId, questionIndex, questionCallId, questionTool, pluginOwnsDock]);
+	const dockSideSource = dockSideRow && sideEntries.get(dockSideRow.id)?.get(dockSideRow.parts.length);
 	const malformedQuestions = malformedQuestionsOf(nativeMessages);
 	// The abort handler reads the pending question from a ref (the window
 	// listener is mount-scoped; the value it needs is render-scoped).
@@ -2485,7 +2495,7 @@ export function Chat({
 											prevPhase={mi > 0 ? phases[mi - 1] : sessionStartPhase}
 											activeMessageId={rowActiveId}
 											sourceTextParts={sourceTextParts}
-											sideEntryMap={sideEntries.get(m.id)}
+											sideEntryMap={m === dockSideRow && dockSideSource ? undefined : sideEntries.get(m.id)}
 											renderSideEntry={renderSideEntryStable}
 											problemSnapshot={problemSnapshot}
 											busy={busy}
@@ -2561,6 +2571,7 @@ export function Chat({
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
+					questionSideAction={renderSideEntry(dockSideSource)}
 					questionDraftRevision={Number(draftsReady)}
 					onPrepareBuiltin={prepareBuiltin}
 					onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
@@ -2916,7 +2927,7 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 /** Host-only composition/test seam; never part of the plugin SDK. */
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence,
-	pending,
+	pending, questionSideAction,
 	questionDraftRevision,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
@@ -2953,6 +2964,7 @@ export function DockOverlay({
 	viewTargets?: SessionViewTargets;
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
 	pending: ReturnType<typeof pendingQuestionOf>;
+	questionSideAction?: React.ReactNode;
 	questionDraftRevision: number;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
 	onBuiltinPendingInput: (question: QuestionData) => boolean;
@@ -3635,6 +3647,7 @@ export function DockOverlay({
 								<QuestionDock
 									key={questionDraftRevision}
 									viewReader={nativeViewReader}
+									sideAction={questionSideAction}
 									toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
 									toolCallId={pending.toolCallId}
 									input={pending.input as never}

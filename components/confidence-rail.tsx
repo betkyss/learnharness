@@ -23,12 +23,12 @@ import { CONFIDENCE_STOPS } from "@/src/core";
 
 /** The six-step ramp (owner ruling): 0 red → 100 emerald, indexed by stop. */
 export const CONFIDENCE_COLORS: readonly string[] = [
-	"#ef4444", // 0
-	"#f97316", // 30
-	"#eab308", // 50
-	"#84cc16", // 70
-	"#22c55e", // 90
-	"#10b981", // 100
+	"#c87b78", // 0
+	"#cb9368", // 30
+	"#c1a367", // 50
+	"#a0af76", // 70
+	"#7bae87", // 90
+	"#6ba993", // 100
 ];
 
 /** The stop ticks: the foreground ink at 35% (the old fixed

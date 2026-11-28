@@ -211,11 +211,11 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answe
 									"flex items-center gap-2 rounded-lg border px-3 py-1.5",
 									sel && key && "border-success/60 bg-success/10",
 									sel && !key && isQuiz && "border-error/60 bg-error/10",
-									sel && !isQuiz && "border-primary bg-accent",
+									sel && !isQuiz && "border-ring bg-accent",
 									!sel && key && "border-success/40",
 								)}
 							>
-								{letter && <span data-option-letter={letter} className="w-3 shrink-0 text-center text-xs font-medium text-muted-foreground/70">{letter}</span>}
+								{letter && <span data-option-letter={letter} className="w-3 shrink-0 text-center text-xs font-medium text-muted-foreground">{letter}</span>}
 								{isQuiz && (
 									// Zapf-Dingbats-derived SVG outlines — the exact LaTeX \ding{51}/
 									// \ding{55} hand-drawn shapes (owner, round 6); see ui/glyph-mark.
@@ -254,7 +254,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answe
 					{answer.other && (
 						<div
 							data-testid="answered-other"
-							className="flex items-center gap-2 rounded-lg border border-primary bg-accent px-3 py-1.5"
+							className="flex items-center gap-2 rounded-lg border border-ring bg-accent px-3 py-1.5"
 						>
 							<span>“<PathText text={answer.other} />”</span>
 						</div>

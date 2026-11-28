@@ -265,11 +265,11 @@ function contrastingText(hex: string): string {
 /** THE adapter: 12 theme colors → the CSS variables set on <html>.
  *  `--accent` stays the shadcn HOVER surface (derived from `surface`, so
  *  hovers never turn the highlight color); the theme's accent is
- *  `--lh-accent` (ring, toggles, the selected theme card). */
+ *  `--lh-accent` (filled actions and toggles). */
 export function themeVars(c: ThemeColors, mode: ThemeMode): Record<string, string> {
 	return {
 		"--background": c.background,
-		"--sidebar": c.surface,
+		"--sidebar": mode === "dark" ? shiftHex(c.surface, -17) : c.surface,
 		"--foreground": c.text,
 		"--card": c.surface,
 		"--card-foreground": c.text,
@@ -286,7 +286,7 @@ export function themeVars(c: ThemeColors, mode: ThemeMode): Record<string, strin
 		"--destructive": c.error,
 		"--border": c.border,
 		"--input": c.border,
-		"--ring": c.accent,
+		"--ring": mode === "dark" ? "#a1a1a1" : "#666666",
 		"--lh-accent": c.accent,
 		"--lh-accent-foreground": contrastingText(c.accent),
 		"--lh-line-strong": c.text,

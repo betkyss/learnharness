@@ -127,12 +127,12 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 				<div className="group/folder relative flex w-full items-center">
 					<button type="button" data-testid={`sidebar-folder-${folder.id}`} aria-expanded={open}
 						aria-label={`${open ? "Collapse" : "Expand"} folder ${folder.name}`}
-						onClick={onToggle} onContextMenu={onContextMenu}
-						className={cn("flex min-w-0 flex-1 items-center gap-1 pr-10 md:pr-3 text-left hover:bg-accent", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")}
+						title={folder.name} onClick={onToggle} onContextMenu={onContextMenu}
+						className={cn("flex min-w-0 flex-1 items-center gap-1 pr-10 md:pr-8 text-left hover:bg-accent", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")}
 						style={{ paddingLeft: sidebarFolderBox(depth).paddingLeft }}>
 						<ChevronRightIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground/70", open && "rotate-90")} />
 						<Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-						<span className={cn("min-w-0 flex-1 truncate", sidebarNameFont(compact))}>{folder.name}</span>
+						<span className={cn("min-w-0 flex-1", compact ? "truncate" : "line-clamp-2 wrap-anywhere leading-5", sidebarNameFont(compact))}>{folder.name}</span>
 					</button>
 					<button
 						type="button"

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Hint } from "./ui/hint";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SearchIcon, SparklesIcon, XIcon } from "lucide-react";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
@@ -752,21 +753,20 @@ export function MobileSessionControl({
 	};
 	const statsProps = { turns, contextTokens, cliContextWindow, pricing, onOpenDetail };
 	const trigger = (
-		<button
-			type="button"
-			ref={triggerRef}
-			data-testid="mobile-session-settings-trigger"
-			aria-label={`Session settings (${activeLabel})`}
-			aria-expanded={open}
-			aria-haspopup="dialog"
-			title={activeLabel}
-			onClick={open ? handleClose : handleOpen}
-			className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-0.5 md:gap-1 rounded-full px-2 text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
-		>
-			<SparklesIcon className="size-4" aria-hidden />
-			<span className="hidden max-w-32 truncate text-sm md:inline">{activeLabel}</span>
-			<ChevronDownIcon className="size-3.5 opacity-80" aria-hidden />
-		</button>
+		<Hint label={effectiveId ? `Model settings · ${activeLabel}` : "Choose a model"} action="open-model-picker">
+			<button
+				type="button"
+				ref={triggerRef}
+				data-testid="mobile-session-settings-trigger"
+				aria-label={`Session settings (${activeLabel})`}
+				aria-expanded={open}
+				aria-haspopup="dialog"
+				onClick={open ? handleClose : handleOpen}
+				className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors active:bg-accent hover:text-foreground"
+			>
+				<SparklesIcon className="size-4" aria-hidden />
+			</button>
+		</Hint>
 	);
 	return (
 		<>
