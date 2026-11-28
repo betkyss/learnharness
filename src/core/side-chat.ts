@@ -27,6 +27,7 @@ import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
 import type { LhViewMessage, LhViewPart } from "./view.ts";
 import {
 	activeProblemOf,
+	assistantProseOf,
 	failedOutputCallIds,
 	newMessageId,
 	PRACTICE_CONCLUDE_TOOL,
@@ -40,6 +41,7 @@ import {
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
 import { citationsToReadableText, collectCitations } from "./citations.ts";
 import { messageMarkdown } from "./session-markdown.ts";
+import { withoutQuizDraft } from "./quiz-draft.ts";
 import { answeredOptionLetters } from "./answer-presentation.ts";
 import { displayedOptionLetter, questionDisplayOptions, type QuestionAnswerData } from "./question-core.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
@@ -521,7 +523,7 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 			for (const text of userFacingTextOf(m.content)) blocks.push(`### Learner\n\n${text.trim()}`);
 		} else if (m.role === "assistant") {
 			const assistant = m as AssistantMessage;
-			for (const text of userFacingTextOf(assistant.content, failedOutputs)) blocks.push(`### Teacher\n\n${text.trim()}`);
+			for (const text of assistantProseOf(assistant, failedOutputs)) blocks.push(`### Teacher\n\n${text.trim()}`);
 			for (const question of pluginQuestions.filter(question => question.occurrence.messageId === m.id && !question.result)) {
 				const md = sidePluginQuestionMarkdown(question);
 				if (md) blocks.push(md);
@@ -593,9 +595,10 @@ export function sideChatModelTurns(thread: SideChatThread, lessonDocument: strin
 		if (message.role === "user") {
 			const parts: string[] = [];
 			if (i === 0) {
+				const passage = withoutQuizDraft(thread.anchor.blockText);
 				parts.push(
 					`<lesson>\n${lessonDocument || "(The session has no teaching content yet.)"}\n</lesson>`,
-					`The learner opened this side question on the following passage of the lesson:\n\n<passage>\n${thread.anchor.blockText}\n</passage>`,
+					`The learner opened this side question on the following passage of the lesson:\n\n<passage>\n${passage}\n</passage>`,
 				);
 			}
 			const quotes = quoteBlocks(message.quotes);

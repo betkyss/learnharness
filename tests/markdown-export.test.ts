@@ -14,6 +14,7 @@ import fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft, quizExplanation, quizInput } from "./fixtures/quiz-draft.ts";
 
 // ── the seam, BEFORE any config-loading import ──────────────────────────────
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-md-export-"));
@@ -65,6 +66,27 @@ describe("GET /api/chats/:id/markdown", () => {
 		const res = await GET(new Request("http://x/api"), { params: Promise.resolve({ id: chat.id }) });
 		assert.equal(res.status, 200);
 		assert.ok((res.headers.get("content-disposition") ?? "").includes('filename="session.md"'));
+	});
+
+	it("exports teaching and answered checks without the raw quiz draft", async () => {
+		const chat = createChat("Checks");
+		saveMessages(chat.id, [
+			{ id: "draft", role: "assistant", content: [
+				{ type: "text", text: [lessonBeforeQuiz, quizDraft.slice(0, quizDraft.indexOf("Let's call"))].join("\n\n").replaceAll("\n", "\r\n") },
+				{ type: "thinking", thinking: "Prepare the structured check." },
+				{ type: "text", text: [quizDraft.slice(quizDraft.indexOf("Let's call")), lessonAfterQuiz, quizExplanation].join("\n\n") },
+				{ type: "toolCall", id: "check-1", name: "quiz", arguments: quizInput },
+			] },
+			{ id: "answer", role: "toolResult", toolCallId: "check-1", toolName: "quiz", isError: false,
+				content: [], details: { correct: true, questionText: "What goes in Validation Commands?" } },
+		]);
+		const response = await GET(new Request("http://x/api"), { params: Promise.resolve({ id: chat.id }) });
+		assert.equal(response.status, 200);
+		const body = await response.text();
+		assert.ok(body.startsWith(["# Checks", "### Teacher", lessonBeforeQuiz, "### Teacher", lessonAfterQuiz, quizExplanation].join("\n\n")));
+		assert.equal(body.split(quizDraft).length, 2, "only the fenced teaching example contains the draft format");
+		assert.match(body, /What goes in Validation Commands\?/);
+		assert.match(body, /The learner answered correctly\./);
 	});
 
 	it("an empty session exports the bare header document", async () => {

@@ -23,6 +23,7 @@
 import { citationsToReadableText } from "./citations.ts";
 import type { LhMessage } from "./native-messages.ts";
 import {
+	assistantProseOf,
 	failedOutputCallIds,
 	PRACTICE_CONCLUDE_TOOL,
 	PRACTICE_PROBLEM_TOOL,
@@ -195,11 +196,11 @@ export function messageMarkdown(
 		for (const text of userFacingTextOf((message as { content: unknown }).content)) {
 			parts.push(`### Learner${anchor}\n\n${citationsToReadableText(text).trim()}`);
 		}
-	} else if (role === "assistant") {
-		for (const text of userFacingTextOf((message as { content: unknown }).content, ctx?.failedOutputCalls ?? failedOutputCallIds([message]))) {
+	} else if (message.role === "assistant") {
+		for (const text of assistantProseOf(message, ctx?.failedOutputCalls ?? failedOutputCallIds([message]))) {
 			parts.push(`### Teacher${anchor}\n\n${text.trim()}`);
 		}
-		if (message.role === "assistant" && Array.isArray(message.content)) {
+		if (Array.isArray(message.content)) {
 			for (const [contentIndex, block] of message.content.entries()) {
 				if (block.type !== "toolCall") continue;
 				const annotation = readPluginQuestionMessageAnnotation(message, contentIndex);

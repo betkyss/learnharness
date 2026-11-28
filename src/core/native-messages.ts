@@ -49,6 +49,7 @@ import {
 import { compactAnswerForModel, type QuestionAnswerData } from "./question-core.ts";
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
 import { parseQuestionInput } from "./tool-parts.ts";
+import { quizDraftTextParts, settledDraftTextState, withoutQuizDraft } from "./quiz-draft.ts";
 import { expandCitationsForModel } from "./citations.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
 
@@ -328,6 +329,25 @@ export function userFacingTextOf(content: unknown, failedOutputCalls?: ReadonlyS
 		if (typeof text === "string" && text.trim()) out.push(text);
 	}
 	return out;
+}
+
+/** Prose for learner-visible documents. The raw prose above also supplies
+ * extraction fingerprints, which must remain stable across display fixes. */
+export function assistantProseOf(assistant: AssistantMessage, failedOutputCalls: ReadonlySet<string>): string[] {
+	const state = settledDraftTextState(assistant);
+	if (!Array.isArray(assistant.content)) {
+		return userFacingTextOf(assistant.content).map(text => withoutQuizDraft(text, state)).filter(text => text.trim());
+	}
+	const draftParts = quizDraftTextParts(assistant);
+	return userFacingTextOf(assistant.content.map((block, index) => {
+		const visible = draftParts.get(index);
+		if (visible !== undefined) return { type: "text", text: visible };
+		if (block?.type === "toolCall" && !failedOutputCalls.has(block.id)) {
+			const text = sendToUserText(block);
+			if (text !== undefined) return { type: "text", text: withoutQuizDraft(text, state) };
+		}
+		return block;
+	}), failedOutputCalls);
 }
 
 /** Failed output calls remain retry context, not delivered teaching.

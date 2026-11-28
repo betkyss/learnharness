@@ -10,6 +10,7 @@ import { Type } from "typebox";
 import { createAssistantMessageEventStream, createFauxCore, fauxAssistantMessage, fauxToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { PiEngine } from "../src/agent/models.ts";
 import type { LhMessage, SideChatThread } from "../src/core/index.ts";
+import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft, quizInput } from "./fixtures/quiz-draft.ts";
 
 assert.equal(process.env.NODE_ENV, "test");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-side-delivery-"));
@@ -84,6 +85,27 @@ function gradedAnswer() {
 		correctIndices: resolveCorrect(args.correctAnswer, options).indices, explanation: args.explanation, createdAt: at },
 	{ values: ["b"], thinking: "My reasoning", confidence: 75 });
 }
+
+it("an open check's quiz draft stays out of the side helper lesson and saved anchor", async () => {
+	const f = fixture();
+	const reply = fauxAssistantMessage([
+		{ type: "text", text: [lessonBeforeQuiz, quizDraft, lessonAfterQuiz].join("\n\n") },
+		fauxToolCall("quiz", quizInput, { id: "check" }),
+	], { stopReason: "toolUse" });
+	chatStore.saveMessages(f.chatId, [newUserMessage("Show me the template"), { ...reply, id: f.anchor.messageId }]);
+	const response = await f.service.ask(f.chatId, { anchor: f.anchor, text: "Why is this needed?", quotes: [] });
+	const reader = await seenPartial(response);
+	try {
+		assert.equal(chatStore.getChat(f.chatId)?.sideChats?.[0]?.anchor.blockText, [lessonBeforeQuiz, lessonAfterQuiz].join("\n\n"));
+		const context = JSON.stringify(f.contexts);
+		assert.ok(context.includes(lessonBeforeQuiz) && context.includes(lessonAfterQuiz));
+		assert.match(context, /OPEN question/);
+		assert.doesNotMatch(context, /mcp_learnharness_quiz|correctAnswer|The placeholder is replaced by concrete checks/);
+	} finally {
+		f.finish();
+		await reader.cancel();
+	}
+});
 async function mainInput(chatId: string, input: unknown, service: ReturnType<typeof createSideChatService>) {
 	const main = createFauxCore({}); const contexts: TranscriptContext[] = [];
 	main.appendResponses([(context) => { contexts.push(context); return fauxAssistantMessage("The teacher moves on."); }]);

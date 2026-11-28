@@ -5,7 +5,7 @@
 import { emit } from "../core/events.ts";
 import type { ChatRecord, SideChatMessage, SideChatThread } from "../core/contracts.ts";
 import type { ChatStore } from "../core/ports.ts";
-import { failedOutputCallIds, newMessageId, userFacingTextOf } from "../core/native-messages.ts";
+import { assistantProseOf, failedOutputCallIds, newMessageId } from "../core/native-messages.ts";
 import {
 	newSideQuestion, newSideThread, sideSegmentId, sideChatLessonDocument,
 	sideChatModelTurns, sideThreadAwaitsAnswer, type SideAskInput,
@@ -132,10 +132,11 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		if (!target && input.anchor) {
 			const segment = sideSegmentId(record.messages, input.anchor.messageId);
 			if (!segment) return Response.json({ error: "The source is not a teaching segment in this session" }, { status: 400 });
+			const lesson = record.messages.find(message => message.id === segment && message.role === "assistant");
 			target = threads.find((thread) => thread.anchor.messageId === segment) ?? newSideThread({
 				...input.anchor, messageId: segment, partId: `${segment}-t0`, blockIndex: 0,
 				// The client chooses a segment, not what the tutor allegedly said.
-				blockText: userFacingTextOf(record.messages.find((message) => message.id === segment && message.role === "assistant")?.content ?? [], failedOutputCallIds(record.messages)).join("\n\n").slice(0, 4_000) || "This teaching segment and its associated question.",
+				blockText: (lesson?.role === "assistant" ? assistantProseOf(lesson, failedOutputCallIds(record.messages)).join("\n\n").slice(0, 4_000) : "") || "This teaching segment and its associated question.",
 			});
 		}
 		if (!target) return Response.json({ error: "A teaching segment or threadId is required" }, { status: 400 });

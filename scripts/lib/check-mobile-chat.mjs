@@ -6,6 +6,79 @@ export const inlineMarkdownSample = [
 	"Обычная строка под примером.",
 ].join("\n");
 
+export const wrappingCodeSource = [
+	"# Feature Planning",
+	"",
+	`Create a plan in specs/*.md and complete the validation with ${"a".repeat(130)}.`,
+	"  Keep this required command.",
+].join("\n");
+
+export const wrappingMarkdownSample = [
+	`Read (\`IMPORTANT: Keep the required command ${"b".repeat(130)}\`), then run it.`,
+	"```md startLine=7\n" + wrappingCodeSource + "\n```",
+].join("\n\n");
+
+export function measureCodeWrapping(scope) {
+	const inline = [...scope.querySelectorAll('p [data-streamdown="inline-code"]')]
+		.find(el => el.textContent.startsWith("IMPORTANT: Keep the required command "));
+	const block = [...scope.querySelectorAll('[data-testid="md-code"]')]
+		.find(el => el.querySelector("pre")?.textContent.includes("# Feature Planning"));
+	const body = block.querySelector('[data-streamdown="code-block-body"]');
+	const code = body.querySelector("pre > code");
+	const range = document.createRange();
+	const rects = el => {
+		range.selectNodeContents(el);
+		return [...range.getClientRects()].filter(rect => rect.width > 0);
+	};
+	const rows = boxes => new Set(boxes.map(rect => Math.round(rect.top))).size;
+	const inlineRects = rects(inline);
+	const paragraph = inline.closest("p").getBoundingClientRect();
+	const well = body.getBoundingClientRect();
+	return {
+		inlineRows: rows(inlineRects),
+		inlineFits: inlineRects.every(rect => rect.left >= paragraph.left - 1 && rect.right <= paragraph.right + 1),
+		blockFits: body.scrollWidth <= body.clientWidth + 1 && rects(code).every(rect => rect.left >= well.left - 1 && rect.right <= well.right + 1),
+		startLine: getComputedStyle(code).counterReset,
+		lines: [...code.children].map(line => ({
+			text: line.textContent.trimEnd(),
+			rows: rows(rects(line)),
+			counted: getComputedStyle(line, "::before").counterIncrement === "line 1",
+		})),
+	};
+}
+
+export function assertCodeWrapping(actual, narrow, label) {
+	assert.equal(actual.inlineRows > 1, narrow, `${label} inline code rows`);
+	assert.equal(actual.inlineFits, narrow, `${label} inline code fits`);
+	assert.equal(actual.blockFits, narrow, `${label} code block fits`);
+	assert.equal(actual.startLine, "line 6", `${label} starts at line 7`);
+	assert.deepEqual(actual.lines.map(line => line.text), wrappingCodeSource.split("\n"), `${label} retains the source lines`);
+	assert.ok(actual.lines.every(line => line.counted), `${label} counts each source line once`);
+	assert.equal(actual.lines[2].rows > 1, narrow, `${label} wraps one source line onto several visual rows`);
+}
+
+export async function copyWrappedCode(scope) {
+	const button = [...scope.querySelectorAll('[aria-label="Copy code"]')]
+		.find(el => el.closest('[data-testid="md-code"]').querySelector("pre")?.textContent.includes("# Feature Planning"));
+	const clipboard = navigator.clipboard;
+	const method = Object.getOwnPropertyDescriptor(clipboard, "writeText");
+	let write;
+	let timer;
+	const copied = new Promise(resolve => {
+		write = resolve;
+		timer = setTimeout(() => resolve(undefined), 2000);
+	});
+	Object.defineProperty(clipboard, "writeText", { configurable: true, value: async text => write(text) });
+	try {
+		button.click();
+		return await copied;
+	} finally {
+		clearTimeout(timer);
+		if (method) Object.defineProperty(clipboard, "writeText", method);
+		else delete clipboard.writeText;
+	}
+}
+
 export function measureInlineMarkdown(paragraph) {
 	const range = document.createRange();
 	const center = box => box.top + box.height / 2;
@@ -53,22 +126,27 @@ export function assertInlineMarkdown(actual, reference, label) {
 	assert.ok(colonOffset !== null && Math.abs(colonOffset) < actual.leading / 2, `${label} keeps the colon on the filename's line`);
 }
 
-export function mockSideReply(answer) {
+export function mockSideReply(answer, followUpAnswer) {
 	const fetchOriginal = window.fetch;
+	let saved;
 	window.fetch = async (url, options) => {
 		if (options?.method !== "POST" || !new URL(url, location.href).pathname.endsWith("/side-chats")) {
 			return fetchOriginal(url, options);
 		}
-		const { anchor, text } = JSON.parse(options.body);
-		const thread = { id: "side_" + anchor.messageId, anchor, messages: [{ id: "ask", role: "user", text }] };
+		const { anchor, threadId, text } = JSON.parse(options.body);
+		const previous = saved?.messages ?? [];
+		const thread = { id: threadId ?? "side_" + anchor.messageId, anchor: anchor ?? saved.anchor,
+			messages: [...previous, { id: "ask_" + previous.length, role: "user", text }] };
+		const reply = saved ? followUpAnswer ?? answer : answer;
 		const encode = event => new TextEncoder().encode(JSON.stringify(event) + "\n");
 		return new Response(new ReadableStream({
 			start(stream) {
 				stream.enqueue(encode({ type: "snapshot", thread }));
-				stream.enqueue(encode({ type: "text", text: answer }));
+				stream.enqueue(encode({ type: "text", text: reply }));
 				window.finishSideReply = () => {
-					const messages = [...thread.messages, { id: "reply", role: "assistant", text: answer }];
-					stream.enqueue(encode({ type: "done", thread: { ...thread, messages } }));
+					const messages = [...thread.messages, { id: "reply_" + previous.length, role: "assistant", text: reply }];
+					saved = { ...thread, messages };
+					stream.enqueue(encode({ type: "done", thread: saved }));
 					stream.close();
 				};
 			},
@@ -237,7 +315,7 @@ async function checkMobileSideQuestion(page, screenshot) {
 	const draft = "Why does the surface get warmer? ".repeat(60) + "x".repeat(180);
 	const answer = inlineMarkdownSample;
 	const reference = await page.$eval('[data-session-find-root] .lh-prose p:has(br):has(code)', measureInlineMarkdown);
-	await page.evaluate(mockSideReply, answer);
+	await page.evaluate(mockSideReply, answer, wrappingMarkdownSample);
 	try {
 		const entry = '[data-testid="side-conversation-button"]';
 		await page.$eval(entry, button => button.scrollIntoView({ block: "center" }));
@@ -292,6 +370,21 @@ async function checkMobileSideQuestion(page, screenshot) {
 		assert.ok(result.visible, "the complete side answer is visible after a long question");
 		assertInlineMarkdown(await page.$eval('[data-testid="side-helper-message"] p', measureInlineMarkdown), reference, "mobile Side question");
 		assert.ok(await page.$eval(input, field => field === document.activeElement), "tapping Send keeps the keyboard on the side input");
+
+		await page.focus(input);
+		await page.keyboard.sendCharacter("Show the complete command.");
+		const send = '[aria-label="Send side question"]:not(:disabled)';
+		await page.waitForSelector(send);
+		await page.tap(send);
+		for (const [scope, label] of [
+			['[data-testid="side-streaming-answer"]', "streaming mobile Side question"],
+			['[data-testid="side-helper-message"]:has([data-testid="md-code"])', "settled mobile Side question"],
+		]) {
+			await page.waitForSelector(scope + ' [data-testid="md-code"] pre');
+			assertCodeWrapping(await page.$eval(scope, measureCodeWrapping), true, label);
+			assert.equal(await page.$eval(scope, copyWrappedCode), wrappingCodeSource + "\n");
+			if (scope.includes("side-streaming-answer")) await page.evaluate(() => window.finishSideReply());
+		}
 	} finally {
 		await page.evaluate(() => {
 			window.restoreSideReply();

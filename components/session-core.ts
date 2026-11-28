@@ -29,6 +29,7 @@ import {
 	newThinkingMessage,
 	newUserMessage,
 	projectView,
+	type LiveTurnState,
 	type ChatInput,
 	type LhMarkerMessage,
 	type LhMessage,
@@ -445,7 +446,7 @@ export class SessionModel {
 	 *  re-project the active tail and historical LhViewMessage identities stay stable. */
 	private projectViewCached(
 		messages: LhMessage[],
-		live?: { executions: ReadonlyMap<string, LiveExecution>; inFlight: boolean; streamingIds: ReadonlySet<string> },
+		live?: LiveTurnState,
 	): LhViewMessage[] {
 		const base = this.base;
 		const tail = this.tail;
@@ -468,7 +469,7 @@ export class SessionModel {
 	private canProjectPrefixIndependently(
 		base: readonly LhMessage[],
 		tail: readonly LhMessage[],
-		live?: { executions: ReadonlyMap<string, LiveExecution>; inFlight: boolean; streamingIds: ReadonlySet<string> },
+		live?: LiveTurnState,
 	): boolean {
 		const lastBase = base[base.length - 1]!;
 		const firstTail = tail[0]!;
@@ -509,7 +510,7 @@ export class SessionModel {
 	getState(): SessionState {
 		const live =
 			this.statusValue === "submitted" || this.statusValue === "streaming"
-				? { executions: this.executions, inFlight: true, streamingIds: this.streamingIds }
+				? { executions: this.executions, inFlight: true, streamingIds: this.streamingIds, activeMessageId: this.streamingMessageId }
 				: undefined;
 		const messages = this.nativeHistory();
 		const latest = failedResponseAtEnd(messages);
@@ -862,6 +863,7 @@ export class SessionModel {
 				const id = message.id ?? this.streamingMessageId ?? localId();
 				const withId = { ...message, id } as LhMessage;
 				if (agent.type === "message_end") {
+					this.streamingMessageId = null; // slot done — next start mints fresh
 					this.incompleteUsageIds.delete(id);
 					if (message.role === "assistant" && message.stopReason === "error") {
 						this.liveFailureId = id;
@@ -881,9 +883,6 @@ export class SessionModel {
 						const idx = this.tail.findIndex((m) => m.id === id);
 						this.tail = idx === -1 ? [...this.tail, withId] : this.tail.with(idx, withId);
 					});
-				}
-				if (agent.type === "message_end") {
-					this.streamingMessageId = null; // slot done — next start mints fresh
 				}
 				return true; // a message event is view work, even empty content
 			}

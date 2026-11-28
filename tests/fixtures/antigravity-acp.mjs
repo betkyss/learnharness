@@ -201,6 +201,7 @@ async function handle({ method, id, params, result, error }) {
 				log(fixture.promptLog, { permissionAnswer: answer });
 			}
 			if (fixture.stdoutToolOnly) update({ sessionUpdate: "tool_call", toolCallId: "fixture-unadmitted", title: "learnharness / read", status: "in_progress", rawInput: { key: "synthetic" } });
+			for (const chunk of fixture.beforeToolUpdates ?? []) update(chunk);
 			let text = fixture.reply ?? "Fixture Gemini response";
 			const call = fixture.toolCallsByModel?.[model] ?? fixture.toolCall;
 			const calls = fixture.parallelToolCalls ?? fixture.toolCalls ?? (call ? [call] : []);

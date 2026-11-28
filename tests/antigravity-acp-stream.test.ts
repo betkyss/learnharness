@@ -9,6 +9,9 @@ import { Type } from "typebox";
 import { antigravityErrorCode } from "../src/agent/antigravity/errors.ts";
 import { streamAntigravity } from "../src/agent/antigravity/stream.ts";
 import { createWorkerRequestScope } from "../src/agent/worker-request-admission.ts";
+import { projectView } from "../src/core/view.ts";
+import { quizInputSchema } from "../src/core/question-core.ts";
+import { lessonBeforeQuiz, quizDraft, quizInput } from "./fixtures/quiz-draft.ts";
 
 const model: Model<Api> = {
 	id: "gemini-fixture-pro", name: "Fixture Gemini Pro", api: "antigravity-acp", provider: "antigravity", baseUrl: "",
@@ -75,6 +78,28 @@ test("thoughts and text stream in separate blocks and the last Pi message carrie
 	]);
 	assert.deepEqual(message.usage, { input: 13, output: 7, reasoning: 3, cacheRead: 2, cacheWrite: 1, totalTokens: 23,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+});
+
+test("ACP text chunks keep the quiz draft in the native reply and pose the quiz separately", async t => {
+	const beforeToolText = [lessonBeforeQuiz + "\n\n", ...quizDraft.split(/(?<=\n)/)];
+	const beforeToolUpdates = beforeToolText.map(text => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }));
+	beforeToolUpdates.splice(-1, 0, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Prepare the structured check." } });
+	useFixture(t, { beforeToolUpdates, toolCall: { name: "quiz", args: quizInput } });
+	const controller = new AbortController();
+	t.after(() => controller.abort());
+	const stream = streamAntigravity(model, normalizeContext({
+		...question, tools: [{ name: "quiz", description: "Check understanding.", parameters: quizInputSchema }],
+	}), { signal: controller.signal });
+	const chunks: string[] = [];
+	for await (const event of stream) if (event.type === "text_delta") chunks.push(event.delta);
+	const reply = await stream.result();
+	assert.deepEqual(chunks, beforeToolText);
+	assert.equal(reply.stopReason, "toolUse", reply.errorMessage);
+	assert.deepEqual(reply.content.map(block => block.type), ["text", "thinking", "text", "toolCall"]);
+	assert.equal(reply.content.flatMap(block => block.type === "text" ? [block.text] : []).join(""), beforeToolText.join(""));
+	const parts = projectView([{ ...reply, id: "acp-check" }]).flatMap(message => message.parts);
+	assert.deepEqual(parts.filter(part => part.type === "text").map(part => part.text?.trim()), [lessonBeforeQuiz]);
+	assert.equal(parts.find(part => part.type === "tool-quiz")?.state, "input-available");
 });
 
 const square = { name: "square", description: "Square a number.", parameters: Type.Object({ value: Type.Integer() }) };

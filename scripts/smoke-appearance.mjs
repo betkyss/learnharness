@@ -12,7 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
 import { checkChatSwitching, seedChatSwitching, waitForDesktopSidebar } from "./lib/check-chat-switching.mjs";
-import { assertInlineMarkdown, checkMobileChat, inlineMarkdownSample, measureInlineMarkdown } from "./lib/check-mobile-chat.mjs";
+import { assertCodeWrapping, assertInlineMarkdown, checkMobileChat, copyWrappedCode, inlineMarkdownSample, measureCodeWrapping, measureInlineMarkdown, wrappingCodeSource, wrappingMarkdownSample } from "./lib/check-mobile-chat.mjs";
+import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft } from "../tests/fixtures/quiz-draft.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const testHome = fs.mkdtempSync(path.join(os.tmpdir(), "lh-appearance-"));
@@ -22,17 +23,28 @@ fs.writeFileSync(path.join(testHome, "auth.json"), "{}\n");
 // Synthetic records never invoke a model or modify the user's sessions.
 fs.mkdirSync(path.join(testHome, "data/chats"));
 const assistant = (id, content) => ({ id, role: "assistant", content, api: "openai-completions", provider: "fixture", model: "synthetic", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 1 });
-const lesson = "## Учимся рассуждать\n\nПрочитайте пример и объясните ход мысли своими словами. The same type scale supports both languages.\n\n| Понятие | Значение |\n| --- | --- |\n| Функция | Повторяемое действие |\n\n`const answer = 42;`\n\n" + inlineMarkdownSample;
+const lesson = "## Учимся рассуждать\n\nПрочитайте пример и объясните ход мысли своими словами. The same type scale supports both languages.\n\n| Понятие | Значение |\n| --- | --- |\n| Функция | Повторяемое действие |\n\n`const answer = 42;`";
 for (const type of ["check", "predict"]) {
 	const id = type === "check" ? "typography" : "prediction";
-	fs.writeFileSync(path.join(testHome, "data/chats", id + ".json"), JSON.stringify({
+	const paragraphs = Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}. Read the next example.`).join("\n\n");
+	const prose = { type: "text", text: [paragraphs, lesson, inlineMarkdownSample].join("\n\n") };
+	const draftSample = type === "check" ? [lessonBeforeQuiz, quizDraft, lessonAfterQuiz, ""].join("\n\n") : "";
+	const record = {
 		version: 1, id, title: "Typography · Размеры текста", kind: "teach", createdAt: "2026-11-02T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z",
 		messages: [
 			assistant("probe", [{ type: "toolCall", id: "probe", name: "probe_done", arguments: { assessment: { strands: [{ strand: "Functions", assessment: "Ready for a check." }] } } }]),
 			{ id: "probe-result", role: "toolResult", toolCallId: "probe", toolName: "probe_done", content: [{ type: "text", text: "ok" }], details: { ok: true }, isError: false, timestamp: 2 },
-			assistant("lesson", [{ type: "text", text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}. Read the next example.`).join("\n\n") + "\n\n" + lesson }, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type, nodeId: "functions", question: "Что возвращает `/feature`? What does it return?", options: [{ value: "42", label: "Result: `value` — $42$." }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
+			assistant("lesson", [prose, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type, nodeId: "functions", question: "Что возвращает `/feature`? What does it return?", options: [{ value: "42", label: "Result: `value` — $42$." }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
 		],
-	}));
+	};
+	const file = path.join(testHome, "data/chats", id + ".json");
+	if (type === "check") {
+		// Keep the navigation fixture's existing content and layout.
+		fs.writeFileSync(file, JSON.stringify(record));
+		seedChatSwitching(path.join(testHome, "data"), id);
+	}
+	prose.text = [paragraphs, draftSample + lesson, wrappingMarkdownSample, inlineMarkdownSample].join("\n\n");
+	fs.writeFileSync(file, JSON.stringify(record));
 }
 const probeOnly = {
 	version: 1, id: "probe-only", title: "Temperature", kind: "teach",
@@ -42,7 +54,7 @@ const probeOnly = {
 		anchor: { messageId: "temperature", partId: "temperature-t0", blockIndex: 0, blockText: "A question about commands." },
 		messages: [
 			{ id: "ask", role: "user", text: "Что делает эта команда?", at: "2026-11-02T00:00:00.000Z" },
-			{ id: "reply", role: "assistant", text: inlineMarkdownSample, at: "2026-11-02T00:00:01.000Z" },
+			{ id: "reply", role: "assistant", text: inlineMarkdownSample + "\n\n" + wrappingMarkdownSample, at: "2026-11-02T00:00:01.000Z" },
 		],
 	}],
 	messages: [assistant("temperature", [{ type: "toolCall", id: "temperature-check", name: "probe", arguments: {
@@ -52,7 +64,6 @@ const probeOnly = {
 	} }])],
 };
 fs.writeFileSync(path.join(testHome, "data/chats/probe-only.json"), JSON.stringify(probeOnly));
-seedChatSwitching(path.join(testHome, "data"), "typography");
 // Next's supported font fixture avoids external font downloads in this check.
 const require = createRequire(path.join(root, "package.json"));
 const { getFontAxes } = require("next/dist/compiled/@next/font/dist/google/get-font-axes.js");
@@ -126,6 +137,9 @@ const revealCode = await page.$eval(q("teach-check-reveal") + ' [data-question-p
 	display: getComputedStyle(code).display, text: code.textContent,
 }));
 assert.deepEqual(revealCode, { display: "inline-block", text: "/feature" }, "Check invitation keeps its preview layout");
+const savedLesson = await page.$eval('[role="log"] [data-session-find-root]', el => el.textContent);
+assert.ok(savedLesson.includes(lessonBeforeQuiz) && savedLesson.includes(lessonAfterQuiz), "the paragraphs around the quiz draft are visible");
+assert.doesNotMatch(savedLesson, /mcp_learnharness_quiz|correctAnswer|The placeholder is replaced by concrete checks/);
 async function typography(){return page.evaluate(()=>{
 	const read = selector => { const el = document.querySelector(selector); if (!el) throw new Error(`Missing ${selector}`); const s = getComputedStyle(el); return { size: parseFloat(s.fontSize), leading: parseFloat(s.lineHeight) }; };
 	return {
@@ -230,6 +244,9 @@ for (const width of [1440, 390]) {
 	await new Promise(r=>setTimeout(r,300));
 	checkTypography(await typography());
 	assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`overflow at ${width}`);
+	await page.$eval('[data-session-find-root] [data-testid="md-code"]', el => el.scrollIntoView({ block: "center" }));
+	assertCodeWrapping(await page.$eval('[data-session-find-root]', measureCodeWrapping), width === 390, `lesson at ${width}px`);
+	assert.equal(await page.$eval('[data-session-find-root]', copyWrappedCode), wrappingCodeSource + "\n");
 	await screenshot(`lesson-${width}`);
 }
 const codeReference = await checkMobileChat(page, origin + "/chat/prediction", screenshot);
@@ -282,6 +299,8 @@ await page.click(q("question-dock") + " " + sideAction);
 const savedSideAnswer = q("side-helper-message") + " p";
 await page.waitForSelector(savedSideAnswer);
 assertInlineMarkdown(await page.$eval(savedSideAnswer, measureInlineMarkdown), codeReference, "stored Side question reopened from disk");
+assertCodeWrapping(await page.$eval(q("side-helper-message"), measureCodeWrapping), true, "stored Side question reopened from disk");
+assert.equal(await page.$eval(q("side-helper-message"), copyWrappedCode), wrappingCodeSource + "\n");
 await page.click('[aria-label="Close side conversation"]');
 const modelIcon = await page.$eval(q("mobile-session-settings-trigger"), button => ({
 	text: button.textContent.trim(), icons: button.querySelectorAll("svg").length, label: button.getAttribute("aria-label"),

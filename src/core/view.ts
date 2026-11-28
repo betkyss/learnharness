@@ -39,6 +39,7 @@ import { readPluginQuestionMessageAnnotation, readPluginQuestionCancellation, ty
 import { pluginProblemForCall, type PluginProblemSnapshot } from "./plugin-problems.ts";
 import { activeCompactionOf, type CompactionDetails } from "./compaction.ts";
 import { QUESTION_TOOLS } from "./pending.ts";
+import { quizDraftTextParts, settledDraftTextState, withoutQuizDraft } from "./quiz-draft.ts";
 import type { SubagentArtifactData, SubagentResultMeta } from "./contracts/jobs.ts";
 import type { PlanBlockData } from "./contracts/chat.ts";
 
@@ -99,6 +100,8 @@ export interface LiveTurnState {
 	 *  empty reasoning part — the thinking row — so the placeholder's
 	 *  handoff is seamless; settled empty messages stay hidden. */
 	streamingIds: ReadonlySet<string>;
+	/** The message still receiving text updates. Its tool can run after text ends. */
+	activeMessageId?: string | null;
 }
 
 function textPart(text: string): LhViewPart {
@@ -236,6 +239,12 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 			const reasoning: LhViewPart[] = [];
 			let textN = 0;
 			let reasoningN = 0;
+			const writing = m.id === live?.activeMessageId;
+			const draftTextParts = quizDraftTextParts(assistant, writing);
+			const pushText = (raw: string, text = raw) => {
+				const id = `${m.id}-t${textN++}`;
+				if (text === raw || text.trim()) rest.push({ type: "text", id, text, state: "done" });
+			};
 			// LIVE IS POSITIVE EVIDENCE (owner, 2026-10-05): a call renders
 			// live ONLY when its own message is streaming THIS turn — session
 			// busyness alone can never resurrect a settled call (the practice
@@ -245,7 +254,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 			const streamingMessage = live?.streamingIds.has(m.id) === true;
 			for (const [contentIndex, block] of assistant.content.entries()) {
 				if (block.type === "text") {
-					rest.push({ type: "text", id: `${m.id}-t${textN++}`, text: block.text, state: "done" });
+					pushText(block.text, draftTextParts.get(contentIndex));
 				} else if (block.type === "thinking") {
 					reasoning.push({ type: "reasoning", id: `${m.id}-r${reasoningN++}`, text: block.thinking, state: "done" });
 				} else if (block.type === "toolCall") {
@@ -277,7 +286,8 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 						} else {
 							const text = sendToUserText(block);
 							if (text !== undefined) {
-								rest.push({ type: "text", id: `${m.id}-t${textN++}`, text, state: "done" });
+								const streaming = writing && contentIndex === assistant.content.length - 1;
+								pushText(text, withoutQuizDraft(text, streaming ? "streaming" : settledDraftTextState(assistant)));
 							}
 						}
 						// No live tool card or acknowledgement: this channel is

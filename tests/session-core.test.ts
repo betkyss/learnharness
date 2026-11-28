@@ -28,7 +28,8 @@ import { newUserMessage, newAnswerResult, newThinkingMessage, needsContinuation,
 import { endsInFailedTurn, newCompactionMarker, newPlanBlockMessage, projectView } from "../src/core/index.ts";
 import { buildProbeHandoffSteer, buildSubagentSteer } from "../src/core/contracts/jobs.ts";
 import { dismissedAnswer } from "../src/core/question-core.ts";
-import { buildAnswer, type QuestionData } from "../src/core/question-core.ts";
+import { buildAnswer, resolveCorrect, type QuestionData } from "../src/core/question-core.ts";
+import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft, quizExplanation, quizInput } from "./fixtures/quiz-draft.ts";
 
 it("usage-only reads neither adopt a transcript nor supersede a canonical read", async () => {
 	const transcript = Promise.withResolvers<Response>();
@@ -113,7 +114,7 @@ function dietFetch(opts: {
 	}) as typeof globalThis.fetch;
 }
 
-function assistantMsg(id: string, text: string): LhMessage {
+function assistantMsg(id: string, text: string): Extract<LhMessage, { role: "assistant" }> {
 	return {
 		id,
 		role: "assistant",
@@ -123,7 +124,7 @@ function assistantMsg(id: string, text: string): LhMessage {
 		timestamp: 0,
 		provider: "openrouter",
 		model: "test",
-	} as unknown as LhMessage;
+	} as unknown as Extract<LhMessage, { role: "assistant" }>;
 }
 
 /** A streaming assistant partial (pi events carry the FULL partial — and
@@ -265,6 +266,87 @@ describe("postInputEvent (the 409 identity-retry)", { skip: process.env.NO_SLOW 
 // ─── send: optimistic appends + wire consumption ────────────────────────────
 
 describe("send (one input event, verbatim consumption)", () => {
+	for (const provider of ["antigravity", "openrouter"]) {
+		it(`hides the quiz draft in ${provider} partials and the reopened lesson`, async () => {
+			const prefix = lessonBeforeQuiz + "\n\n";
+			const text = prefix + quizDraft + "\n\n" + lessonAfterQuiz + "\n\n" + quizExplanation;
+			const splitAt = prefix.length + quizDraft.indexOf("Let's call");
+			const proseBlocks = (value: string) => [
+				{ type: "text" as const, text: value.slice(0, splitAt) },
+				...(value.length >= splitAt ? [
+					{ type: "thinking" as const, thinking: "Prepare the structured check." },
+					{ type: "text" as const, text: value.slice(splitAt) },
+				] : []),
+			];
+			const toolCall = { type: "toolCall" as const, id: "check-1", name: "quiz", arguments: quizInput };
+			const reply = { ...assistantMsg("saved-check", text), provider, content: [...proseBlocks(text), toolCall], stopReason: "toolUse" as const };
+			const { id: _id, ...wireReply } = reply;
+			const visibleText = (session: SessionModel) => session.getState().messages
+				.filter(message => message.role === "assistant")
+				.flatMap(message => message.parts.filter(part => part.type === "text").map(part => part.text?.trim()))
+				.join("\n\n").trim();
+			const frames = new Map<string, string>();
+			const session = model({
+				fetch: dietFetch({ userText: "Show me the template", settledMessages: [reply], stream: () => sseResponse(
+					{ type: "message_start", message: { ...wireReply, content: [] } },
+					...Array.from(quizDraft, (_, index) => {
+						const event = partial(proseBlocks(prefix + quizDraft.slice(0, index + 1)));
+						return { ...event, message: { ...wireReply, content: (event.message as { content: unknown }).content } };
+					}),
+					{ type: "message_end", message: wireReply },
+					{ type: "tool_execution_end", toolCallId: toolCall.id, toolName: "quiz", isError: false, result: { content: [{ type: "text", text: "Question posed" }], details: null } },
+					"[DONE]",
+				) }),
+				onChange: () => {
+					const last = session.getState().nativeMessages.at(-1);
+					if (last?.role === "assistant") {
+						const raw = last.content.flatMap(block => block.type === "text" ? [block.text] : []).join("");
+						frames.set(raw, visibleText(session));
+					}
+				},
+			});
+			await session.send({ type: "text", text: "Show me the template" });
+
+			for (const [index, char] of Array.from(quizDraft).entries()) {
+				assert.equal(frames.get(prefix + quizDraft.slice(0, index + 1)), lessonBeforeQuiz, `visible after character ${index} (${JSON.stringify(char)})`);
+			}
+			const reopened = model({ initialMessages: [reply] });
+			const prose = [lessonBeforeQuiz, lessonAfterQuiz, quizExplanation].join("\n\n");
+			assert.equal(visibleText(session), prose);
+			assert.equal(visibleText(reopened), prose);
+			assert.deepEqual(reopened.getState().nativeMessages, [reply]);
+			assert.equal(pendingQuestionOf(reopened.getState().nativeMessages)?.toolCallId, toolCall.id);
+			const answer = buildAnswer({
+				id: toolCall.id, kind: "quiz", question: quizInput.question, mode: "single-select",
+				options: quizInput.options, correctIndices: resolveCorrect(quizInput.correctAnswer, quizInput.options).indices, createdAt: "fixture",
+			}, { values: ["replace"] });
+			assert.equal(answer.correct, true);
+			const answered = model({ initialMessages: [reply, newAnswerResult(toolCall.id, "quiz", answer), assistantMsg("feedback", "Correct. Keep the required command.")] });
+			const card = answered.getState().messages.flatMap(message => message.parts).find(part => part.type === "tool-quiz");
+			assert.equal(card?.state, "output-available");
+			assert.equal(visibleText(answered), prose + "\n\nCorrect. Keep the required command.");
+		});
+	}
+
+	it("preserves an unfenced quiz example discussed by the teacher without posing a check", () => {
+		const explanation = `Here is a complete example of the quiz tool call:\n\n${quizDraft}\n\nThe final sentence introduces the call.`;
+		const reopened = model({ initialMessages: [assistantMsg("quiz-demo", explanation)] });
+		assert.equal(reopened.getState().messages.at(-1)?.parts.at(-1)?.text, explanation);
+	});
+
+	it("does not reveal an interrupted quiz draft when the transcript settles", async () => {
+		const text = lessonBeforeQuiz + "\n\n" + quizDraft.slice(0, quizDraft.indexOf("Let's call")) + "Let's ca";
+		const reply = { ...assistantMsg("interrupted-check", text), stopReason: "length" as const };
+		const session = model({ fetch: dietFetch({ userText: "Show me the template", settledMessages: [reply], stream: () => sseResponse(
+			{ type: "message_start", message: { ...reply, content: [] } },
+			{ type: "message_end", message: reply },
+			"[DONE]",
+		) }) });
+		await session.send({ type: "text", text: "Show me the template" });
+		assert.equal(session.getState().messages.at(-1)?.parts.at(-1)?.text?.trim(), lessonBeforeQuiz);
+		assert.equal(model({ initialMessages: [reply] }).getState().messages.at(-1)?.parts.at(-1)?.text?.trim(), lessonBeforeQuiz);
+	});
+
 	it("optimistically appends the text, POSTs {chatId, input}, consumes to [DONE]", async () => {
 		const posts: string[] = [];
 		globalThis.fetch = dietFetch({

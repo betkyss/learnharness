@@ -598,6 +598,37 @@ body {
 	overflow-x: auto;
 }
 
+@media (max-width: 767px) {
+	:is([data-transcript-row-id], [data-side-scroll]) {
+		[data-streamdown="inline-code"] {
+			white-space: pre-wrap;
+			overflow-wrap: anywhere;
+		}
+		.lh-nobreak [data-streamdown="inline-code"] {
+			/* Let the wrap happen inside the code while the punctuation stays with it. */
+			display: inline;
+		}
+		[data-testid="md-code"] pre {
+			white-space: pre-wrap;
+			overflow-wrap: anywhere;
+		}
+		[data-testid="md-code"] pre > code > span {
+			display: block;
+			min-block-size: 1lh;
+		}
+		/* Streamdown emits one outer span per source line and counts its ::before.
+		 * Reserve the original gutter for every visual row of that source line. */
+		[data-code-line-numbers="true"] pre > code > span {
+			position: relative;
+			padding-inline-start: 2.5rem;
+		}
+		[data-code-line-numbers="true"] pre > code > span::before {
+			position: absolute;
+			inset-inline-start: 0;
+		}
+	}
+}
+
 /* Tables: hairline row rules + header underline, and a full outer border
    — actual RECTANGLES outlined on all four sides (owner note, chrome-melt
    tweaks 2026-09-19: the melt left the shape missing its left/right/top
