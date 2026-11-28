@@ -14,7 +14,7 @@ import fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft, quizExplanation, quizInput } from "./fixtures/quiz-draft.ts";
+import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft, quizDraftPreamble, quizExplanation, quizInput } from "./fixtures/quiz-draft.ts";
 
 // ── the seam, BEFORE any config-loading import ──────────────────────────────
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-md-export-"));
@@ -72,7 +72,7 @@ describe("GET /api/chats/:id/markdown", () => {
 		const chat = createChat("Checks");
 		saveMessages(chat.id, [
 			{ id: "draft", role: "assistant", content: [
-				{ type: "text", text: [lessonBeforeQuiz, quizDraft.slice(0, quizDraft.indexOf("Let's call"))].join("\n\n").replaceAll("\n", "\r\n") },
+				{ type: "text", text: [lessonBeforeQuiz, quizDraftPreamble, quizDraft.slice(0, quizDraft.indexOf("Let's call"))].join("\n\n").replaceAll("\n", "\r\n") },
 				{ type: "thinking", thinking: "Prepare the structured check." },
 				{ type: "text", text: [quizDraft.slice(quizDraft.indexOf("Let's call")), lessonAfterQuiz, quizExplanation].join("\n\n") },
 				{ type: "toolCall", id: "check-1", name: "quiz", arguments: quizInput },

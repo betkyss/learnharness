@@ -3,6 +3,8 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 const QUIZ_TOOL_LABELS = ["`mcp_learnharness_quiz`", "mcp_learnharness_quiz"];
 const HEADERS = QUIZ_TOOL_LABELS.map(tool => `Arguments for ${tool}:`);
 const CLOSERS = QUIZ_TOOL_LABELS.map(tool => `Let's call ${tool} now.`);
+const PREAMBLE_START = "Wait — let me remove that duplicate prompt/meta-text at the end of my prose!";
+const PREAMBLE_END = "let me check the quiz arguments carefully before calling!";
 
 const field = (name: string, value = "\\S") => new RegExp(`^ {0,3}[-*+] +(?:\`${name}\`|${name}):[ \\t]*${value}`);
 const FIELDS_BEFORE_CHOICES = [
@@ -67,7 +69,8 @@ interface TextRange { start: number; end: number }
 function draftRanges(text: string, state: DraftTextState): TextRange[] {
 	const streaming = state === "streaming";
 	const lastLine = text.slice(text.lastIndexOf("\n") + 1).trim();
-	if (!text.includes("Arguments for") && !(streaming && lastLine && HEADERS.some(header => header.startsWith(lastLine)))) return [];
+	const partialMarker = streaming && lastLine && (PREAMBLE_START.startsWith(lastLine) || HEADERS.some(header => header.startsWith(lastLine)));
+	if (!text.includes("Arguments for") && !text.includes(PREAMBLE_START) && !partialMarker) return [];
 	const offsets = [0];
 	const lines = text.split("\n").map((line, i) => {
 		offsets.push(offsets[i]! + line.length + 1);
@@ -84,14 +87,25 @@ function draftRanges(text: string, state: DraftTextState): TextRange[] {
 			fence = marker[1];
 		} else if (!/^(?: {4}|\t)/.test(line)) {
 			const label = line.trim();
-			if (HEADERS.includes(label)) {
-				const end = draftEnd(lines, index, state);
+			// The stored TAC 3 turn includes this separate paragraph before the arguments.
+			// Only join it to a verified draft, or hold it provisionally at the live tail.
+			const paragraphStart = index === 0 || !lines[index - 1]!.trim();
+			const startsPreamble = paragraphStart && label.startsWith(PREAMBLE_START);
+			const next = startsPreamble ? skipBlankLines(lines, index + 1) : index;
+			const headerIndex = startsPreamble && label.endsWith(PREAMBLE_END) ? next : index;
+			const header = lines[headerIndex]?.trim() ?? "";
+			if (HEADERS.includes(header)) {
+				const end = draftEnd(lines, headerIndex, state);
 				if (end !== null) {
 					ranges.push({ start: offsets[index]!, end: offsets[end]! });
 					index = end - 1;
 					continue;
 				}
-			} else if (streaming && index === lines.length - 1 && label && HEADERS.some(header => header.startsWith(label))) {
+			} else if (streaming && (
+				headerIndex === lines.length - 1 && header && HEADERS.some(value => value.startsWith(header))
+				|| startsPreamble && next === lines.length
+				|| index === lines.length - 1 && paragraphStart && label && PREAMBLE_START.startsWith(label)
+			)) {
 				ranges.push({ start: offsets[index]!, end: text.length });
 				break;
 			}

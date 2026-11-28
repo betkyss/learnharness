@@ -1,5 +1,6 @@
 export const lessonBeforeQuiz = "Replace the placeholder before running the checks.";
 export const lessonAfterQuiz = "The required command stays in the plan.";
+export const quizDraftPreamble = "Wait — let me remove that duplicate prompt/meta-text at the end of my prose! I'll send the check as a tool call. Wait: let me check the quiz arguments carefully before calling!";
 
 export const quizInput = {
 	type: "check",
@@ -42,6 +43,8 @@ export const quizExplanation = [
 	"Here is an example of the full draft format:",
 	"",
 	"~~~md",
+	quizDraftPreamble,
+	"",
 	quizDraft,
 	"~~~",
 ].join("\n");

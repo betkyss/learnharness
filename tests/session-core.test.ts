@@ -29,7 +29,7 @@ import { endsInFailedTurn, newCompactionMarker, newPlanBlockMessage, projectView
 import { buildProbeHandoffSteer, buildSubagentSteer } from "../src/core/contracts/jobs.ts";
 import { dismissedAnswer } from "../src/core/question-core.ts";
 import { buildAnswer, resolveCorrect, type QuestionData } from "../src/core/question-core.ts";
-import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft, quizExplanation, quizInput } from "./fixtures/quiz-draft.ts";
+import { lessonAfterQuiz, lessonBeforeQuiz, quizDraft, quizDraftPreamble, quizExplanation, quizInput } from "./fixtures/quiz-draft.ts";
 
 it("usage-only reads neither adopt a transcript nor supersede a canonical read", async () => {
 	const transcript = Promise.withResolvers<Response>();
@@ -269,8 +269,9 @@ describe("send (one input event, verbatim consumption)", () => {
 	for (const provider of ["antigravity", "openrouter"]) {
 		it(`hides the quiz draft in ${provider} partials and the reopened lesson`, async () => {
 			const prefix = lessonBeforeQuiz + "\n\n";
-			const text = prefix + quizDraft + "\n\n" + lessonAfterQuiz + "\n\n" + quizExplanation;
-			const splitAt = prefix.length + quizDraft.indexOf("Let's call");
+			const leakedProse = quizDraftPreamble + "\n\n" + quizDraft;
+			const text = prefix + leakedProse + "\n\n" + lessonAfterQuiz + "\n\n" + quizExplanation;
+			const splitAt = prefix.length + leakedProse.indexOf("Let's call");
 			const proseBlocks = (value: string) => [
 				{ type: "text" as const, text: value.slice(0, splitAt) },
 				...(value.length >= splitAt ? [
@@ -289,8 +290,8 @@ describe("send (one input event, verbatim consumption)", () => {
 			const session = model({
 				fetch: dietFetch({ userText: "Show me the template", settledMessages: [reply], stream: () => sseResponse(
 					{ type: "message_start", message: { ...wireReply, content: [] } },
-					...Array.from(quizDraft, (_, index) => {
-						const event = partial(proseBlocks(prefix + quizDraft.slice(0, index + 1)));
+					...Array.from(leakedProse, (_, index) => {
+						const event = partial(proseBlocks(prefix + leakedProse.slice(0, index + 1)));
 						return { ...event, message: { ...wireReply, content: (event.message as { content: unknown }).content } };
 					}),
 					{ type: "message_end", message: wireReply },
@@ -307,8 +308,8 @@ describe("send (one input event, verbatim consumption)", () => {
 			});
 			await session.send({ type: "text", text: "Show me the template" });
 
-			for (const [index, char] of Array.from(quizDraft).entries()) {
-				assert.equal(frames.get(prefix + quizDraft.slice(0, index + 1)), lessonBeforeQuiz, `visible after character ${index} (${JSON.stringify(char)})`);
+			for (const [index, char] of Array.from(leakedProse).entries()) {
+				assert.equal(frames.get(prefix + leakedProse.slice(0, index + 1)), lessonBeforeQuiz, `visible after character ${index} (${JSON.stringify(char)})`);
 			}
 			const reopened = model({ initialMessages: [reply] });
 			const prose = [lessonBeforeQuiz, lessonAfterQuiz, quizExplanation].join("\n\n");
