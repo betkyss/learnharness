@@ -143,6 +143,15 @@ it("is inert without the desktop bridge", async () => {
 	assert.equal(dialog(), null);
 });
 
+it("keeps inline code with its punctuation and renders fences as plain blocks", () => {
+	const html = renderToStaticMarkup(<StartupMessageBody markdown={"Run `/feature` with `feature.md`: read it.\n\n```\nfirst\nsecond\n```"} />);
+	const { document } = parseHTML(`<html><body>${html}</body></html>`);
+	assert.deepEqual([...document.querySelectorAll('p [data-streamdown="inline-code"]')].map(code => code.textContent), ["/feature", "feature.md"]);
+	assert.equal(document.querySelector("p .lh-nobreak")?.textContent, "feature.md:");
+	assert.equal(document.querySelector("pre > code")?.textContent, "first\nsecond\n");
+	assert.equal(document.querySelector("pre [data-streamdown]"), null);
+});
+
 it("renders basic Markdown without executable HTML, remote embeds or unsafe links", () => {
 	const html = renderToStaticMarkup(<StartupMessageBody markdown={`## Heading\n\n- **Bold**\n\n[Good](https://learnharness.ai/) [Unsafe](javascript:alert%281%29) [Local](//example.test) [Credentials](https://a:b@example.test)\n\n![Remote](https://example.test/remote)\n\n<img src="https://example.test/html" onerror="bad()">\n\n<iframe src="https://example.test/embed"></iframe>\n\n\`\`\`mermaid\na-->b\n\`\`\``} />);
 	const { document } = parseHTML(`<html><body>${html}</body></html>`);

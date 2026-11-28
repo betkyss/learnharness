@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
 import { checkChatSwitching, seedChatSwitching, waitForDesktopSidebar } from "./lib/check-chat-switching.mjs";
-import { checkMobileChat } from "./lib/check-mobile-chat.mjs";
+import { assertInlineMarkdown, checkMobileChat, inlineMarkdownSample, measureInlineMarkdown } from "./lib/check-mobile-chat.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const testHome = fs.mkdtempSync(path.join(os.tmpdir(), "lh-appearance-"));
@@ -22,7 +22,7 @@ fs.writeFileSync(path.join(testHome, "auth.json"), "{}\n");
 // Synthetic records never invoke a model or modify the user's sessions.
 fs.mkdirSync(path.join(testHome, "data/chats"));
 const assistant = (id, content) => ({ id, role: "assistant", content, api: "openai-completions", provider: "fixture", model: "synthetic", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 1 });
-const lesson = "## Учимся рассуждать\n\nПрочитайте пример и объясните ход мысли своими словами. The same type scale supports both languages.\n\n| Понятие | Значение |\n| --- | --- |\n| Функция | Повторяемое действие |\n\n`const answer = 42;`";
+const lesson = "## Учимся рассуждать\n\nПрочитайте пример и объясните ход мысли своими словами. The same type scale supports both languages.\n\n| Понятие | Значение |\n| --- | --- |\n| Функция | Повторяемое действие |\n\n`const answer = 42;`\n\n" + inlineMarkdownSample;
 for (const type of ["check", "predict"]) {
 	const id = type === "check" ? "typography" : "prediction";
 	fs.writeFileSync(path.join(testHome, "data/chats", id + ".json"), JSON.stringify({
@@ -30,16 +30,24 @@ for (const type of ["check", "predict"]) {
 		messages: [
 			assistant("probe", [{ type: "toolCall", id: "probe", name: "probe_done", arguments: { assessment: { strands: [{ strand: "Functions", assessment: "Ready for a check." }] } } }]),
 			{ id: "probe-result", role: "toolResult", toolCallId: "probe", toolName: "probe_done", content: [{ type: "text", text: "ok" }], details: { ok: true }, isError: false, timestamp: 2 },
-			assistant("lesson", [{ type: "text", text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}. Read the next example.`).join("\n\n") + "\n\n" + lesson }, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type, nodeId: "functions", question: "Что возвращает эта функция? What does it return?", options: [{ value: "42", label: "Result: `value` — $42$." }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
+			assistant("lesson", [{ type: "text", text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}. Read the next example.`).join("\n\n") + "\n\n" + lesson }, { type: "toolCall", id: "quiz", name: "quiz", arguments: { type, nodeId: "functions", question: "Что возвращает `/feature`? What does it return?", options: [{ value: "42", label: "Result: `value` — $42$." }, { value: "0", label: "0" }], correctAnswer: "42", explanation: "Она возвращает 42." } }]),
 		],
 	}));
 }
 const probeOnly = {
 	version: 1, id: "probe-only", title: "Temperature", kind: "teach",
 	createdAt: "2026-11-02T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z",
+	sideChats: [{
+		id: "side_temperature", open: true, createdAt: "2026-11-02T00:00:00.000Z",
+		anchor: { messageId: "temperature", partId: "temperature-t0", blockIndex: 0, blockText: "A question about commands." },
+		messages: [
+			{ id: "ask", role: "user", text: "Что делает эта команда?", at: "2026-11-02T00:00:00.000Z" },
+			{ id: "reply", role: "assistant", text: inlineMarkdownSample, at: "2026-11-02T00:00:01.000Z" },
+		],
+	}],
 	messages: [assistant("temperature", [{ type: "toolCall", id: "temperature-check", name: "probe", arguments: {
-		type: "check", nodeId: "functions", question: "What is 0 °C in Fahrenheit?",
-		options: [{ value: "32", label: "32 °F" }, { value: "0", label: "0 °F" }],
+		type: "check", nodeId: "functions", question: inlineMarkdownSample.split("\n")[1],
+		options: [{ value: "32", label: "32 °F" }, { value: "0", label: `File \`${"long-path/".repeat(20)}feature.md\`: read it.` }],
 		correctAnswer: "32", explanation: "0 × 9 / 5 + 32 = 32.",
 	} }])],
 };
@@ -114,6 +122,10 @@ await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('
 await page.waitForSelector('[data-testid="reading-thinking-field"]');
 await new Promise(r=>setTimeout(r,1500));
 const q=id=>`[data-testid="${id}"]`;
+const revealCode = await page.$eval(q("teach-check-reveal") + ' [data-question-preview] code', code => ({
+	display: getComputedStyle(code).display, text: code.textContent,
+}));
+assert.deepEqual(revealCode, { display: "inline-block", text: "/feature" }, "Check invitation keeps its preview layout");
 async function typography(){return page.evaluate(()=>{
 	const read = selector => { const el = document.querySelector(selector); if (!el) throw new Error(`Missing ${selector}`); const s = getComputedStyle(el); return { size: parseFloat(s.fontSize), leading: parseFloat(s.lineHeight) }; };
 	return {
@@ -220,15 +232,57 @@ for (const width of [1440, 390]) {
 	assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`overflow at ${width}`);
 	await screenshot(`lesson-${width}`);
 }
-await checkMobileChat(page, origin + "/chat/prediction");
+const codeReference = await checkMobileChat(page, origin + "/chat/prediction", screenshot);
 await page.goto(origin + "/chat/probe-only");
 const sideAction = q("side-conversation-button");
 await page.waitForSelector(q("question-dock") + " " + sideAction, { visible: true });
 assert.equal(await page.$$eval(sideAction, elements => elements.length), 1, "question-only entry has one side action");
+const questionText = q("question-dock") + " .lh-prose p:has(code)";
+const checkQuestion = await page.$eval(questionText, measureInlineMarkdown);
+assertInlineMarkdown(checkQuestion, codeReference, "expanded Check question");
+const filenameWrap = await page.$eval(questionText, paragraph => {
+	const filename = [...paragraph.querySelectorAll("code")].find(code => code.textContent === "feature.md");
+	const colon = document.createRange();
+	colon.setStart(filename.nextSibling, 0);
+	colon.setEnd(filename.nextSibling, 1);
+	paragraph.style.whiteSpace = "nowrap";
+	paragraph.style.width = "max-content";
+	const right = filename.getBoundingClientRect().right;
+	const left = paragraph.getBoundingClientRect().left;
+	// The filename alone fits at this width. Adding the colon forces it to wrap.
+	paragraph.style.width = `${(right + colon.getBoundingClientRect().right) / 2 - left}px`;
+	paragraph.style.removeProperty("white-space");
+	const lineHeight = parseFloat(getComputedStyle(paragraph).lineHeight);
+	const filenameBox = filename.getBoundingClientRect();
+	const result = { wraps: filenameBox.top - paragraph.getBoundingClientRect().top > lineHeight,
+		colonOnSameLine: Math.abs(colon.getBoundingClientRect().top - filenameBox.top) < lineHeight / 2 };
+	paragraph.style.removeProperty("width");
+	return result;
+});
+assert.deepEqual(filenameWrap, { wraps: true, colonOnSameLine: true }, "filename and colon wrap together at the edge");
+const wideOption = await page.$eval('[data-question-options] .lh-nobreak:has(code)', group => ({
+	scrolls: group.scrollWidth > group.clientWidth && getComputedStyle(group).overflowX === "auto",
+	keepsColon: group.textContent.endsWith(":"),
+}));
+assert.deepEqual(wideOption, { scrolls: true, keepsColon: true }, "an oversized option label scrolls with its punctuation");
 await page.click(q("question-dock-collapse"));
 await page.waitForFunction(selector => !document.querySelector(selector)?.contains(document.querySelector('[data-testid="side-conversation-button"]')), {}, q("question-dock"));
+const preview = await page.waitForSelector(q("question-dock-bar") + ' [data-question-preview][data-ready="true"]');
+const previewCode = await preview.evaluate(slot => {
+	const code = slot.querySelector("code");
+	const style = getComputedStyle(code);
+	return { display: style.display, leading: style.lineHeight, parentLeading: getComputedStyle(code.parentElement).lineHeight,
+		fits: code.getBoundingClientRect().height <= slot.clientHeight };
+});
+assert.deepEqual(previewCode, { display: "inline", leading: previewCode.parentLeading, parentLeading: previewCode.parentLeading, fits: true }, "collapsed Check keeps one line");
+await screenshot("inline-code-check-collapsed");
 await page.click(q("question-dock-bar"));
 await page.waitForSelector(q("question-dock") + " " + sideAction, { visible: true });
+await page.click(q("question-dock") + " " + sideAction);
+const savedSideAnswer = q("side-helper-message") + " p";
+await page.waitForSelector(savedSideAnswer);
+assertInlineMarkdown(await page.$eval(savedSideAnswer, measureInlineMarkdown), codeReference, "stored Side question reopened from disk");
+await page.click('[aria-label="Close side conversation"]');
 const modelIcon = await page.$eval(q("mobile-session-settings-trigger"), button => ({
 	text: button.textContent.trim(), icons: button.querySelectorAll("svg").length, label: button.getAttribute("aria-label"),
 }));

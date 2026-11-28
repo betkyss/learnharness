@@ -389,14 +389,10 @@ body {
 	overflow-y: hidden;
 }
 
-/* Inline code and inline math never wrap on the session page (owner,
- * session-appearance-layout): a split box or formula reads badly. A span
- * moves to the next line whole; one wider than its column scrolls sideways
- * as the last resort (the adaptive question layout widens the card first).
- * inline-block + baseline-source:first keeps the text on the line's
- * baseline; a scroller's baseline would otherwise drop to its bottom edge.
- * (KaTeX's glyph room: below.) */
-[data-session-surface] [data-streamdown="inline-code"],
+/* Move inline code and session math to the next line whole. An item wider
+ * than its column scrolls sideways (the question layout widens the card
+ * first). baseline-source keeps a scroller's baseline at its first line. */
+[data-streamdown="inline-code"],
 [data-session-surface] :not(.katex-display) > .katex {
 	display: inline-block;
 	max-width: 100%;
@@ -418,7 +414,8 @@ body {
  * GROUP is then the unit that moves and, when wider than its column,
  * scrolls — the punctuation included, never clipped outside it. Inside a
  * group the spans themselves neither scroll nor cap their width. */
-[data-session-surface] .lh-nobreak {
+[data-session-surface] .lh-nobreak,
+.lh-nobreak:has([data-streamdown="inline-code"]):not(:has(.katex)) {
 	display: inline-block;
 	max-width: 100%;
 	overflow-x: auto;
@@ -428,6 +425,7 @@ body {
 	baseline-source: first;
 }
 [data-session-surface] .lh-nobreak [data-streamdown="inline-code"],
+.lh-nobreak:not(:has(.katex)) [data-streamdown="inline-code"],
 [data-session-surface] .lh-nobreak .katex {
 	max-width: none;
 	overflow: visible;
@@ -453,13 +451,15 @@ body {
 	font-size: 1em;
 	line-height: inherit;
 }
-/* Fit code labels and their punctuation inside the surrounding reading line. */
-:is(.lh-transcript-column, [data-testid="question-dock"]) .lh-prose [data-streamdown="inline-code"] {
+/* Full Markdown uses the reading line's scale. Question previews have their
+ * own single-line layout. A group with math keeps the formula's alignment. */
+[data-streamdown="inline-code"]:not(:where([data-question-preview] *)) {
 	font-size: 1em;
 	padding: 0 0.23em;
+	line-height: 1.1;
+	vertical-align: middle;
 }
-:is(.lh-transcript-column, [data-testid="question-dock"]) .lh-prose [data-streamdown="inline-code"],
-:is(.lh-transcript-column, [data-testid="question-dock"]) .lh-prose .lh-nobreak:has([data-streamdown="inline-code"]):not(:has(.katex)) {
+.lh-nobreak:has([data-streamdown="inline-code"]):not(:has(.katex)) {
 	line-height: 1.1;
 	vertical-align: middle;
 }

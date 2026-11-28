@@ -7,6 +7,7 @@ import { MessageResponse, streamdownPlugins } from "@/components/ai-elements/mes
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome, type OpeningLease } from "@/components/interaction-layers";
 import { MarkdownDisplayOnlyContext, mdComponents } from "@/components/md-blocks";
+import { rehypeGluePunctuation } from "@/components/md-nobreak";
 import { Button } from "@/components/ui/button";
 
 export interface StartupMessageOffer {
@@ -14,15 +15,16 @@ export interface StartupMessageOffer {
 	deadlineAt: number;
 }
 
-const plainMarkdown = ["a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"];
+const plainMarkdown = ["a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "span", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"];
+const rehypePlugins = [rehypeGluePunctuation];
 let markdownComponents: Components;
 function getMarkdownComponents() {
 	// Resolve lazily, like HostMarkdown, because the shared renderer imports host UI.
 	return markdownComponents ??= {
 		...mdComponents,
 		a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer" className="underline">{children}</a> : <>{children}</>,
-		pre: ({ children }) => <pre className="overflow-x-auto">{children}</pre>,
-		code: ({ children }) => <code>{children}</code>,
+		inlineCode: mdComponents.code,
+		code: ({ children }) => <pre className="overflow-x-auto"><code>{children}</code></pre>,
 	};
 }
 
@@ -30,7 +32,7 @@ export function StartupMessageBody({ markdown }: { markdown: string }) {
 	// Use the session renderer's prose typography and Markdown styles, while
 	// keeping remote announcements passive (no HTML, embeds, or rich fences).
 	return <MarkdownDisplayOnlyContext.Provider value={true}>
-		<MessageResponse mode="static" skipHtml rehypePlugins={[]} allowedElements={plainMarkdown}
+		<MessageResponse mode="static" skipHtml rehypePlugins={rehypePlugins} allowedElements={plainMarkdown}
 			plugins={{ cjk: streamdownPlugins.cjk }} components={getMarkdownComponents()} controls={false}
 			urlTransform={(value, key) => {
 				if (key !== "href" || !value.startsWith("https://")) return;

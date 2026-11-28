@@ -77,9 +77,9 @@ it("the transcript column inherits chat width unless overridden", () => {
 	assert.match(chat, /const DOCK = "mx-auto w-full max-w-\(--lh-chat-max-width\) px-4";/);
 });
 
-it("inline code and inline math never wrap on the session page; a span wider than its column scrolls", () => {
+it("inline code and session math stay whole and scroll when wider than their column", () => {
 	const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-	const rule = /\[data-session-surface\] \[data-streamdown="inline-code"\],\s*\[data-session-surface\] :not\(\.katex-display\) > \.katex \{([^}]*)\}/.exec(css)?.[1] ?? "";
+	const rule = /^\[data-streamdown="inline-code"\],\s*\[data-session-surface\] :not\(\.katex-display\) > \.katex \{([^}]*)\}/m.exec(css)?.[1] ?? "";
 	for (const decl of ["white-space: nowrap", "display: inline-block", "max-width: 100%", "overflow-x: auto", "baseline-source: first"]) {
 		assert.ok(rule.includes(decl), decl);
 	}

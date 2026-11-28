@@ -1,7 +1,88 @@
 import assert from "node:assert/strict";
 
+export const inlineMarkdownSample = [
+	"Обычная строка над примером.",
+	"При запуске `/feature` он следует инструкции из `feature.md`: ищет в проекте код, относящийся к задаче",
+	"Обычная строка под примером.",
+].join("\n");
+
+export function measureInlineMarkdown(paragraph) {
+	const range = document.createRange();
+	const center = box => box.top + box.height / 2;
+	const words = [];
+	const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+	while (walker.nextNode()) {
+		const node = walker.currentNode;
+		if (node.parentElement.closest("code")) continue;
+		for (const match of node.data.matchAll(/\p{L}+/gu)) {
+			range.setStart(node, match.index);
+			range.setEnd(node, match.index + match[0].length);
+			words.push(range.getBoundingClientRect());
+		}
+	}
+	const style = getComputedStyle(paragraph);
+	const leading = parseFloat(style.lineHeight);
+	const textRows = new Set(words.map(box => Math.round(center(box) * 10) / 10));
+	const code = [...paragraph.querySelectorAll("code")].map(el => {
+		range.selectNodeContents(el);
+		const glyphs = range.getBoundingClientRect();
+		const y = center(glyphs);
+		const sameLine = words.filter(box => Math.abs(center(box) - y) < leading / 2);
+		const neighbor = sameLine.sort((a, b) => Math.abs(a.x - glyphs.x) - Math.abs(b.x - glyphs.x))[0];
+		const punctuation = el.nextSibling;
+		let colonOffset = null;
+		if (punctuation?.textContent.startsWith(":")) {
+			range.setStart(punctuation, 0);
+			range.setEnd(punctuation, 1);
+			colonOffset = center(range.getBoundingClientRect()) - y;
+		}
+		return { text: el.textContent, offset: neighbor ? y - center(neighbor) : null, colonOffset };
+	});
+	return { leading, rows: textRows.size, height: paragraph.getBoundingClientRect().height, code };
+}
+
+export function assertInlineMarkdown(actual, reference, label) {
+	assert.deepEqual(actual.code.map(item => item.text), ["/feature", "feature.md"], label);
+	assert.ok(Math.abs(actual.height - actual.rows * actual.leading) <= 1, `${label} line height: ${JSON.stringify(actual)}`);
+	for (const [i, item] of actual.code.entries()) {
+		const expected = reference.code[i].offset;
+		assert.ok(item.offset !== null && expected !== null && Math.abs(item.offset - expected) <= 1,
+			`${label} ${item.text} glyph center: ${item.offset}px, transcript: ${expected}px`);
+	}
+	const { colonOffset } = actual.code[1];
+	assert.ok(colonOffset !== null && Math.abs(colonOffset) < actual.leading / 2, `${label} keeps the colon on the filename's line`);
+}
+
+export function mockSideReply(answer) {
+	const fetchOriginal = window.fetch;
+	window.fetch = async (url, options) => {
+		if (options?.method !== "POST" || !new URL(url, location.href).pathname.endsWith("/side-chats")) {
+			return fetchOriginal(url, options);
+		}
+		const { anchor, text } = JSON.parse(options.body);
+		const thread = { id: "side_" + anchor.messageId, anchor, messages: [{ id: "ask", role: "user", text }] };
+		const encode = event => new TextEncoder().encode(JSON.stringify(event) + "\n");
+		return new Response(new ReadableStream({
+			start(stream) {
+				stream.enqueue(encode({ type: "snapshot", thread }));
+				stream.enqueue(encode({ type: "text", text: answer }));
+				window.finishSideReply = () => {
+					const messages = [...thread.messages, { id: "reply", role: "assistant", text: answer }];
+					stream.enqueue(encode({ type: "done", thread: { ...thread, messages } }));
+					stream.close();
+				};
+			},
+		}), { headers: { "Content-Type": "application/x-ndjson" } });
+	};
+	window.restoreSideReply = () => {
+		window.fetch = fetchOriginal;
+		delete window.finishSideReply;
+		delete window.restoreSideReply;
+	};
+}
+
 // The caller supplies a mobile page with a long lesson and a pending teach check.
-export async function checkMobileChat(page, predictionUrl) {
+export async function checkMobileChat(page, predictionUrl, screenshot) {
 	const side = "[data-session-sidebar]";
 	const reveal = '[data-testid="teach-check-reveal"]';
 	const hide = '[data-testid="question-dock-collapse"]';
@@ -148,26 +229,15 @@ export async function checkMobileChat(page, predictionUrl) {
 	await scrollBy(-350);
 	await checkPosition('[data-testid="question-dock-bar"]');
 	await checkPosition(hide);
-	await checkMobileSideQuestion(page);
+	return checkMobileSideQuestion(page, screenshot);
 }
 
-export async function checkMobileSideQuestion(page) {
+async function checkMobileSideQuestion(page, screenshot) {
 	const input = '[data-testid="side-thread-input"]';
 	const draft = "Why does the surface get warmer? ".repeat(60) + "x".repeat(180);
-	const answer = "Absorbed light transfers energy to the surface.";
-	await page.setRequestInterception(true);
-	const reply = request => {
-		if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/side-chats")) return request.continue();
-		const { anchor, text } = JSON.parse(request.postData());
-		const thread = { id: "side_" + anchor.messageId, anchor, messages: [{ id: "ask", role: "user", text }] };
-		const frames = [
-			{ type: "snapshot", thread },
-			{ type: "text", text: answer },
-			{ type: "done", thread: { ...thread, messages: [...thread.messages, { id: "reply", role: "assistant", text: answer }] } },
-		];
-		return request.respond({ contentType: "application/x-ndjson", body: frames.map(event => JSON.stringify(event)).join("\n") });
-	};
-	page.on("request", reply);
+	const answer = inlineMarkdownSample;
+	const reference = await page.$eval('[data-session-find-root] .lh-prose p:has(br):has(code)', measureInlineMarkdown);
+	await page.evaluate(mockSideReply, answer);
 	try {
 		const entry = '[data-testid="side-conversation-button"]';
 		await page.$eval(entry, button => button.scrollIntoView({ block: "center" }));
@@ -208,22 +278,36 @@ export async function checkMobileSideQuestion(page) {
 		assert.ok(geometry.fieldFits, "the draft scrolls inside the side conversation");
 		assert.equal(geometry.text, draft);
 		await page.tap('[aria-label="Send side question"]');
+		const streaming = '[data-testid="side-streaming-answer"] p:has(code)';
+		await page.waitForSelector(streaming);
+		assertInlineMarkdown(await page.$eval(streaming, measureInlineMarkdown), reference, "streaming mobile Side question");
+		await page.evaluate(() => window.finishSideReply());
 		await page.waitForSelector('[data-testid="side-helper-message"]');
 		const result = await page.$eval('[data-testid="side-helper-message"]', message => {
 			const bounds = message.closest("[data-side-scroll]").getBoundingClientRect();
 			const rect = message.getBoundingClientRect();
 			return { visible: rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1, text: message.textContent };
 		});
-		assert.equal(result.text, answer);
+		assert.equal(result.text, answer.replaceAll("`", ""));
 		assert.ok(result.visible, "the complete side answer is visible after a long question");
+		assertInlineMarkdown(await page.$eval('[data-testid="side-helper-message"] p', measureInlineMarkdown), reference, "mobile Side question");
 		assert.ok(await page.$eval(input, field => field === document.activeElement), "tapping Send keeps the keyboard on the side input");
 	} finally {
-		page.off("request", reply);
-		await page.setRequestInterception(false);
 		await page.evaluate(() => {
+			window.restoreSideReply();
 			delete visualViewport.height;
 			delete visualViewport.offsetTop;
 			visualViewport.dispatchEvent(new Event("resize"));
 		});
 	}
+	await page.setViewport({ width: 1440, height: 900 });
+	const dock = '[aria-label="Dock side conversation"]';
+	await page.waitForSelector(dock, { visible: true });
+	await page.click(dock);
+	const pinnedAnswer = '[data-testid="side-thread-panel"] [data-testid="side-helper-message"] p';
+	await page.waitForSelector(pinnedAnswer);
+	assertInlineMarkdown(await page.$eval(pinnedAnswer, measureInlineMarkdown), reference, "pinned Side question");
+	await screenshot?.("inline-code-desktop-panel");
+	await page.setViewport({ width: 390, height: 900 });
+	return reference;
 }
