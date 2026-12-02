@@ -1,4 +1,5 @@
 export const ANTIGRAVITY_PROVIDER = "antigravity";
+export const ANTIGRAVITY_API = "antigravity-acp";
 
 /** The CLI owns sign-in on the server. The browser receives only status
  * and consent, never an account, credentials, a URL or CLI diagnostics. */

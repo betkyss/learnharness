@@ -196,3 +196,41 @@ test("a second module bundle can classify legitimate CLI errors while ordinary o
 	assert.equal(antigravityErrorCode(error), "auth_required");
 	assert.equal(antigravityErrorCode({ code: "auth_required" }), undefined);
 });
+
+test("discovery captures per-model context windows from ACP usage_update notifications", async t => {
+	useFixture(t, {
+		modelContextWindows: {
+			"gemini-fixture-pro": 1_048_576,
+			"gemini-fixture-flash": 1_048_576,
+			"gemini-fixture-fixed": 262_144,
+		},
+	});
+	const models = await discoverAntigravity();
+	assert.deepEqual(models.map(model => [model.id, model.contextWindow]), [
+		["gemini-fixture-pro", 1_048_576],
+		["gemini-fixture-flash", 1_048_576],
+		["gemini-fixture-fixed", 262_144],
+	]);
+});
+
+test("session setup writes isolated eager MCP config with >30m timeoutSeconds", async t => {
+	const { binary, dir } = useFixture(t);
+	const environmentLog = join(dir, "mcp-env.jsonl");
+	writeFileSync(binary + ".json", JSON.stringify({ environmentLog }));
+	const [model] = await discoverAntigravity();
+	const bridge = await createToolBridge([{ name: "grade", description: "Grade", parameters: { type: "object", properties: {} } }], undefined, "bridge");
+	t.after(() => bridge.close());
+	const session = await openAntigravitySession({ model: model!, mcpServers: [bridge.acpServer], toolNames: ["grade"], systemPrompt: "", onUpdate() {} });
+	try {
+		await session.prompt([{ type: "text", text: "Check config." }]);
+	} finally {
+		await session.close();
+	}
+	const rows = readFileSync(environmentLog, "utf8").trim().split("\n").map(line => JSON.parse(line));
+	const mcpServer = rows.at(-1)?.mcpConfig?.mcpServers?.learnharness;
+	assert.ok(mcpServer, "expected mcp_config.json learnharness server");
+	assert.equal(mcpServer.serverUrl, bridge.acpServer.url);
+	assert.ok(mcpServer.timeoutSeconds >= 1860, `expected timeoutSeconds >= 1860, got ${mcpServer.timeoutSeconds}`);
+	assert.deepEqual(mcpServer.enabledTools, ["grade"]);
+	assert.deepEqual(mcpServer.tools?.grade, { eager: true, background: "off" });
+});

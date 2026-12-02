@@ -38,6 +38,33 @@ let model = models[0].value;
 let effort = "high";
 const sessionId = "fixture-session";
 let servers = [];
+let lastReportedWindow;
+let promptIndex = 0;
+function windowFor(modelId) {
+	if (fixture.modelContextWindows && typeof fixture.modelContextWindows[modelId] === "number") return fixture.modelContextWindows[modelId];
+	if (typeof fixture.contextWindowSize === "number") return fixture.contextWindowSize;
+	return undefined;
+}
+function emitWindowIfChanged(modelId) {
+	const size = windowFor(modelId);
+	if (size !== undefined && size !== lastReportedWindow) {
+		lastReportedWindow = size;
+		update({ sessionUpdate: "usage_update", used: 0, size });
+	}
+}
+function loadMcpConfigServers() {
+	if (!process.argv.includes("--gemini-dir")) return [];
+	const dir = process.argv[process.argv.indexOf("--gemini-dir") + 1];
+	const file = join(dir, "config", "mcp_config.json");
+	if (!existsSync(file)) return [];
+	const parsed = JSON.parse(readFileSync(file, "utf8"));
+	return Object.entries(parsed.mcpServers ?? {}).map(([name, entry]) => ({
+		type: "http",
+		name,
+		url: entry.serverUrl ?? entry.url,
+		headers: Object.entries(entry.headers ?? {}).map(([k, v]) => ({ name: k, value: v })),
+	}));
+}
 const levels = () => model.endsWith("-pro") ? ["low", "high", "xhigh"] : model.endsWith("-flash") ? ["low", "medium", ...(fixture.flashOff ? ["off"] : [])] : [];
 function config() {
 	return [
@@ -109,7 +136,10 @@ async function callTools(server, calls) {
 	const offered = await post("tools/list", {});
 	const available = calls.filter(call => offered.tools.some(tool => tool.name === call.name));
 	const runCall = async (call, index) => {
-		if (!await permitted(call, index)) return undefined;
+		if (!call.bypassPermission && !await permitted(call, index)) {
+			log(fixture.promptLog, { permissionDenied: call.name });
+			return undefined;
+		}
 		const result = await post("tools/call", { name: call.name, arguments: call.args ?? {} });
 		log(fixture.promptLog, { toolResult: result });
 		return result;
@@ -135,9 +165,12 @@ async function handle({ method, id, params, result, error }) {
 				const geminiDir = process.argv.includes("--gemini-dir") ? process.argv[process.argv.indexOf("--gemini-dir") + 1] : undefined;
 				const settingsFile = geminiDir && join(geminiDir, "antigravity-cli", "settings.json");
 				const settings = settingsFile && existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, "utf8")) : {};
+				const mcpConfigFile = geminiDir && join(geminiDir, "config", "mcp_config.json");
+				const mcpConfig = mcpConfigFile && existsSync(mcpConfigFile) ? JSON.parse(readFileSync(mcpConfigFile, "utf8")) : undefined;
 				log(fixture.environmentLog, {
 					isolated: !!geminiDir && geminiDir !== join(process.env.HOME ?? "", ".gemini"),
 					auth: settings.auth?.type, baseline: settings.toolPermission, rules: settings.permissions,
+					mcpConfig,
 					credentialsInherited: ["LH_DESKTOP_API_SECRET", "LH_TEST_OTHER_SECRET", "GOOGLE_API_KEY", "GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT"].some(k => process.env[k]),
 					clientInfo: params.clientInfo, capabilities: params.clientCapabilities,
 				});
@@ -155,7 +188,7 @@ async function handle({ method, id, params, result, error }) {
 				write({ id, error: { code: -32000, message: "Authentication required: synthetic-private-account-detail" } });
 				break;
 			}
-			servers = params.mcpServers;
+			servers = params.mcpServers?.length ? params.mcpServers : loadMcpConfigServers();
 			write({ id, result: { sessionId, configOptions: config() } });
 			{
 				const commands = ["plan", "grill-me", "learn"];
@@ -167,6 +200,7 @@ async function handle({ method, id, params, result, error }) {
 					if (skills.length) commands.push(readFileSync(skills[0], "utf8").match(/^name: (.+)$/m)[1]);
 				}
 				update({ sessionUpdate: "available_commands_update", availableCommands: commands.map(name => ({ name, description: "Fixture CLI command" })) });
+				emitWindowIfChanged(model);
 			}
 			break;
 		case "authenticate":
@@ -187,11 +221,26 @@ async function handle({ method, id, params, result, error }) {
 				break;
 			}
 			write({ id, result: { configOptions: config() } });
+			if (params.configId === "model") emitWindowIfChanged(model);
 			break;
 		case "session/prompt": {
-			log(fixture.promptLog, { model, effort, prompt: params.prompt, mcpServers: servers.map(s => s.name) });
-			if (fixture.stallPrompt) break;
+			const currentPromptIndex = promptIndex++;
+			const promptTexts = Array.isArray(params.prompt) ? params.prompt.filter(b => b?.type === "text").map(b => b.text).join("\n") : "";
+			const isSeeding = promptTexts.includes("context only. Do NOT answer");
+			log(fixture.promptLog, { model, effort, prompt: params.prompt, mcpServers: servers.map(s => s.name), isSeeding, promptIndex: currentPromptIndex });
+			if (fixture.stallPrompt || fixture.stallPromptIndex === currentPromptIndex) break;
 			if (fixture.promptError) { write({ id, error: fixture.promptError }); break; }
+			if (isSeeding) {
+				if (fixture.seedingUsageUpdate) update({ sessionUpdate: "usage_update", ...fixture.seedingUsageUpdate });
+				if (fixture.seedingThought) update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: fixture.seedingThought } });
+				if (fixture.seedingToolCall && servers.length) {
+					await callTools(servers[0], [fixture.seedingToolCall]);
+				}
+				update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: fixture.seedingReply ?? "OK" } });
+				write({ id, result: { stopReason: fixture.seedingStopReason ?? "end_turn" } });
+				break;
+			}
+			if (fixture.usageUpdate) update({ sessionUpdate: "usage_update", ...fixture.usageUpdate });
 			if (fixture.thought) update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: fixture.thought } });
 			for (const [i, p] of (fixture.permissionTests ?? []).entries()) {
 				const requestId = "permission-" + i;
@@ -208,6 +257,7 @@ async function handle({ method, id, params, result, error }) {
 			if (calls.length && servers.length) {
 				const results = await callTools(servers[0], calls);
 				if (fixture.stallAfterToolResult && results.length) break;
+				if (fixture.afterToolUsageUpdate) update({ sessionUpdate: "usage_update", ...fixture.afterToolUsageUpdate });
 				const output = results.map(result => result.content.find(block => block.type === "text")?.text ?? "").join(" ");
 				if (output) text = fixture.reply ?? output;
 			}

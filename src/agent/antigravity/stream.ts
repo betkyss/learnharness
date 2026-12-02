@@ -5,21 +5,43 @@ import {
 	type Tool, type ToolCall, type ToolResultMessage, type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemPrompt, getCurrentTools, toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
-import { LIVE_PROCESS_IDLE_TIMEOUT_MS } from "../claude-code/live-processes.ts";
+import type { LhMessage } from "../../core/native-messages.ts";
 import { createToolBridge, type PendingToolCall, type ToolBridge } from "../claude-code/tool-bridge.ts";
 import { offerWorkerContinuation } from "../worker-request-admission.ts";
 import { AntigravityError, antigravityErrorCode, interrupted, markAntigravityError } from "./errors.ts";
 import { record, SETUP_TIMEOUT_MS } from "./process.ts";
-import { openAntigravitySession, type AcpContent, type AntigravitySession } from "./session.ts";
-import { acpHistory, acpPrompt } from "./transcript.ts";
+import { openAntigravitySession, positiveSafeInt, type AcpContent, type AntigravitySession } from "./session.ts";
+import { acpHistory, acpPromptChunks } from "./transcript.ts";
 
 const TURN_TIMEOUT_MS = 5 * 60_000;
+const SEED_TURN_TIMEOUT_MS = 2 * 60_000;
+export const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
+
+function isHigherThanLow(level: ModelThinkingLevel | undefined): boolean {
+	return level === "medium" || level === "high" || level === "xhigh" || level === "max";
+}
+
+function assertSeedCompleted(stopReason: string): void {
+	switch (stopReason) {
+		case "end_turn":
+		case "max_tokens":
+		case "max_turn_requests":
+			return;
+		case "cancelled":
+			throw new AntigravityError("aborted");
+		case "refusal":
+			throw new AntigravityError("unavailable");
+		default:
+			throw new AntigravityError("incompatible");
+	}
+}
+
 type StreamOwner = { workerSignal?: AbortSignal; consentSignal?: AbortSignal; release?: () => void };
 type StreamOptions = Omit<SimpleStreamOptions, "reasoning"> & { reasoning?: ModelThinkingLevel };
 
 class PiTurn {
 	readonly stream = createAssistantMessageEventStream();
-	readonly message: AssistantMessage;
+	readonly message: AssistantMessage & Pick<LhMessage, "cliContextWindow">;
 	deliveredToolResult = false;
 	private block?: TextContent | ThinkingContent;
 
@@ -42,6 +64,25 @@ class PiTurn {
 
 	start() {
 		this.stream.push({ type: "start", partial: this.message });
+	}
+
+	setContextWindow(tokens: number | undefined) {
+		if (this.message.stopReason === "pending" && tokens !== undefined) this.message.cliContextWindow = tokens;
+	}
+
+	updateUsage(update: Record<string, unknown>) {
+		if (this.message.stopReason !== "pending") return;
+		const size = positiveSafeInt(update.size);
+		if (size !== undefined) this.setContextWindow(size);
+		const used = positiveSafeInt(update.used);
+		if (used !== undefined) {
+			const counts = this.message.usage;
+			counts.input = used;
+			counts.output = 0;
+			counts.cacheRead = 0;
+			counts.cacheWrite = 0;
+			counts.totalTokens = used;
+		}
 	}
 
 	update(update: Record<string, unknown>) {
@@ -72,14 +113,17 @@ class PiTurn {
 		const raw = record(usage);
 		const tokens = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 		const { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens, totalTokens } = raw;
-		const counts = this.message.usage;
-		counts.input = tokens(inputTokens) ?? 0;
-		counts.output = tokens(outputTokens) ?? 0;
-		counts.cacheRead = tokens(cachedReadTokens) ?? 0;
-		counts.cacheWrite = tokens(cachedWriteTokens) ?? 0;
-		counts.totalTokens = tokens(totalTokens) ?? counts.input + counts.output + counts.cacheRead + counts.cacheWrite;
-		const reasoning = tokens(thoughtTokens);
-		if (reasoning !== undefined) counts.reasoning = reasoning;
+		const hasDetailedUsage = [inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens, totalTokens].some(value => tokens(value) !== undefined);
+		if (hasDetailedUsage) {
+			const counts = this.message.usage;
+			counts.input = tokens(inputTokens) ?? 0;
+			counts.output = tokens(outputTokens) ?? 0;
+			counts.cacheRead = tokens(cachedReadTokens) ?? 0;
+			counts.cacheWrite = tokens(cachedWriteTokens) ?? 0;
+			counts.totalTokens = tokens(totalTokens) ?? counts.input + counts.output + counts.cacheRead + counts.cacheWrite;
+			const reasoning = tokens(thoughtTokens);
+			if (reasoning !== undefined) counts.reasoning = reasoning;
+		}
 		switch (stopReason) {
 			case "end_turn": {
 				if (this.deliveredToolResult || this.message.content.some(block => block.type === "text" && block.text.trim())) return this.done("stop");
@@ -128,10 +172,10 @@ const parkedKey = Symbol.for("lh.antigravity.parked-prompts");
 const root = globalThis as typeof globalThis & { [parkedKey]?: Set<LivePrompt> };
 const parked = root[parkedKey] ??= new Set<LivePrompt>();
 
-type Input = { systemPrompt: string; tools: Tool[]; content: AcpContent[] };
+type Input = { systemPrompt: string; tools: Tool[]; chunks: AcpContent[][] };
 
 class LivePrompt {
-	private phase: "setup" | "running" | "parked" | "closed" = "setup";
+	private phase: "setup" | "seeding" | "running" | "parked" | "closed" = "setup";
 	private bridge?: ToolBridge;
 	private session?: AntigravitySession;
 	private setup?: Promise<void>;
@@ -140,6 +184,7 @@ class LivePrompt {
 	private signal?: AbortSignal;
 	private timer?: NodeJS.Timeout;
 	private held: PendingToolCall[] = [];
+	private contextWindow?: number;
 
 	constructor(private turn: PiTurn, private readonly configuration: unknown, private history: unknown[]) {}
 
@@ -165,12 +210,52 @@ class LivePrompt {
 		this.setup = this.connect(input, timeoutMs);
 		void this.setup.then(async () => {
 			if (this.phase === "closed") return;
-			this.checkImages(input.content);
-			this.dispatch();
-			const result = await this.session!.prompt(input.content);
-			if (this.phase === "running") this.turn.finish(result);
-			await this.close(false);
+			for (const chunk of input.chunks) this.checkImages(chunk);
+			const session = this.session!;
+			if (session.contextWindow !== undefined) this.contextWindow = session.contextWindow;
+			if (input.chunks.length === 1) {
+				this.dispatch();
+				const result = await session.prompt(input.chunks[0]!);
+				if (this.phase === "running") this.turn.finish(result);
+				await this.close(false);
+				return;
+			}
+			await this.runChunked(session, input.chunks);
 		}).catch(error => this.fail(error));
+	}
+
+	private isStopped(): boolean {
+		return this.phase === "closed" || this.signal?.aborted === true;
+	}
+
+	private async runChunked(session: AntigravitySession, chunks: AcpContent[][]) {
+		this.admitStart("seeding");
+		const targetReasoning = session.reasoning;
+		const loweredReasoning = isHigherThanLow(targetReasoning) && session.supportsReasoning("low");
+		const configTimeoutMs = Math.min(SETUP_TIMEOUT_MS, this.turn.timeoutMs);
+		this.bridge?.setAcceptingCalls(false, "Tool calls are disabled during transcript seeding.");
+		if (loweredReasoning) {
+			this.arm(configTimeoutMs);
+			await session.setReasoning("low", configTimeoutMs);
+			if (this.isStopped()) return;
+		}
+		for (let i = 0; i < chunks.length - 1; i++) {
+			if (this.isStopped()) return;
+			this.arm(Math.min(SEED_TURN_TIMEOUT_MS, this.turn.timeoutMs));
+			const seed = await session.prompt(chunks[i]!, { allowTools: false });
+			if (this.isStopped()) return;
+			assertSeedCompleted(seed.stopReason);
+		}
+		if (loweredReasoning && targetReasoning) {
+			this.arm(configTimeoutMs);
+			await session.setReasoning(targetReasoning, configTimeoutMs);
+			if (this.isStopped()) return;
+		}
+		if (this.isStopped()) return;
+		this.activateRunning();
+		const result = await session.prompt(chunks.at(-1)!, { allowTools: true });
+		if (this.phase === "running") this.turn.finish(result);
+		await this.close(false);
 	}
 
 	private async connect(input: Input, timeoutMs: number) {
@@ -187,6 +272,12 @@ class LivePrompt {
 			mcpServers: this.bridge ? [this.bridge.acpServer] : [], toolNames: input.tools.map(tool => tool.name),
 			signal: this.setupController.signal, timeoutMs,
 			onUpdate: update => {
+				if (update.sessionUpdate === "usage_update") {
+					const size = positiveSafeInt(update.size);
+					if (size !== undefined) this.contextWindow = size;
+					if (this.phase === "running") this.turn.updateUsage(update);
+					return;
+				}
 				if (this.phase === "running") this.turn.update(update);
 				else if (this.phase === "parked" && (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk")) {
 					void this.close();
@@ -228,19 +319,35 @@ class LivePrompt {
 		}
 	}
 
-	private dispatch() {
+	private admitStart(nextPhase: "seeding" | "running") {
 		if (this.signal?.aborted || this.phase === "closed") throw new AntigravityError("aborted");
 		this.session!.assertReady();
 		this.turn.beforeDispatch?.();
 		// Admission can synchronously notify subscribers, including cancellation.
 		if (this.signal?.aborted || this.turn.message.stopReason !== "pending") throw new AntigravityError("aborted");
-		this.phase = "running";
-		this.arm(this.turn.timeoutMs);
+		this.phase = nextPhase;
+		if (nextPhase === "running") {
+			this.turn.setContextWindow(this.contextWindow);
+			this.arm(this.turn.timeoutMs);
+		}
 		this.turn.start();
 	}
 
+	private activateRunning() {
+		if (this.signal?.aborted || this.phase === "closed") throw new AntigravityError("aborted");
+		this.session!.assertReady();
+		this.bridge?.setAcceptingCalls(true);
+		this.phase = "running";
+		this.turn.setContextWindow(this.contextWindow);
+		this.arm(this.turn.timeoutMs);
+	}
+
+	private dispatch() {
+		this.admitStart("running");
+	}
+
 	private admitPending() {
-		if (this.phase === "setup") { this.fail(new AntigravityError("incompatible")); return; }
+		if (this.phase === "setup" || this.phase === "seeding") { this.fail(new AntigravityError("incompatible")); return; }
 		if (this.phase !== "running") return;
 		const calls = this.bridge?.getPendingToolCalls();
 		if (!calls?.length) return;
@@ -252,7 +359,7 @@ class LivePrompt {
 		this.history.push(...structuredClone(acpHistory([turn.message])));
 		if (turn.options.disableContinuation) { void this.close(); return; }
 		parked.add(this);
-		this.arm(LIVE_PROCESS_IDLE_TIMEOUT_MS);
+		this.arm(ANTIGRAVITY_IDLE_TIMEOUT_MS);
 		offerWorkerContinuation(requestSignal, {
 			message: turn.message,
 			handoff: owner => {
@@ -347,7 +454,7 @@ export function streamAntigravity(
 			}
 		}
 		const retiring = stale.map(prompt => prompt.close());
-		const input = { systemPrompt, tools, content: acpPrompt(context.messages) };
+		const input = { systemPrompt, tools, chunks: acpPromptChunks(context.messages) };
 		const live = new LivePrompt(turn, configuration, structuredClone(acpHistory(context.messages)));
 		if (retiring.length) await Promise.all(retiring);
 		live.start(input);

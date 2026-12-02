@@ -34,6 +34,7 @@ export type ToolBridge = {
 	waitForToolCalls(count: number): Promise<PendingToolCall[]>;
 	resolveToolCall(call: PendingToolCall, result: ToolResultMessage): boolean;
 	getPendingToolCalls(): PendingToolCall[];
+	setAcceptingCalls(accepting: boolean, rejectionMessage?: string): void;
 	close(): Promise<void>;
 };
 
@@ -130,13 +131,23 @@ class ToolCallQueue {
 
 // Low-level Server on purpose: McpServer.registerTool only takes zod schemas, and pi tools carry
 // JSON Schema that must reach the CLI unchanged.
-function createMcpServer(tools: Tool[], queue: ToolCallQueue, identity: CallIdentity, callbacks?: BridgeCallbacks): Server {
+function createMcpServer(
+	tools: Tool[],
+	queue: ToolCallQueue,
+	seenIds: Set<string>,
+	identity: CallIdentity,
+	callGate: () => { accepting: boolean; rejectionMessage: string },
+	callbacks?: BridgeCallbacks,
+): Server {
 	const server = new Server({ name: BRIDGE_SERVER_NAME, version: "1.0.0" }, { capabilities: { tools: {} } });
 
 	server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: tools.map(toMcpTool) }));
 
-	const seenIds = new Set<string>();
 	server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+		const gate = callGate();
+		if (!gate.accepting) {
+			return { content: [{ type: "text", text: gate.rejectionMessage }], isError: true };
+		}
 		const id = identity === "bridge" ? randomUUID() : request.params._meta?.["claudecode/toolUseId"];
 		if (typeof id !== "string" || !id.trim() || seenIds.has(id)) {
 			const error = new McpError(ErrorCode.InvalidParams, MCP_IDENTITY_ERROR);
@@ -165,22 +176,93 @@ function isAuthorized(header: string | undefined, expected: Buffer): boolean {
 	return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-function createHttpServer(transport: StreamableHTTPServerTransport, authorization: string): http.Server {
+type SessionEntry = { server: Server; transport: StreamableHTTPServerTransport };
+
+function createHttpServer(
+	authorization: string,
+	createSession: () => Server,
+	sessions: Map<string, SessionEntry>,
+	inFlight: Set<Server>,
+	isClosed: () => boolean,
+): http.Server {
 	const expected = Buffer.from(authorization);
 
-	return http.createServer((req, res) => {
+	const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
 		if (!isAuthorized(req.headers.authorization, expected)) {
 			res.writeHead(401).end();
 			return;
 		}
+		if (isClosed()) {
+			res.writeHead(503).end();
+			return;
+		}
+		const rawSessionId = req.headers["mcp-session-id"];
+		const sessionId = typeof rawSessionId === "string" ? rawSessionId : undefined;
+		if (sessionId) {
+			const existing = sessions.get(sessionId);
+			if (!existing) {
+				res.writeHead(404, { "Content-Type": "application/json" }).end(JSON.stringify({
+					jsonrpc: "2.0",
+					error: { code: -32001, message: "Session not found" },
+					id: null,
+				}));
+				return;
+			}
+			await existing.transport.handleRequest(req, res);
+			return;
+		}
+		if (req.method !== "POST") {
+			res.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({
+				jsonrpc: "2.0",
+				error: { code: -32000, message: "Bad Request: missing mcp-session-id" },
+				id: null,
+			}));
+			return;
+		}
+		const server = createSession();
+		inFlight.add(server);
+		let registeredId: string | undefined;
+		const transport = new StreamableHTTPServerTransport({
+			sessionIdGenerator: () => randomUUID(),
+			onsessioninitialized: (id) => {
+				if (isClosed()) return;
+				registeredId = id;
+				sessions.set(id, entry);
+			},
+		});
+		const entry: SessionEntry = { server, transport };
+		transport.onclose = () => {
+			if (registeredId && sessions.get(registeredId) === entry) sessions.delete(registeredId);
+			void server.close().catch(() => {});
+		};
+		try {
+			await server.connect(transport);
+			if (isClosed()) {
+				res.writeHead(503).end();
+				return;
+			}
+			await transport.handleRequest(req, res);
+		} finally {
+			inFlight.delete(server);
+			if (!registeredId || isClosed()) {
+				if (registeredId && sessions.get(registeredId) === entry) sessions.delete(registeredId);
+				await server.close().catch(() => {});
+			}
+		}
+	};
 
-		transport.handleRequest(req, res).catch((error: unknown) => {
+	const server = http.createServer((req, res) => {
+		handle(req, res).catch((error: unknown) => {
 			console.error("claude-code tool bridge request failed", error);
 
 			if (!res.headersSent) res.writeHead(500);
 			res.end();
 		});
 	});
+	// Held learner-question MCP calls stay open well past Node's default 5-minute requestTimeout.
+	server.requestTimeout = 0;
+	server.timeout = 0;
+	return server;
 }
 
 function listen(server: http.Server): Promise<AddressInfo> {
@@ -202,22 +284,26 @@ function closeHttpServer(server: http.Server): Promise<void> {
 	});
 }
 
+const DEFAULT_REJECTION_MESSAGE = "Tool calls are currently disabled.";
+
 export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallbacks, identity: CallIdentity = "claude-code"): Promise<ToolBridge> {
 	const authorization = `Bearer ${randomBytes(TOKEN_BYTES).toString("hex")}`;
 
+	let acceptingCalls = true;
+	let rejectionMessage = DEFAULT_REJECTION_MESSAGE;
+	let closed = false;
 	const queue = new ToolCallQueue();
-	const mcpServer = createMcpServer(tools, queue, identity, callbacks);
-	const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
-	await mcpServer.connect(transport);
-
-	const httpServer = createHttpServer(transport, authorization);
-	let port: number;
-	try {
-		({ port } = await listen(httpServer));
-	} catch (error) {
-		await mcpServer.close();
-		throw error;
-	}
+	const seenIds = new Set<string>();
+	const sessions = new Map<string, SessionEntry>();
+	const inFlight = new Set<Server>();
+	const httpServer = createHttpServer(
+		authorization,
+		() => createMcpServer(tools, queue, seenIds, identity, () => ({ accepting: acceptingCalls, rejectionMessage }), callbacks),
+		sessions,
+		inFlight,
+		() => closed,
+	);
+	const { port } = await listen(httpServer);
 
 	const url = `http://${LOOPBACK_HOST}:${port}/mcp`;
 	return {
@@ -227,9 +313,17 @@ export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallback
 		waitForToolCalls: (count) => queue.waitFor(count),
 		resolveToolCall: (call, result) => queue.resolve(call, result),
 		getPendingToolCalls: () => queue.list(),
+		setAcceptingCalls: (accepting, message = DEFAULT_REJECTION_MESSAGE) => {
+			acceptingCalls = accepting;
+			rejectionMessage = message;
+		},
 		close: async () => {
+			closed = true;
 			queue.clear();
-			try { await mcpServer.close(); }
+			const active = new Set<Server>([...inFlight, ...Array.from(sessions.values(), ({ server }) => server)]);
+			sessions.clear();
+			inFlight.clear();
+			try { await Promise.allSettled([...active].map((server) => server.close())); }
 			finally { await closeHttpServer(httpServer); }
 		},
 	};

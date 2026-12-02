@@ -1,6 +1,6 @@
 import type { Api, Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import packageMetadata from "../../../package.json" with { type: "json" };
-import { ANTIGRAVITY_PROVIDER } from "../../core/contracts/antigravity.ts";
+import { ANTIGRAVITY_API, ANTIGRAVITY_PROVIDER } from "../../core/contracts/antigravity.ts";
 import { AntigravityError, interrupted } from "./errors.ts";
 import { AcpProcess, record, SETUP_TIMEOUT_MS } from "./process.ts";
 import { AcpPermissions } from "./permissions.ts";
@@ -15,8 +15,12 @@ export interface AcpMcpServer {
 export interface AntigravitySession {
 	sessionId: string;
 	image: boolean;
+	readonly contextWindow: number | undefined;
+	readonly reasoning: ModelThinkingLevel | undefined;
+	supportsReasoning(level: ModelThinkingLevel): boolean;
+	setReasoning(level: ModelThinkingLevel, timeoutMs?: number): Promise<void>;
 	assertReady(): void;
-	prompt(content: AcpContent[]): Promise<{ stopReason: string; usage?: unknown }>;
+	prompt(content: AcpContent[], options?: { allowTools?: boolean }): Promise<{ stopReason: string; usage?: unknown }>;
 	cancel(): void;
 	close(): Promise<void>;
 }
@@ -24,6 +28,16 @@ export interface AntigravitySession {
 type Row = Record<string, unknown>;
 type Select = { id: string; currentValue: string; choices: Row[] };
 const allLevels: readonly ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const USAGE_UPDATE_SETTLE_MS = 50;
+const USAGE_AFTER_COMMANDS_MS = 10;
+
+export function positiveSafeInt(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function asThinkingLevel(value: unknown): ModelThinkingLevel | undefined {
+	return typeof value === "string" && (allLevels as readonly string[]).includes(value) ? value as ModelThinkingLevel : undefined;
+}
 function select(configOptions: unknown, category: string): Select | undefined {
 	if (!Array.isArray(configOptions)) return undefined;
 	const option = configOptions.map(record).find(row => row.category === category);
@@ -81,6 +95,7 @@ async function waitForCommands(ready: Promise<void>, signal: AbortSignal, timeou
 
 async function newSession(client: AcpProcess, mcpServers: AcpMcpServer[], timeoutMs: number, systemPrompt?: string, onUpdate?: (update: Row) => void, toolNames: readonly string[] = []) {
 	const announcements = new Map<string, boolean>();
+	const earlyUsage = new Map<string, Row>();
 	let sessionId: string | undefined;
 	let acknowledge!: () => void;
 	const ready = new Promise<void>(resolve => { acknowledge = resolve; });
@@ -95,10 +110,15 @@ async function newSession(client: AcpProcess, mcpServers: AcpMcpServer[], timeou
 		const update = record(params.update);
 		if (update.sessionUpdate === "available_commands_update") {
 			const restricted = restrictedCommands(update.availableCommands, client.marker);
-			if (sessionId) verify(restricted); else announcements.set(params.sessionId, restricted);
+			if (sessionId) {
+				verify(restricted);
+				onUpdate?.(update);
+			} else announcements.set(params.sessionId, restricted);
 		} else if (sessionId) {
 			permissions.observe(sessionId, update);
 			onUpdate?.(update);
+		} else if (update.sessionUpdate === "usage_update") {
+			earlyUsage.set(params.sessionId, update);
 		}
 	};
 	const result = await client.request("session/new", {
@@ -107,6 +127,8 @@ async function newSession(client: AcpProcess, mcpServers: AcpMcpServer[], timeou
 	}, timeoutMs);
 	if (!result.sessionId || typeof result.sessionId !== "string") throw new AntigravityError("incompatible");
 	sessionId = result.sessionId;
+	if (earlyUsage.has(sessionId)) onUpdate?.(earlyUsage.get(sessionId)!);
+	earlyUsage.clear();
 	if (announcements.has(sessionId)) verify(announcements.get(sessionId)!);
 	announcements.clear();
 	await waitForCommands(ready, client.signal, timeoutMs);
@@ -138,19 +160,65 @@ export async function discoverAntigravity(signal?: AbortSignal): Promise<Model<A
 	const client = await AcpProcess.open(bounded);
 	const detach = onAbort(client, bounded);
 	try {
+		let currentContextWindow = 0;
+		let stepToken = 0;
+		let updatedAtStep = -1;
+		let commandsAtStep = -1;
+		let activeWait: { step: number; finish(): void; tighten(): void } | undefined;
+		const onUpdate = (update: Row) => {
+			if (update.sessionUpdate === "usage_update") {
+				const size = positiveSafeInt(update.size);
+				if (size === undefined) return;
+				currentContextWindow = size;
+				updatedAtStep = stepToken;
+				if (activeWait?.step === stepToken) activeWait.finish();
+				return;
+			}
+			if (update.sessionUpdate === "available_commands_update") {
+				commandsAtStep = stepToken;
+				if (activeWait?.step === stepToken) activeWait.tighten();
+			}
+		};
+		const settleWindow = async (step: number) => {
+			if (bounded.aborted) throw interrupted(bounded);
+			if (updatedAtStep === step) return;
+			let timer: NodeJS.Timeout | undefined;
+			let abort = () => {};
+			await new Promise<void>(resolve => {
+				const finish = () => {
+					if (activeWait?.step === step) activeWait = undefined;
+					clearTimeout(timer);
+					bounded.removeEventListener("abort", abort);
+					resolve();
+				};
+				const tighten = () => {
+					clearTimeout(timer);
+					timer = setTimeout(finish, USAGE_AFTER_COMMANDS_MS);
+				};
+				activeWait = { step, finish, tighten };
+				abort = finish;
+				bounded.addEventListener("abort", abort, { once: true });
+				timer = setTimeout(finish, commandsAtStep === step ? USAGE_AFTER_COMMANDS_MS : USAGE_UPDATE_SETTLE_MS);
+			});
+			if (bounded.aborted) throw interrupted(bounded);
+		};
 		const capabilities = await initialize(client, SETUP_TIMEOUT_MS);
-		const session = await newSession(client, [], SETUP_TIMEOUT_MS);
+		const initialStep = ++stepToken;
+		const session = await newSession(client, [], SETUP_TIMEOUT_MS, undefined, onUpdate);
+		await settleWindow(initialStep);
 		const selections = select(session.config, "model");
 		const models: Model<Api>[] = [];
 		const image = record(capabilities.promptCapabilities).image === true;
 		for (const { value: id, name } of selections?.choices ?? []) {
 			if (typeof id !== "string" || !id.startsWith("gemini-") || typeof name !== "string") continue;
+			const step = ++stepToken;
 			const config = await setChoice(client, session.id, session.config, "model", id, SETUP_TIMEOUT_MS);
+			await settleWindow(step);
 			models.push({
-				id, name, api: "antigravity-acp", provider: ANTIGRAVITY_PROVIDER, baseUrl: "",
+				id, name, api: ANTIGRAVITY_API, provider: ANTIGRAVITY_PROVIDER, baseUrl: "",
 				input: image ? ["text", "image"] : ["text"], ...levels(config),
-				// ACP provides no model pricing or static token limits. Public catalog projects these as null.
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 0, maxTokens: 0,
+				// ACP provides no model pricing or max output tokens; contextWindow comes from live usage_update when reported.
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: currentContextWindow, maxTokens: 0,
 			});
 		}
 		if (!models.length) throw new AntigravityError("incompatible");
@@ -198,24 +266,45 @@ export async function openAntigravitySession(input: AntigravitySessionInput): Pr
 	validateTools(input);
 	if (input.model.provider !== ANTIGRAVITY_PROVIDER || !input.model.id.startsWith("gemini-")) throw new AntigravityError("incompatible");
 	const timeoutMs = input.timeoutMs ? Math.min(SETUP_TIMEOUT_MS, input.timeoutMs) : SETUP_TIMEOUT_MS;
-	const client = await AcpProcess.open(input.signal, timeoutMs, input.toolNames);
+	const client = await AcpProcess.open(input.signal, timeoutMs, input.toolNames, input.mcpServers);
 	const detach = onAbort(client, input.signal);
 	try {
 		const capabilities = await initialize(client, timeoutMs);
 		if (input.mcpServers.length && record(capabilities.mcpCapabilities).http !== true) throw new AntigravityError("incompatible");
 		if (input.systemPrompt && record(record(record(capabilities._meta).antigravity).systemPrompt).append !== true) throw new AntigravityError("incompatible");
-		const session = await newSession(client, input.mcpServers, timeoutMs, input.systemPrompt, input.onUpdate, input.toolNames);
-		const config = await setChoice(client, session.id, session.config, "model", input.model.id, timeoutMs);
+		let contextWindow: number | undefined;
+		const onUpdate = (update: Row) => {
+			if (update.sessionUpdate === "usage_update") {
+				const size = positiveSafeInt(update.size);
+				if (size !== undefined) contextWindow = size;
+			}
+			input.onUpdate(update);
+		};
+		// Pass mcpServers: [] to session/new because learnharness is configured via the
+		// isolated profile's mcp_config.json (which supports timeoutSeconds and eager tools).
+		const session = await newSession(client, [], timeoutMs, input.systemPrompt, onUpdate, input.toolNames);
+		let currentConfig = await setChoice(client, session.id, session.config, "model", input.model.id, timeoutMs);
 		if (input.reasoning) {
-			const effective = await setChoice(client, session.id, config, "thought_level", input.reasoning, timeoutMs);
-			if (select(effective, "model")?.currentValue !== input.model.id) throw new AntigravityError("incompatible");
+			currentConfig = await setChoice(client, session.id, currentConfig, "thought_level", input.reasoning, timeoutMs);
+			if (select(currentConfig, "model")?.currentValue !== input.model.id) throw new AntigravityError("incompatible");
 		}
 		const image = record(capabilities.promptCapabilities).image === true;
 		return {
-			sessionId: session.id, image, assertReady: () => client.signal.throwIfAborted(),
-			prompt: async content => {
+			sessionId: session.id,
+			image,
+			get contextWindow() { return contextWindow; },
+			get reasoning() { return asThinkingLevel(select(currentConfig, "thought_level")?.currentValue); },
+			supportsReasoning: level => select(currentConfig, "thought_level")?.choices.some(choice => choice.value === level) === true,
+			setReasoning: async (level, stepTimeoutMs = timeoutMs) => {
+				if (select(currentConfig, "thought_level")?.currentValue === level) return;
+				const effective = await setChoice(client, session.id, currentConfig, "thought_level", level, stepTimeoutMs);
+				if (select(effective, "model")?.currentValue !== input.model.id) throw new AntigravityError("incompatible");
+				currentConfig = effective;
+			},
+			assertReady: () => client.signal.throwIfAborted(),
+			prompt: async (content, options) => {
 				if (!image && content.some(block => block.type === "image")) throw new AntigravityError("incompatible");
-				session.permissions.start(session.id);
+				session.permissions.start(session.id, options?.allowTools !== false);
 				const result = await client.request("session/prompt", { sessionId: session.id, prompt: content }, 0);
 				if (typeof result.stopReason !== "string") throw new AntigravityError("incompatible");
 				return { stopReason: result.stopReason, usage: result.usage };

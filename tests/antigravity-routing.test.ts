@@ -11,7 +11,7 @@ fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 process.env.LH_IGNORE_ENV_KEYS = "1";
 process.env.LH_ANTIGRAVITY_BIN = path.join(scratch, "missing-agy");
 
-const { modelCatalog, refreshConnectionCatalog } = await import("../src/server/model-catalog.ts");
+const { modelCatalog, catalogContextLimits, refreshConnectionCatalog } = await import("../src/server/model-catalog.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { providerKeyPresent } = await import("../src/server/keys.ts");
 const { connectionBackgroundAllowed } = await import("../src/agent/subscription-connections.ts");
@@ -401,4 +401,100 @@ test("the demo builder, visual maker and PDF reader use Gemini tools and image i
 	assert.deepEqual(pdf.pagesRead, [1], pdf.brief);
 	assert.match(pdf.brief, /Pages consulted: 1/);
 	assert.ok(prompts().some((row) => row.model === pro.id && /rendered page\(s\)/.test(JSON.stringify(row.prompt)) && JSON.stringify(row.prompt).includes("image/png")));
+});
+
+test("discovered Antigravity context windows populate modelCatalog and catalogContextLimits", async () => {
+	await connectFixture(true);
+	scenario({ contextWindowSize: 1_048_576 });
+	await refreshConnectionCatalog("antigravity", { force: true });
+	const catalog = modelCatalog();
+	const proEntry = catalog.models.find((model) => model.provider === pro.provider && model.id === pro.id);
+	assert.equal(proEntry?.contextWindow, 1_048_576);
+	assert.equal(catalogContextLimits().get("antigravity:gemini-fixture-pro"), 1_048_576);
+	assert.equal(catalogContextLimits().get("antigravity:gemini-fixture-flash"), 1_048_576);
+});
+
+test("compaction, side-chat, and background plugin inference succeed on Antigravity when inputs exceed 145 KiB", async () => {
+	await connectFixture(true);
+	scenario({ contextWindowSize: 1_048_576, reply: "Oversized Gemini summary and reply." });
+	await refreshConnectionCatalog("antigravity", { force: true });
+
+	// 1. Oversized compaction (> 191 KiB serialized span)
+	const { piEngineForSpec } = await import("../src/agent/models.ts");
+	const { kickCompaction, awaitCompaction } = await import("../src/server/compaction.ts");
+	const { newUserMessage, activeCompactionOf, newMessageId } = await import("../src/core/index.ts");
+	const compactChat = stores.chatStore.createChat("Oversized compaction");
+	const hugeSpan = Array.from({ length: 6 }, (_, i) => newUserMessage(`SECTION_${i} ` + "alpha ".repeat(11_000)));
+	stores.chatStore.saveMessages(compactChat.id, [...hugeSpan, newUserMessage("TAIL_COMPACTION_MARKER")]);
+	kickCompaction(() => ({
+		engine: piEngineForSpec({ ...pro, thinkingLevel: "xhigh" }, true),
+		modelId: "antigravity:gemini-fixture-pro", kind: "teach", chatStore: stores.chatStore,
+		systemPromptTokens: 100, thresholdTokens: 500, canStart: () => connectionBackgroundAllowed(pro.provider),
+	}), compactChat.id);
+	await awaitCompaction(compactChat.id);
+	const marker = activeCompactionOf(stores.chatStore.getChat(compactChat.id)!.messages);
+	assert.ok(marker, "oversized compaction summary must land");
+	assert.match(marker.content, /Oversized Gemini summary and reply\./);
+	const compactionPrompts = prompts();
+	assert.ok(compactionPrompts.length >= 2, `expected multi-chunk compaction, got ${compactionPrompts.length}`);
+
+	// 2. Oversized side-chat (> 191 KiB lesson document)
+	fs.writeFileSync(promptLog, "");
+	const sideChatRecord = stores.chatStore.createChat("Oversized side chat", undefined, { model: pro, thinkingLevel: "high" });
+	const anchorId = newMessageId();
+	stores.chatStore.saveMessages(sideChatRecord.id, [
+		newUserMessage("Teach me distributed systems."),
+		{
+			id: anchorId, role: "assistant", api: "antigravity-acp", provider: "antigravity", model: pro.id,
+			stopReason: "stop", timestamp: Date.now(),
+			usage: { input: 60_000, output: 1_000, cacheRead: 0, cacheWrite: 0, totalTokens: 61_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			content: [{ type: "text", text: "LECTURE_START " + "consensus ".repeat(22_000) + " LECTURE_END" }],
+		},
+	]);
+	const { sideChats } = await import("../src/server/side-chat.ts");
+	const sideRes = await sideChats.ask(sideChatRecord.id, {
+		anchor: { messageId: anchorId, partId: `${anchorId}-t0`, blockIndex: 0, blockText: "" },
+		text: "Clarify consensus quorums.",
+		quotes: [],
+	});
+	assert.equal(sideRes.status, 200);
+	assert.match(await sideRes.text(), /Oversized Gemini summary and reply\./);
+	assert.ok(prompts().length >= 2, "oversized side-chat should use multi-chunk seeding");
+
+	// 3. Oversized background worker / plugin inference (> 191 KiB input)
+	fs.writeFileSync(promptLog, "");
+	const { createPluginInference } = await import("../src/server/plugin-inference.ts");
+	const adapter = createPluginInference({ signal: new AbortController().signal, dataDirectory: path.join(scratch, "plugin-large") });
+	const workerReply = await adapter.inference.complete({
+		model: { ...pro, thinkingLevel: "high" },
+		purpose: "background",
+		context: { messages: [{ role: "user", timestamp: 1, content: "WORKER_START " + "payload ".repeat(30_000) + " WORKER_END" }] },
+	});
+	assert.equal(workerReply.stopReason, "stop", workerReply.errorMessage);
+	assert.ok(prompts().length >= 2, "oversized background inference should use multi-chunk seeding");
+	assert.match(JSON.stringify(prompts().at(-1)?.prompt), /WORKER_END/);
+
+	// 4. Oversized tool-using background subagent (> 191 KiB brief -> multi-chunk seed + tool call on final chunk)
+	fs.writeFileSync(promptLog, "");
+	const { runDemoBuilder } = await import("../src/agent/subagents/demo-builder.ts");
+	const demoHtml = "<!doctype html><p>Oversized brief demo.</p>";
+	scenario({ contextWindowSize: 1_048_576, toolCall: { name: "write_demo", args: { html: demoHtml } } });
+	const demo = await runDemoBuilder(
+		{ title: "Large brief", brief: "DEMO_START " + "spec ".repeat(40_000) + " DEMO_END" },
+		{
+			engine: piEngineForSpec({ ...pro, thinkingLevel: "high" }, true),
+			headless: {
+				available: () => true, unavailableReason: () => null,
+				runDemo: async () => ({ ok: true, consoleErrors: [], pageErrors: [], failedRequests: [] }),
+				renderSvg: async () => Buffer.alloc(0),
+				renderPdfPages: async () => [],
+			},
+			maxSteps: 3,
+		},
+	);
+	assert.equal(demo.html, demoHtml, demo.notes);
+	assert.equal(demo.tested, true);
+	const demoPrompts = prompts().filter((row) => row.prompt);
+	assert.ok(demoPrompts.length >= 2, "oversized demo subagent should seed across multiple chunks");
+	assert.match(JSON.stringify(demoPrompts.at(-1)?.prompt), /DEMO_END/);
 });

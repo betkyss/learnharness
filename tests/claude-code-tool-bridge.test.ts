@@ -6,6 +6,7 @@
  * are all exercised end to end.
  */
 import assert from "node:assert/strict";
+import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import test from "node:test";
@@ -268,4 +269,72 @@ test("missing and reused Claude tool IDs are rejected rather than matched by arg
 test("toolNameFromMcp strips the bridge prefix", () => {
 	assert.equal(toolNameFromMcp("mcp__learnharness__read"), "read");
 	assert.equal(toolNameFromMcp("read"), "read");
+});
+
+test("disables Node HTTP requestTimeout so held MCP calls survive past five minutes", async (t) => {
+	let boundServer: http.Server | undefined;
+	const originalListen = http.Server.prototype.listen;
+	t.mock.method(http.Server.prototype, "listen", function (this: http.Server, ...args: unknown[]) {
+		boundServer = this;
+		return (originalListen as (...a: unknown[]) => http.Server).apply(this, args);
+	});
+	const bridge = await createToolBridge([READ_TOOL]);
+	t.after(() => bridge.close());
+	assert.ok(boundServer);
+	assert.equal(boundServer.requestTimeout, 0);
+	assert.equal(boundServer.timeout, 0);
+});
+
+test("blocking call acceptance rejects MCP tool calls without queuing or triggering onCall", async (t) => {
+	let calls = 0;
+	const bridge = await createToolBridge([READ_TOOL], { onCall: () => { calls++; }, onError: (error) => { throw error; } }, "bridge");
+	t.after(() => bridge.close());
+	const client = await connectClient(bridge);
+	t.after(() => client.close());
+
+	bridge.setAcceptingCalls(false);
+	const blocked = await client.callTool({ name: "read", arguments: { path: "notes.md" } });
+	assert.equal(blocked.isError, true);
+	assert.equal(calls, 0);
+	assert.deepEqual(bridge.getPendingToolCalls(), []);
+
+	bridge.setAcceptingCalls(true);
+	const pending = client.callTool({ name: "read", arguments: { path: "notes.md" } });
+	const [call] = await bridge.waitForToolCalls(1);
+	assert.ok(call);
+	assert.equal(calls, 1);
+	bridge.resolveToolCall(call, toolResult([{ type: "text", text: "ok" }]));
+	const allowed = await pending;
+	assert.notEqual(allowed.isError, true);
+	assert.deepEqual(allowed.content, [{ type: "text", text: "ok" }]);
+});
+
+test("allows a new MCP client session after an earlier session closes while preserving tool ID uniqueness", async (t) => {
+	const bridge = await createToolBridge([READ_TOOL]);
+	t.after(() => bridge.close());
+
+	const firstClient = await connectClient(bridge);
+	const firstTools = await firstClient.listTools();
+	assert.equal(firstTools.tools.length, 1);
+	const firstPending = firstClient.callTool({ name: "read", arguments: { path: "a" }, _meta: { "claudecode/toolUseId": "call-once" } });
+	const [firstCall] = await bridge.waitForToolCalls(1);
+	assert.ok(firstCall);
+	bridge.resolveToolCall(firstCall, toolResult([{ type: "text", text: "A" }]));
+	await firstPending;
+	await firstClient.close();
+
+	const secondClient = await connectClient(bridge);
+	t.after(() => secondClient.close());
+	const secondTools = await secondClient.listTools();
+	assert.equal(secondTools.tools.length, 1);
+	await assert.rejects(
+		secondClient.callTool({ name: "read", arguments: { path: "a" }, _meta: { "claudecode/toolUseId": "call-once" } }),
+		/claudecode\/toolUseId/,
+	);
+	const secondPending = secondClient.callTool({ name: "read", arguments: { path: "b" }, _meta: { "claudecode/toolUseId": "call-two" } });
+	const [secondCall] = await bridge.waitForToolCalls(1);
+	assert.ok(secondCall);
+	bridge.resolveToolCall(secondCall, toolResult([{ type: "text", text: "B" }]));
+	const result = await secondPending;
+	assert.deepEqual(result.content, [{ type: "text", text: "B" }]);
 });

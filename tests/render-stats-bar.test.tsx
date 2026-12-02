@@ -1,7 +1,7 @@
 import { renderWithInteractionLayers as renderToStaticMarkup } from "./interaction-layer-render.tsx";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { StatsBar, formatContextMeasurement } from "../components/stats-bar.tsx";
+import { StatsBar, contextLimitForModel, formatContextMeasurement } from "../components/stats-bar.tsx";
 import { sessionCost } from "../src/server/pricing.ts";
 import { catalogLimits } from "../components/model-picker.tsx";
 import type { ModelCatalogEntry, ModelCatalogResponse } from "../src/core/contracts.ts";
@@ -154,5 +154,17 @@ describe("catalogLimits (the stats-bar live-limits join, pure)", () => {
 		const limits = catalogLimits(twin);
 		assert.equal(limits.get("openrouter:z-ai/glm-5.3-flash"), 1_048_576);
 		assert.equal(limits.get("zai:z-ai/glm-5.3-flash"), 200_000);
+	});
+
+	it("contextLimitForModel uses live session reports or catalog limits for Antigravity, while keeping Claude Code session-only", () => {
+		const limits = new Map([
+			["antigravity:gemini-4-neon", 1_048_576],
+			["claude-code:opus", 1_000_000],
+		]);
+		assert.equal(contextLimitForModel("antigravity:gemini-4-neon", limits, null), 1_048_576);
+		assert.equal(contextLimitForModel("antigravity:gemini-4-neon", new Map(), { model: "antigravity:gemini-4-neon", tokens: 1_048_576 }), 1_048_576);
+		assert.equal(contextLimitForModel("antigravity:gemini-4-neon", limits, { model: "antigravity:gemini-4-neon", tokens: 512_000 }), 512_000);
+		assert.equal(contextLimitForModel("claude-code:opus", limits, null), null);
+		assert.equal(contextLimitForModel("claude-code:opus", limits, { model: "claude-code:opus", tokens: 200_000 }), 200_000);
 	});
 });

@@ -50,3 +50,23 @@ describe("side admission's genuine CLI window", () => {
 		});
 	}
 });
+
+describe("side admission's Antigravity context window", () => {
+	const agSelected = { provider: "antigravity", id: "gemini-4-neon" };
+	const agStamp = { provider: "antigravity", api: "antigravity-acp", model: "gemini-4-neon" };
+	const agReport: LhMessage = { ...fauxAssistantMessage("Lesson step"), ...agStamp, id: "ag-reported", cliContextWindow: 1_048_576 };
+	const agLocal: LhMessage = { ...fauxAssistantMessage("", { stopReason: "error", errorMessage: SIDE_CONTEXT_BUDGET_ERROR }), ...agStamp, id: "ag-local" };
+
+	it("prefers a matching session cliContextWindow report and falls back to discovered catalogWindow", () => {
+		assert.equal(sideContextWindow([agReport], agSelected, undefined, false), 1_048_576);
+		assert.equal(sideContextWindow([], agSelected, 1_048_576, false), 1_048_576);
+		assert.equal(sideContextWindow([agReport], agSelected, 512_000, false), 1_048_576);
+		assert.equal(sideContextWindow([agReport], { ...agSelected, id: "gemini-4-carbon" }, undefined, false), undefined);
+	});
+
+	it("recovers local Antigravity side-budget refusals on Retry without borrowing pre-compaction reports", () => {
+		assert.equal(sideContextWindow([agReport, agLocal], agSelected, undefined, true), 1_048_576);
+		assert.equal(sideContextWindow([agReport, agLocal], agSelected, undefined, false), undefined);
+		assert.equal(sideContextWindow([agReport, marker, agLocal], agSelected, undefined, true), undefined);
+	});
+});

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { externalCliEnv } from "../../core/auth-env.ts";
 import { AntigravityError, antigravityErrorCode, cliError, interrupted } from "./errors.ts";
 import { AGENT_NAME, createProfile } from "./profile.ts";
+import type { AcpMcpServer } from "./session.ts";
 
 const run = promisify(execFile);
 export const SETUP_TIMEOUT_MS = 30_000;
@@ -79,13 +80,13 @@ export class AcpProcess {
 		});
 	}
 
-	static async open(signal?: AbortSignal, timeoutMs = SETUP_TIMEOUT_MS, toolNames: string[] = []): Promise<AcpProcess> {
+	static async open(signal?: AbortSignal, timeoutMs = SETUP_TIMEOUT_MS, toolNames: string[] = [], mcpServers: readonly AcpMcpServer[] = []): Promise<AcpProcess> {
 		if (signal?.aborted) throw interrupted(signal);
 		const binary = await findBinary();
 		const root = await mkdtemp(join(tmpdir(), "learnharness-agy-"));
 		try {
 			const env = cliEnvironment();
-			const { cwd, geminiDir, profileHome, marker } = await createProfile(root, toolNames);
+			const { cwd, geminiDir, profileHome, marker } = await createProfile(root, toolNames, mcpServers);
 			const probe = { cwd, env, timeout: timeoutMs, maxBuffer: 128 * 1024, signal, windowsHide: true };
 			const rootHelp = await run(binary, ["--help"], probe);
 			if (!/^\s*acp\s+\S/m.test(rootHelp.stdout + rootHelp.stderr)) throw new AntigravityError("acp_unsupported");

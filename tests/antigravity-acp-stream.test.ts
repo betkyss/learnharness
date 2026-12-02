@@ -7,8 +7,11 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { normalizeContext, type Api, type AssistantMessageEvent, type Model, type SimpleStreamOptions, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { antigravityErrorCode } from "../src/agent/antigravity/errors.ts";
-import { streamAntigravity } from "../src/agent/antigravity/stream.ts";
+import { ANTIGRAVITY_IDLE_TIMEOUT_MS, streamAntigravity } from "../src/agent/antigravity/stream.ts";
+import { acpPromptByteLength, MAX_ACP_PROMPT_BYTES } from "../src/agent/antigravity/transcript.ts";
+import { LIVE_PROCESS_IDLE_TIMEOUT_MS } from "../src/agent/claude-code/live-processes.ts";
 import { createWorkerRequestScope } from "../src/agent/worker-request-admission.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
 import { projectView } from "../src/core/view.ts";
 import { quizInputSchema } from "../src/core/question-core.ts";
 import { lessonBeforeQuiz, quizDraft, quizInput } from "./fixtures/quiz-draft.ts";
@@ -398,15 +401,25 @@ test("the thirty-second setup deadline prevents prompt dispatch even with a long
 	assert.equal(fixture.log().length, 0);
 });
 
-test("a parked MCP call expires after ten minutes and a later result starts a fresh prompt", async t => {
+test("a parked MCP call stays alive past ten minutes and expires after thirty minutes without changing Claude Code's timeout", async t => {
+	assert.equal(LIVE_PROCESS_IDLE_TIMEOUT_MS, 10 * 60_000);
+	assert.equal(ANTIGRAVITY_IDLE_TIMEOUT_MS, 30 * 60_000);
 	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const { fixture, assistant, result } = await parkedTool(t);
-	t.mock.timers.tick(10 * 60_000);
-	fixture.configure({ reply: "Fresh after idle." });
-	const context = normalizeContext({ messages: [...toolQuestion.messages, assistant, result] });
-	const message = await streamAntigravity(model, context).result();
+	const stillLive = await parkedTool(t);
+	t.mock.timers.tick(10 * 60_000 + 1);
+	stillLive.fixture.configure({ reply: "Replayed too early." });
+	const resumedContext = normalizeContext({ messages: [...toolQuestion.messages, stillLive.assistant, stillLive.result] });
+	const resumed = await streamAntigravity(model, resumedContext).result();
+	assert.deepEqual(resumed.content, [{ type: "text", text: "Result for the held call." }]);
+	assert.equal(stillLive.fixture.log().filter(row => row.toolResult).length, 1);
+
+	const expired = await parkedTool(t);
+	t.mock.timers.tick(30 * 60_000);
+	expired.fixture.configure({ reply: "Fresh after idle." });
+	const expiredContext = normalizeContext({ messages: [...toolQuestion.messages, expired.assistant, expired.result] });
+	const message = await streamAntigravity(model, expiredContext).result();
 	assert.deepEqual(message.content, [{ type: "text", text: "Fresh after idle." }]);
-	assert.equal(fixture.log().filter(row => row.toolResult).length, 0);
+	assert.equal(expired.fixture.log().filter(row => row.toolResult).length, 0);
 });
 
 for (const changed of ["session id", "arguments", "history", "reasoning", "tool schema"] as const) {
@@ -467,4 +480,116 @@ test("resuming a waiting call installs the new turn's timeout and detaches the p
 	assert.equal(dispatches, 1);
 	assert.equal(message.stopReason, "error");
 	assert.match(message.errorMessage!, /timed out/i);
+});
+
+test("multi-chunk replay over 191 KiB seeds silently at low reasoning, blocks tools during seeding, and restores xhigh for the final chunk", async t => {
+	const fixture = useFixture(t, {
+		seedingThought: "Hidden seeding thought that must never leak.",
+		seedingReply: "Hidden seeding reply that must never leak.",
+		seedingToolCall: mcpCall,
+		thought: "Visible final thought.",
+		reply: "Visible final answer.",
+	});
+	const bigA = "A".repeat(95_000);
+	const bigB = "B".repeat(95_000);
+	const bigC = "C".repeat(50_000);
+	const largeContext = normalizeContext({
+		systemPrompt: "Teach AI engineering.",
+		tools: [square],
+		messages: [
+			{ role: "user", content: "Start lesson.", timestamp: 1 },
+			{ role: "toolResult", toolCallId: "r1", toolName: "read", isError: false, timestamp: 2, content: [{ type: "text", text: bigA }] },
+			{ role: "toolResult", toolCallId: "r2", toolName: "read", isError: false, timestamp: 3, content: [{ type: "text", text: bigB }] },
+			{ role: "toolResult", toolCallId: "r3", toolName: "read", isError: false, timestamp: 4, content: [{ type: "text", text: bigC }] },
+			{ role: "toolResult", toolCallId: "q1", toolName: "ask_user_question", isError: false, timestamp: 5, content: [{ type: "text", text: "TAIL_LEARNER_GOAL" }] },
+		],
+	});
+
+	let dispatches = 0;
+	const stream = streamAntigravity(model, largeContext, { reasoning: "xhigh" }, () => { dispatches++; });
+	const events: AssistantMessageEvent[] = [];
+	for await (const event of stream) events.push(event);
+	const reply = await stream.result();
+
+	assert.equal(reply.stopReason, "stop", reply.errorMessage);
+	assert.equal(dispatches, 1);
+	assert.deepEqual(reply.content, [
+		{ type: "thinking", thinking: "Visible final thought." },
+		{ type: "text", text: "Visible final answer." },
+	]);
+	const allDeltas = events.filter((e): e is Extract<AssistantMessageEvent, { delta: string }> => "delta" in e).map(e => e.delta).join("");
+	assert.doesNotMatch(allDeltas, /Hidden seeding/);
+
+	const promptRows = fixture.log().filter(row => row.prompt);
+	assert.ok(promptRows.length >= 2, `expected multi-chunk prompt turns, got ${promptRows.length}`);
+	for (const row of promptRows) {
+		assert.ok(acpPromptByteLength(row.prompt) <= MAX_ACP_PROMPT_BYTES);
+	}
+	for (const seed of promptRows.slice(0, -1)) {
+		assert.equal(seed.effort, "low", "seeding turns should temporarily switch thought_level to low");
+	}
+	assert.equal(promptRows.at(-1).effort, "xhigh", "final active chunk should restore requested xhigh thought_level");
+	assert.match(JSON.stringify(promptRows.at(-1).prompt), /TAIL_LEARNER_GOAL/);
+	// Tool attempted during seeding must be denied by AcpPermissions and never admitted to Pi.
+	assert.ok(fixture.log().some(row => row.permissionDenied === "square"));
+	assert.equal(fixture.log().filter(row => row.toolResult).length, 0);
+	// All chunks stayed inside a single ACP session process.
+	assert.equal(fixture.lifecycle().filter(row => row.method === "session/new").length, 1);
+});
+
+test("multi-chunk replay hard-blocks direct MCP bridge tool calls during seeding even if permissions are bypassed", async t => {
+	const fixture = useFixture(t, {
+		seedingToolCall: { ...mcpCall, bypassPermission: true },
+		reply: "Completed cleanly after blocked seeding call.",
+	});
+	const hugeContext = normalizeContext({
+		tools: [square],
+		messages: [{ role: "user", content: "X".repeat(200_000) + "\nTAIL_OK", timestamp: 1 }],
+	});
+	const reply = await streamAntigravity(model, hugeContext, { reasoning: "low" }).result();
+	assert.equal(reply.stopReason, "stop", reply.errorMessage);
+	assert.deepEqual(reply.content, [{ type: "text", text: "Completed cleanly after blocked seeding call." }]);
+	const toolResults = fixture.log().filter(row => row.toolResult);
+	assert.ok(toolResults.length >= 1 && toolResults.every(row => row.toolResult.isError === true));
+});
+
+test("cancelling during multi-chunk seeding aborts immediately without dispatching later chunks", async t => {
+	const fixture = useFixture(t, { stallPromptIndex: 0 });
+	const controller = new AbortController();
+	const hugeContext = normalizeContext({
+		messages: [{ role: "user", content: "Y".repeat(310_000), timestamp: 1 }],
+	});
+	const stream = streamAntigravity(model, hugeContext, { reasoning: "xhigh", signal: controller.signal });
+	const deadline = Date.now() + 15_000;
+	while (fixture.log().filter(row => row.prompt).length < 1 && Date.now() < deadline) {
+		await new Promise(resolve => setTimeout(resolve, 20));
+	}
+	assert.equal(fixture.log().filter(row => row.prompt).length, 1);
+	controller.abort();
+	const reply = await stream.result();
+	assert.equal(reply.stopReason, "aborted");
+	assert.equal(fixture.log().filter(row => row.prompt).length, 1, "must not dispatch chunk 2+ after cancellation");
+});
+
+test("usage_update populates per-step usage and cliContextWindow on toolUse turns and preserves detailed usage on end_turn", async t => {
+	const { fixture, assistant, result } = await parkedTool(t, {}, {
+		contextWindowSize: 1_048_576,
+		usageUpdate: { used: 42_500, size: 1_048_576 },
+		afterToolUsageUpdate: { used: 44_000, size: 1_048_576 },
+		usage: { inputTokens: 86_500, outputTokens: 210, cachedReadTokens: 40_000, cachedWriteTokens: 0, thoughtTokens: 120, totalTokens: 86_710 },
+	});
+	const toolTurn = assistant as typeof assistant & Pick<LhMessage, "cliContextWindow">;
+	assert.equal(toolTurn.cliContextWindow, 1_048_576);
+	assert.equal(toolTurn.usage.input, 42_500);
+	assert.equal(toolTurn.usage.totalTokens, 42_500);
+
+	const continued = normalizeContext({ messages: [...toolQuestion.messages, assistant, result] });
+	const final = await streamAntigravity(model, continued).result() as typeof assistant & Pick<LhMessage, "cliContextWindow">;
+	assert.equal(final.stopReason, "stop", final.errorMessage);
+	assert.equal(final.cliContextWindow, 1_048_576);
+	assert.deepEqual(final.usage, {
+		input: 86_500, output: 210, cacheRead: 40_000, cacheWrite: 0, reasoning: 120, totalTokens: 86_710,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	});
+	assert.equal(fixture.log().filter(row => row.prompt).length, 1);
 });

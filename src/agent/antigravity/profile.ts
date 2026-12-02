@@ -2,16 +2,21 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { AntigravityError } from "./errors.ts";
+import type { AcpMcpServer } from "./session.ts";
 
 export const AGENT_NAME = "learnharness";
+// Exceeds ANTIGRAVITY_IDLE_TIMEOUT_MS (30 min) so agy's MCP call timeout never cuts off
+// a parked learner-question call before LearnHarness's own idle expiry.
+export const ANTIGRAVITY_MCP_TIMEOUT_SECONDS = 31 * 60;
 
-export async function createProfile(root: string, toolNames: readonly string[]) {
+export async function createProfile(root: string, toolNames: readonly string[], mcpServers: readonly AcpMcpServer[] = []) {
 	if (new Set(toolNames).size !== toolNames.length || toolNames.some(name => !/^[A-Za-z0-9_.-]+$/.test(name))) throw new AntigravityError("incompatible");
 	const cwd = join(root, "workspace");
 	const profileHome = join(root, "profile");
 	const geminiDir = join(profileHome, ".gemini");
+	const configDir = join(geminiDir, "config");
 	const settingsDir = join(geminiDir, "antigravity-cli");
-	const agentDir = join(geminiDir, "config", "agents", AGENT_NAME);
+	const agentDir = join(configDir, "agents", AGENT_NAME);
 	// Outside every automatic skill discovery directory. Only selection of this
 	// exact agent can advertise this per-process command in ACP.
 	const marker = "learnharness-" + randomBytes(16).toString("hex");
@@ -37,10 +42,26 @@ export async function createProfile(root: string, toolNames: readonly string[]) 
 		"# System Prompt",
 		"Use the tools supplied by the LearnHarness client for this learning session.", "",
 	].join("\n");
-	await Promise.all([
+	const writes: Promise<void>[] = [
 		writeFile(join(settingsDir, "settings.json"), JSON.stringify(settings), { mode: 0o600 }),
 		writeFile(join(agentDir, "agent.md"), profile, { mode: 0o600 }),
 		writeFile(markerFile, `---\nname: ${marker}\ndescription: Identifies the active LearnHarness session profile.\n---\nThis session uses LearnHarness.\n`, { mode: 0o600 }),
-	]);
+	];
+	if (mcpServers.length === 1 && toolNames.length > 0) {
+		const server = mcpServers[0]!;
+		const mcpConfig = {
+			mcpServers: {
+				[server.name]: {
+					serverUrl: server.url,
+					headers: Object.fromEntries(server.headers.map(header => [header.name, header.value])),
+					timeoutSeconds: ANTIGRAVITY_MCP_TIMEOUT_SECONDS,
+					enabledTools: [...toolNames],
+					tools: Object.fromEntries(toolNames.map(name => [name, { eager: true, background: "off" }])),
+				},
+			},
+		};
+		writes.push(writeFile(join(configDir, "mcp_config.json"), JSON.stringify(mcpConfig), { mode: 0o600 }));
+	}
+	await Promise.all(writes);
 	return { cwd, profileHome, geminiDir, marker };
 }

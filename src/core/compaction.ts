@@ -53,6 +53,13 @@ export const KEEP_RECENT_TOKENS = 20_000;
  * (not the user's threshold) is the binding constraint (pi's default). */
 export const COMPACTION_RESERVE_TOKENS = 16_384;
 
+/** Output reserve for admission/context checks: honor a smaller positive model
+ * maxTokens when known, otherwise fall back to COMPACTION_RESERVE_TOKENS (e.g.
+ * ACP models that report contextWindow without maxTokens). */
+export function contextReserveTokens(maxTokens: number): number {
+	return maxTokens > 0 ? Math.min(COMPACTION_RESERVE_TOKENS, maxTokens) : COMPACTION_RESERVE_TOKENS;
+}
+
 /** Factory default for the settings threshold (owner ruling: 150k). */
 export const DEFAULT_COMPACTION_THRESHOLD_TOKENS = 150_000;
 

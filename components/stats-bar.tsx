@@ -2,7 +2,7 @@
 
 import { ShortControls } from "@/components/short-controls";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
+import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
 import { MenuShell } from "@/components/menu-shell";
 import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model-picker";
@@ -15,11 +15,14 @@ export function formatContextMeasurement(tokens: number | null, limit: number | 
 }
 
 /** CLI aliases have no global catalog limit: only this session's matching
- * response can supply a denominator. Other providers keep their catalog join. */
+ * response can supply a denominator. Antigravity prefers a matching session
+ * report and falls back to its discovered ACP catalog window. Other providers
+ * keep their catalog join. */
 export function contextLimitForModel(model: string | undefined, limits: ReadonlyMap<string, number> | undefined,
 	cliWindow: ReturnType<typeof cliContextWindowOf> = null): number | null {
 	if (!model) return null;
 	if (model.startsWith(`${CLAUDE_CODE_PROVIDER}:`)) return cliWindow?.model === model ? cliWindow.tokens : null;
+	if (model.startsWith(`${ANTIGRAVITY_PROVIDER}:`)) return (cliWindow?.model === model ? cliWindow.tokens : null) ?? limits?.get(model) ?? null;
 	return limits?.get(model) ?? null;
 }
 

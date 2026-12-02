@@ -12,16 +12,21 @@ export class AcpPermissions {
 	private readonly seen = new Set<string>();
 	private readonly calls = new Map<string, NativeCall>();
 	private sessionId?: string;
+	private allowTools = true;
 
 	constructor(toolNames: readonly string[]) {
 		this.names = new Set(toolNames.map(name => "mcp_learnharness_" + name));
 	}
 
-	start(sessionId: string): void { this.sessionId = sessionId; }
+	start(sessionId: string, allowTools = true): void {
+		this.sessionId = sessionId;
+		this.allowTools = allowTools;
+		if (!allowTools) this.calls.clear();
+	}
 
 	observe(sessionId: string, update: Row): void {
 		const id = update.toolCallId;
-		if (sessionId !== this.sessionId || typeof id !== "string" || !id) return;
+		if (!this.allowTools || sessionId !== this.sessionId || typeof id !== "string" || !id) return;
 		if (update.sessionUpdate === "tool_call") {
 			if (this.seen.has(id)) { this.calls.delete(id); return; }
 			this.seen.add(id);
@@ -39,6 +44,7 @@ export class AcpPermissions {
 
 	answer(method: string, params: Row): unknown {
 		if (method !== "session/request_permission") return undefined;
+		if (!this.allowTools) return { outcome: { outcome: "cancelled" } };
 		const tool = record(params.toolCall);
 		const id = tool.toolCallId;
 		const call = typeof id === "string" ? this.calls.get(id) : undefined;
