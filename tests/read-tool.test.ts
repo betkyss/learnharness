@@ -62,9 +62,17 @@ describe("read tool — text semantics", () => {
 		assert.match(out, /^line 10\nline 11\nline 12\n\n\[18 more lines in file\. Use offset=13 to continue\.\]$/);
 	});
 
-	it("offset beyond EOF is an error the model sees", async () => {
+	it("marks the last page when an offset or a limit was requested", async () => {
+		const file = write("last-page.txt", "one\ntwo");
+		assert.equal((await run({ path: file, offset: 2 })).text, "two\n\n[End of file (2 lines total).]");
+		assert.equal((await run({ path: file, limit: 200 })).text, "one\ntwo\n\n[End of file (2 lines total).]");
+	});
+
+	it("reports an offset beyond EOF as a successful read", async () => {
 		const file = write("tiny.txt", "one");
-		await assert.rejects(() => run({ path: file, offset: 99 }), /beyond end of file/);
+		const result = await readTool.execute!("test", { path: file, offset: 99 });
+		assert.ok(!("isError" in result && result.isError));
+		assert.deepEqual(result.content, [{ type: "text", text: "[End of file: 1 line total; offset 99 is beyond end of file.]" }]);
 	});
 
 	it("a missing file throws (pi's error-result semantics)", async () => {

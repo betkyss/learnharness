@@ -3,18 +3,17 @@
 import { ChevronRight } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { toolActivityLabel } from "@/src/core";
+import { ACTIVE_PROBLEM_DIAGNOSTIC, QUESTION_TOOLS, toolActivityLabel } from "@/src/core";
 import type { ArtifactPartProps } from "@/src/core";
+import { probeDoneRefusal } from "@/components/work-groups";
 
 /**
  * The generic tool-call card (sources v1, 2026-09-19): a quiet, collapsed
  * one-liner per synchronous tool call — the tool name plus the headline
  * argument — expandable to the full input and output. The user's spec:
  * "at least the tool name; for read, the file name; everything collapsed
- * by default; not distracting — background stuff." Unregistered tools
- * still render nothing (chat.tsx's registry default); this card is only
- * for the learner-filesystem set (read/ls/find/grep) where the call IS
- * worth a trace in the transcript.
+ * by default; not distracting — background stuff." Failed assessment
+ * calls omit authored input and output in both the summary and details.
  */
 
 interface ToolCallPart {
@@ -24,6 +23,20 @@ interface ToolCallPart {
 	input?: unknown;
 	output?: unknown;
 	errorText?: string;
+}
+
+const ASSESSMENT_TOOLS = new Set<string>([...QUESTION_TOOLS, "problem", "probe_done"]);
+
+// Pi appends the received arguments, and question refinements quote answer
+// values. Keep the validator's diagnostic heading in the learner's trace.
+const VALIDATION_HEADING = /^(?:Validation failed for tool|Invalid tool input for tool|Invalid arguments for tool) "[^"\n]+"(?=:)/;
+
+function assessmentDiagnostic(tool: string, error: string): string {
+	if (error === `Invalid tool input for tool "${tool}":\n- ${ACTIVE_PROBLEM_DIAGNOSTIC}`) return error;
+	const heading = error.match(VALIDATION_HEADING)?.[0];
+	if (heading) return heading;
+	// Unknown validator formats may still quote or serialize authored input.
+	return /[\r\n"{}[\]]/.test(error) ? "Tool input could not be validated." : error;
 }
 
 /** The collapsed headline argument per tool: path for read/ls/show_image, pattern for
@@ -67,9 +80,15 @@ function outputText(output: unknown): string | null {
 export function ToolCallCard({ part }: ArtifactPartProps) {
 	const p = part as ToolCallPart;
 	const tool = p.type.replace(/^tool-/, "");
-	const arg = headlineArg(tool, p.input);
-	const out = outputText(p.output);
-	const failed = p.state === "output-error" || typeof p.errorText === "string";
+	const refusal = probeDoneRefusal(p);
+	const error = typeof refusal?.error === "string" ? refusal.error : p.errorText;
+	const failed = !!refusal || p.state === "output-error" || typeof error === "string";
+	// Rejected plugin poses have no accepted snapshot to identify the tool.
+	const authoredInput = p.input && typeof p.input === "object" && ("modelSolution" in p.input || "payload" in p.input || "correctAnswer" in p.input);
+	const redact = failed && (ASSESSMENT_TOOLS.has(tool) || authoredInput);
+	const input = redact ? undefined : p.input;
+	const arg = headlineArg(tool, input);
+	const out = redact ? null : outputText(p.output);
 	const live = p.state === "input-streaming";
 	return (
 		<details
@@ -85,23 +104,23 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
 			</summary>
 			<div className="mt-2 space-y-2 rounded-xl border bg-card p-3 text-xs">
-				{p.input != null && (
+				{input != null && (
 					<div>
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
 							{live ? "Input (streaming)" : "Input"}
 						</div>
 						<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-xs leading-relaxed">
-							{JSON.stringify(p.input, null, 2)}
+							{JSON.stringify(input, null, 2)}
 						</pre>
 					</div>
 				)}
-				{typeof p.errorText === "string" ? (
+				{typeof error === "string" ? (
 					<div>
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
 							Error
 						</div>
 						<pre className="whitespace-pre-wrap break-all font-mono text-xs text-error">
-							{p.errorText}
+							{redact ? assessmentDiagnostic(tool, error) : error}
 						</pre>
 					</div>
 				) : out != null ? (

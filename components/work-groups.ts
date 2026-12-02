@@ -2,6 +2,11 @@ import { toolActivityLabel, type LhViewPart } from "@/src/core";
 
 const WORK_TOOLS = new Set(["read", "ls", "find", "grep", "list_sessions", "list_propositions"]);
 
+export function probeDoneRefusal(part: Pick<LhViewPart, "type" | "output">): { ok: unknown; error?: unknown } | undefined {
+	const { output } = part;
+	if (part.type === "tool-probe_done" && output !== null && typeof output === "object" && "ok" in output && output.ok === false) return output;
+}
+
 export interface IndexedPart {
 	part: LhViewPart;
 	index: number;
@@ -46,8 +51,10 @@ export function groupWorkParts(
 			} else separator = item;
 			continue;
 		}
-		const technical = part.type === "reasoning" ||
-			(part.type.startsWith("tool-") && WORK_TOOLS.has(part.type.slice(5)) && part.state !== "output-error");
+		const technical = !part.pluginQuestion && !part.pluginProblem && (
+			part.type === "reasoning" || (part.type.startsWith("tool-") &&
+				(WORK_TOOLS.has(part.type.slice(5)) || part.state === "output-error" || probeDoneRefusal(part)))
+		);
 		if (technical) {
 			// Key the segment by its source and preceding visible boundary, not
 			// its first fragment: an empty placeholder can become a tool call.

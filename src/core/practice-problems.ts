@@ -1,6 +1,8 @@
 /** The native common practice pose fields, shared unchanged by plugin poses. */
 import { Type } from "typebox";
 
+export const ACTIVE_PROBLEM_DIAGNOSTIC = "a problem is already active — call conclude on it before posing the next one";
+
 export const practiceProblemInputSchema = Type.Object({
 	statement: Type.String({
 		description:

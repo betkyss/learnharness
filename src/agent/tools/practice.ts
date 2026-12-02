@@ -15,7 +15,7 @@
  */
 
 import { Type, type Static } from "typebox";
-import { practiceProblemInputSchema } from "../../core/practice-problems.ts";
+import { ACTIVE_PROBLEM_DIAGNOSTIC, practiceProblemInputSchema } from "../../core/practice-problems.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveTargetId } from "../../core/chains.ts";
 import { readTool } from "./read.ts";
@@ -121,7 +121,7 @@ export function problemTool(
 
 /** One synchronous admission for native AND plugin poses; no await can split the gate. */
 export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[] }, graphNodes?: PracticeToolContext["graphNodes"], toolName = "problem") {
-	if (gate.problemActive) return invalidInputResult(toolName, ["a problem is already active — call conclude on it before posing the next one"]);
+	if (gate.problemActive) return invalidInputResult(toolName, [ACTIVE_PROBLEM_DIAGNOSTIC]);
 	if (graphNodes && input.target?.length) {
 		const list = graphNodes();
 		const unknown = input.target.filter(target => resolveTargetId(target, list) === null);

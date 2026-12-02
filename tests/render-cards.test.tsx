@@ -15,12 +15,16 @@ import React from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { MessageResponse } from "../components/ai-elements/message.tsx";
 import { QuestionDock } from "../components/question-dock.tsx";
 import { ProbeDoneCard } from "../components/artifacts/probe-done-card.tsx";
+import { ToolCallCard } from "../components/artifacts/tool-call-card.tsx";
 import { DispatchCard } from "../components/artifacts/dispatch-card.tsx";
 import { JobsContext } from "../components/jobs-context.ts";
-import { ChatActionsContext } from "../components/chat.tsx";
+import { CachedTranscript, ChatActionsContext } from "../components/chat.tsx";
+import { projectView } from "../src/core/view.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
 import type { JobRecord } from "../src/core/contracts.ts";
 import { AnsweredCard } from "../components/answered-card.tsx";
 import {
@@ -28,6 +32,7 @@ import {
 	normalizeOptions,
 	resolveCorrect,
 	questionNeedsReveal,
+	quizInputObject,
 	type QuestionData,
 } from "../src/core/question-core.ts";
 
@@ -37,6 +42,84 @@ const quizInput = {
 	correctAnswer: "Mercury",
 	explanation: "Mercury is the innermost planet.",
 };
+
+it("folds recovered tool errors and a refused assessment while offering Retry for an unanswered malformed question", () => {
+	const messages = [
+		{ id: "a", role: "assistant", stopReason: "toolUse", content: [
+			{ type: "thinking", thinking: "Check the file" },
+			{ type: "toolCall", id: "r", name: "read", arguments: { path: "notes" } },
+			{ type: "toolCall", id: "p", name: "probe_done", arguments: {} },
+		] },
+		{ id: "r-result", role: "toolResult", toolCallId: "r", toolName: "read", isError: true, content: [{ type: "text", text: "File missing" }] },
+		{ id: "p-result", role: "toolResult", toolCallId: "p", toolName: "probe_done", isError: false, details: { ok: false, error: "Still open" }, content: [] },
+		{ id: "b", role: "assistant", stopReason: "toolUse", content: [
+			{ type: "text", text: "Let’s continue." },
+			{ type: "toolCall", id: "q", name: "quiz", arguments: {} },
+		] },
+	] as LhMessage[];
+	const html = renderToStaticMarkup(<CachedTranscript snapshot={{ id: "fixture", messages }} />);
+	assert.equal(html.match(/data-testid="work-group"/g)?.length, 1);
+	assert.match(html, /aria-expanded="false"/);
+	assert.doesNotMatch(html, /data-testid="tool-error"|Assessment not accepted|File missing|Still open/);
+	assert.match(html, /Let’s continue/);
+	assert.match(html, /data-testid="retry-malformed-question"/);
+});
+
+it("shows only the tool and diagnostic when inspecting failed assessment calls", () => {
+	const input = { pattern: "PRIVATE_HEADLINE", correctAnswer: "PRIVATE_ANSWER", explanation: "PRIVATE_REASON", modelSolution: "PRIVATE_SOLUTION" };
+	for (const name of ["quiz", "probe", "ask_user_question", "explain", "recall", "problem", "probe_done"]) {
+		const part = { type: `tool-${name}`, toolCallId: "call", state: "output-error", input, errorText: "Timed out" };
+		const html = renderToStaticMarkup(<ToolCallCard part={part} />);
+		assert.match(html, /Timed out/);
+		assert.ok(html.includes(`data-tool="${name}"`));
+		assert.doesNotMatch(html, /PRIVATE_|>Input</);
+	}
+	const refusal = { type: "tool-probe_done", toolCallId: "p", state: "output-available", input,
+		output: { ok: false, error: "Question still open", extra: "PRIVATE_OUTPUT" } };
+	const html = renderToStaticMarkup(<ToolCallCard part={refusal} />);
+	assert.match(html, /Question still open/);
+	assert.doesNotMatch(html, /PRIVATE_|>Output<|>Input</);
+});
+
+it("keeps echoed arguments and answer values out of assessment validation diagnostics", () => {
+	const input = { correctAnswer: "PRIVATE_ANSWER" };
+	const call = { type: "toolCall" as const, id: "q", name: "quiz", arguments: input };
+	assert.throws(() => validateToolArguments({ name: "quiz", description: "", parameters: quizInputObject }, call), (error: Error) => {
+		const part = { type: "tool-quiz", toolCallId: "q", state: "output-error", input, errorText: error.message };
+		assert.doesNotMatch(renderToStaticMarkup(<ToolCallCard part={part} />), /PRIVATE_ANSWER/);
+		return true;
+	});
+	for (const [summary, detail] of [
+		['Validation failed for tool "quiz"', `\n  - root: malformed\n\nReceived arguments:\n${JSON.stringify(input)}`],
+		['Invalid tool input for tool "quiz"', '\n- correctAnswer "PRIVATE_ANSWER" does not match any option value.'],
+		['Invalid arguments for tool "quiz"', ' Unexpected token in "PRIVATE_ANSWER"'],
+	] as const) {
+		const part = { type: "tool-quiz", toolCallId: "q", state: "output-error", input, errorText: `${summary}:${detail}` };
+		const html = renderToStaticMarkup(<ToolCallCard part={part} />);
+		assert.ok(html.includes(summary.split('"')[0]!.trim()));
+		assert.doesNotMatch(html, /PRIVATE_ANSWER|Received arguments/);
+	}
+	const changedFormat = { type: "tool-quiz", toolCallId: "q", state: "output-error", input,
+		errorText: `Rejected quiz parameters: ${JSON.stringify(input)}` };
+	assert.doesNotMatch(renderToStaticMarkup(<ToolCallCard part={changedFormat} />), /PRIVATE_ANSWER/);
+});
+
+it("keeps the active-problem diagnostic and hides rejected native and plugin poses before an annotation exists", () => {
+	for (const name of ["problem", "coding_problem"]) {
+		const input = { statement: "Statement", mode: "recall", payload: "PRIVATE_PAYLOAD", modelSolution: "PRIVATE_SOLUTION" };
+		const diagnostic = "a problem is already active — call conclude on it before posing the next one";
+		const messages = [
+			{ id: "pose", role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "call", name, arguments: input }] },
+			{ id: "refused", role: "toolResult", toolCallId: "call", toolName: name, isError: true, content: [
+				{ type: "text", text: `Invalid tool input for tool "${name}":\n- ${diagnostic}` },
+			] },
+		] as LhMessage[];
+		const part = projectView(messages)[0]!.parts.find(part => part.toolCallId === "call")!;
+		const html = renderToStaticMarkup(<ToolCallCard part={{ ...part, toolCallId: "call", state: "output-error" }} />);
+		assert.ok(html.includes(diagnostic), name);
+		assert.doesNotMatch(html, /PRIVATE_|>Input</);
+	}
+});
 
 function quizQD(): QuestionData {
 	const options = normalizeOptions(quizInput.options);

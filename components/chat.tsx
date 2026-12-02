@@ -414,14 +414,6 @@ const TranscriptRow = memo(function TranscriptRow({
 							if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
 							if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
 							const teachBoundary = flippedToTeach && teachIdx === pi;
-							if (part.state === "output-error" && part.type.startsWith("tool-")) {
-								return (
-									<div key={entry.key} data-testid="tool-error" role="alert" className="my-2 whitespace-pre-wrap break-words border-l-2 border-destructive/50 pl-3 text-sm text-destructive">
-										<p>{part.type === "tool-probe_done" ? "The assessment could not be completed." : "The tool could not complete this action."}</p>
-										<details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">Details</summary>{part.type.slice(5)}: {part.errorText || "The tool call failed."}</details>
-									</div>
-								);
-							}
 							switch (part.type) {
 								case "text": {
 									const sourceId = textPartMessageId(part.id);

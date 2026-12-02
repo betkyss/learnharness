@@ -30,15 +30,36 @@ describe("Worked groups", () => {
 		assert.deepEqual([...firstSourceTextParts(view)], [["c", "c-t0"], ["d", "d-t0"]]);
 	});
 
-	it("keeps questions, artifacts, errors, and unknown tools outside the fold", () => {
+	it("keeps ordinary questions, artifacts, and unknown tools outside the fold", () => {
 		for (const type of ["text", "data-plan-block", "tool-quiz", "tool-problem", "tool-research", "tool-pdf", "tool-demo", "tool-visual", "tool-probe_done", "tool-conclude", "tool-unknown"]) {
 			const parts = [{ type: "reasoning", text: "A" }, { type }, { type: "reasoning", text: "B" }];
 			assert.deepEqual(groupWorkParts(parts).map(e => e.type), ["work", "part", "work"], type);
 		}
-		for (const errorText of ["Permission denied", "Operation aborted"]) {
-			const entries = groupWorkParts([{ type: "reasoning" }, { type: "tool-read", state: "output-error", errorText }, { type: "reasoning" }]);
-			assert.deepEqual(entries.map(e => e.type), ["work", "part", "work"]);
-		}
+	});
+
+	it("keeps failed tool calls with the surrounding work in order", () => {
+		const names = ["read", "ls", "find", "grep", "list_sessions", "list_propositions",
+			"quiz", "probe", "ask_user_question", "explain", "recall", "problem", "conclude",
+			"plan_init", "probe_done", "show_image", "visual", "pdf", "research", "demo", "send_to_user", "custom"];
+		const parts = [{ type: "reasoning" }, ...names.map(name => ({
+			type: `tool-${name}`, state: "output-error", errorText: "Failed",
+		})), { type: "reasoning" }];
+		const entries = groupWorkParts(parts);
+		assert.equal(entries.length, 1);
+		assert.equal(entries[0]?.type, "work");
+		assert.deepEqual(entries[0].parts.map(item => item.part), parts);
+	});
+
+	it("reserves annotated plugin errors for the question and problem renderers", () => {
+		const parts: LhViewPart[] = [
+			{ type: "tool-read", state: "output-error", pluginQuestion: { status: "unreadable" } },
+			{ type: "tool-custom", state: "output-error", pluginProblem: {
+				protocolVersion: 1, problemId: "p", pluginId: "fixture", typeId: "code", label: "Coding problem", contractVersion: 1,
+				input: { statement: "Public", mode: "recall", modelSolution: "Private", payload: null },
+				problemSchema: {}, submissionSchema: {}, requiresSubmissionRefinement: false, requiresProcessing: false,
+			} },
+		];
+		assert.deepEqual(groupWorkParts(parts).map(e => e.type), ["part", "part"]);
 	});
 
 	it("keeps Teaching boundaries outside while absorbing plain technical step separators", () => {

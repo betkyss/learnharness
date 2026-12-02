@@ -46,9 +46,10 @@ function formatSize(bytes: number): string {
 function readTextSlice(text: string, offset: number | undefined, limit: number | undefined): string {
 	const allLines = text.split("\n");
 	const totalLines = allLines.length;
+	const lineCount = `${totalLines} ${totalLines === 1 ? "line" : "lines"} total`;
 	const startLine = offset ? Math.max(0, offset - 1) : 0;
 	if (startLine >= totalLines) {
-		throw new Error(`Offset ${offset} is beyond end of file (${totalLines} lines total)`);
+		return `[End of file: ${lineCount}; offset ${offset} is beyond end of file.]`;
 	}
 	// honor an explicit limit first (never beyond EOF)
 	let selected = allLines.slice(startLine, limit !== undefined ? startLine + limit : totalLines);
@@ -69,6 +70,9 @@ function readTextSlice(text: string, offset: number | undefined, limit: number |
 		const remaining = totalLines - (startLine + selected.length);
 		if (remaining > 0) {
 			return `${selected.join("\n")}\n\n[${remaining} more lines in file. Use offset=${startLine + selected.length + 1} to continue.]`;
+		}
+		if (offset !== undefined || limit !== undefined) {
+			return `${selected.join("\n")}\n\n[End of file (${lineCount}).]`;
 		}
 		return selected.join("\n");
 	}

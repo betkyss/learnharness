@@ -43,6 +43,15 @@ it("preserves disclosure and tool input across streaming, tool settlement, and c
 		assert.equal(host.querySelector("button"), trigger, "server ID stamping preserves group identity");
 		assert.equal(host.querySelector("details"), details, "server ID stamping preserves nested tool identity");
 		assert.equal(details.open, true);
+		await draw([step, tool]);
+		const failed = { ...tool, state: "output-error", errorText: "File missing" };
+		await draw([step, failed], null);
+		assert.equal(host.querySelector("details"), details, "error settlement preserves nested tool identity");
+		assert.equal(details.open, true);
+		assert.match(details.textContent ?? "", /File missing/);
+		await draw([{ ...step, sourceMessageId: "saved-a" }, { ...failed, sourceMessageId: "saved-a" }], null);
+		assert.equal(host.querySelector("button"), trigger);
+		assert.equal(host.querySelector("details"), details);
 		await act(async () => new Promise(resolve => setTimeout(resolve, 1100)));
 		assert.equal(trigger.getAttribute("aria-expanded"), "true", "completion never auto-closes");
 		await draw([step, { type: "reasoning", id: "a-r0", sourceMessageId: "a", text: "First **bold** paragraph.\n\nSecond paragraph with $a<b$." }]);
