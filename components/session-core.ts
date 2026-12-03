@@ -37,6 +37,7 @@ import {
 	type LiveExecution,
 	type Phase3,
 	type PlanTree,
+	type SerializedPlanStatuses,
 	type QuestionAnswerData,
 	type QuestionDraft,
 	type TurnUsage,
@@ -59,6 +60,7 @@ export interface SessionRecordSnapshot {
 	truncated?: boolean;
 	initialPhase?: Phase3;
 	tree?: PlanTree;
+	planStatuses?: SerializedPlanStatuses | null;
 	turnError?: string;
 	pluginQuestionAvailability?: PluginQuestionAvailability;
 	turnInFlight?: boolean;

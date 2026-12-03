@@ -762,31 +762,34 @@ export function recoverStaleJobs(): void {
 	if (now - s.lastSweepAt < SWEEP_THROTTLE_MS) return;
 	s.lastSweepAt = now;
 	try {
-		for (const chat of stores.chatStore.listChats()) {
-			for (const job of stores.jobStore.listJobs(chat.id)) {
-				if (isJobLive(job.id)) continue; // never re-run beside live computation
-				if (!stores.chatStore.getChat(job.chatId)) continue;
-				if (isTurnRunning(job.chatId)) continue;
-				const recovered = normalizeLegacyResult(job);
-				if (recovered.delivery?.status === "pending") {
-					restorePendingDeliveries(job.chatId);
-					void pump(job.chatId);
-				} else if (job.status === "running" && !job.result) {
-					if (job.kind === "plugin") {
-						// Canonical task reads only; never respawn plugin tools/code.
-						if (s.recoverPlugin) void s.recoverPlugin(job).catch((error: unknown) => {
-							if (stores.jobStore.getJob(job.id)?.status !== "running") return;
-							const failure = `Plugin job recovery failed: ${String(error)}`;
-							stores.jobStore.updateJob(job.id, { status: "error", error: failure, activity: "recovery failed", delivery: { kind: "failure", status: "pending" } });
-							void deliverJobResult(buildJobFailureSteer(job, failure));
-						});
-						continue;
-					}
-					// The sub-agent loop itself died with the process: re-spawn.
-					if (!s.respawn) continue;
-					stores.jobStore.updateJob(job.id, { activity: "recovering: re-running" });
-					s.respawn(job.id);
+		const chats = stores.chatStore.listChats();
+		const knownChatIds = new Set(chats.map((chat) => chat.id));
+		const allJobs = stores.jobStore.listAllJobs
+			? stores.jobStore.listAllJobs().filter((job) => knownChatIds.has(job.chatId))
+			: chats.flatMap((chat) => stores.jobStore.listJobs(chat.id));
+		for (const job of allJobs) {
+			if (isJobLive(job.id)) continue; // never re-run beside live computation
+			if (!stores.chatStore.getChat(job.chatId)) continue;
+			if (isTurnRunning(job.chatId)) continue;
+			const recovered = normalizeLegacyResult(job);
+			if (recovered.delivery?.status === "pending") {
+				restorePendingDeliveries(job.chatId);
+				void pump(job.chatId);
+			} else if (job.status === "running" && !job.result) {
+				if (job.kind === "plugin") {
+					// Canonical task reads only; never respawn plugin tools/code.
+					if (s.recoverPlugin) void s.recoverPlugin(job).catch((error: unknown) => {
+						if (stores.jobStore.getJob(job.id)?.status !== "running") return;
+						const failure = `Plugin job recovery failed: ${String(error)}`;
+						stores.jobStore.updateJob(job.id, { status: "error", error: failure, activity: "recovery failed", delivery: { kind: "failure", status: "pending" } });
+						void deliverJobResult(buildJobFailureSteer(job, failure));
+					});
+					continue;
 				}
+				// The sub-agent loop itself died with the process: re-spawn.
+				if (!s.respawn) continue;
+				stores.jobStore.updateJob(job.id, { activity: "recovering: re-running" });
+				s.respawn(job.id);
 			}
 		}
 	} catch (err) {
@@ -794,12 +797,28 @@ export function recoverStaleJobs(): void {
 	}
 }
 
-/** The /api/jobs entry: job list for the client poll (+ lazy recovery). */
-export function listJobs(chatId: string): JobRecord[] {
+function maybeRecoverStaleJobs(): void {
 	if (process.env.NODE_ENV !== "test") {
 		const initialCatalog = initialAntigravityDiscovery();
 		if (initialCatalog) void initialCatalog.then(recoverStaleJobs, recoverStaleJobs);
 		else recoverStaleJobs();
 	}
+}
+
+/** The /api/jobs entry: job list for the client poll (+ lazy recovery). */
+export function listJobs(chatId: string): JobRecord[] {
+	maybeRecoverStaleJobs();
 	return stores.jobStore.listJobs(chatId);
+}
+
+/** Single-pass running jobs across all chats (+ lazy recovery) for /api/activity. */
+export function listRunningJobs(chatIds?: ReadonlySet<string>): JobRecord[] {
+	maybeRecoverStaleJobs();
+	if (stores.jobStore.listAllJobs) {
+		return stores.jobStore
+			.listAllJobs()
+			.filter((job) => job.status === "running" && (!chatIds || chatIds.has(job.chatId)));
+	}
+	const ids = chatIds ? [...chatIds] : stores.chatStore.listChats().map((chat) => chat.id);
+	return ids.flatMap((id) => stores.jobStore.listJobs(id)).filter((job) => job.status === "running");
 }

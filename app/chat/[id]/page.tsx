@@ -3,7 +3,9 @@ import { Chat } from "@/components/chat";
 import {
 	CLAUDE_CODE_PROVIDER,
 	CLIENT_DEFAULT_TAIL_GROUPS,
+	derivePlanStatusesLh,
 	sanitizeMessagesForClient,
+	serializePlanStatuses,
 	sessionCacheHitRate,
 	sliceChatTailForClient,
 	slotsConfigured,
@@ -52,6 +54,7 @@ export default async function ChatPage({
 			initialTruncated={tail.truncated}
 			initialPhase={tail.startPhase}
 			initialPlanTree={chat.tree ?? null}
+			initialPlanStatuses={tail.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null}
 			initialPricing={initialPricing}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}

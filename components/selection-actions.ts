@@ -14,14 +14,58 @@ export type SelectionDismissReason = "interaction" | "cancel";
 
 const EDGE = 8;
 const MULTI_CLICK_SETTLE_MS = 500;
+const TOUCH_SELECTION_SETTLE_MS = 220;
 const SCROLL_SETTLE_MS = 150;
+const TOUCH_BELOW_GAP = 24;
+const TOUCH_ABOVE_GAP = 16;
 
-export function resolveSelectionActionPosition({ bounds, selectionRect, pointer, viewport }: {
+export function resolveSelectionActionPosition({
+	bounds,
+	selectionRect,
+	firstLineRect,
+	pointer,
+	viewport,
+	placement = "desktop",
+	toolbarSize,
+}: {
 	bounds: RectLike;
 	selectionRect: RectLike | null;
+	firstLineRect?: RectLike | null;
 	pointer: SelectionActionPoint | null;
-	viewport: { width: number; height: number };
+	viewport: { width: number; height: number; offsetTop?: number };
+	placement?: "desktop" | "touch";
+	toolbarSize?: { width: number; height: number };
 }): SelectionActionPoint {
+	if (placement === "touch") {
+		const width = toolbarSize?.width ?? 0;
+		const height = toolbarSize?.height ?? 36;
+		const vpTop = viewport.offsetTop ?? 0;
+		const minX = Math.max(bounds.left, 0) + EDGE;
+		const maxX = Math.max(minX, Math.min(bounds.right, viewport.width) - width - EDGE);
+		const minY = Math.max(bounds.top, vpTop) + EDGE;
+		const maxY = Math.max(minY, Math.min(bounds.bottom, vpTop + viewport.height) - height - EDGE);
+		if (!selectionRect) {
+			return {
+				x: Math.min(Math.max(bounds.right - Math.max(width, 140), minX), maxX),
+				y: Math.min(Math.max(bounds.top + 12, minY), maxY),
+			};
+		}
+		const centeredX = (selectionRect.left + selectionRect.right) / 2 - width / 2;
+		const belowY = selectionRect.bottom + TOUCH_BELOW_GAP;
+		let y: number;
+		if (belowY <= maxY) {
+			y = belowY;
+		} else {
+			const topLine = firstLineRect ?? selectionRect;
+			const aboveY = topLine.top - height - TOUCH_ABOVE_GAP;
+			y = Math.min(Math.max(aboveY, minY), maxY);
+		}
+		return {
+			x: Math.round(Math.min(Math.max(centeredX, minX), maxX)),
+			y: Math.round(Math.min(Math.max(y, minY), maxY)),
+		};
+	}
+
 	const preferred = pointer
 		?? (selectionRect ? { x: selectionRect.right, y: selectionRect.bottom + 4 } : { x: bounds.right - 140, y: bounds.top + 12 });
 	const minX = Math.max(bounds.left, 0) + EDGE;
@@ -57,14 +101,33 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 	let pointerDown = false;
 	let gesture = false;
 	let shown = false;
+	let lastTouch = false;
+	let selectionDirtyDuringPointer = false;
+	let actionTapActive = false;
 	let timer: number | undefined;
 	let frame: number | undefined;
 	let scrollTimer: number | undefined;
+	let actionTapTimer: number | undefined;
 
 	const clearPending = () => {
 		if (timer !== undefined) view.clearTimeout(timer);
 		if (frame !== undefined) view.cancelAnimationFrame(frame);
 		timer = frame = undefined;
+	};
+	const armActionTapGuard = () => {
+		actionTapActive = true;
+		if (actionTapTimer !== undefined) view.clearTimeout(actionTapTimer);
+		actionTapTimer = view.setTimeout(() => {
+			actionTapTimer = undefined;
+			actionTapActive = false;
+		}, 500);
+	};
+	const clearActionTapGuard = () => {
+		actionTapActive = false;
+		if (actionTapTimer !== undefined) {
+			view.clearTimeout(actionTapTimer);
+			actionTapTimer = undefined;
+		}
 	};
 	const schedule = (delay: number, pointer: SelectionActionPoint | null) => {
 		clearPending();
@@ -88,11 +151,61 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 	};
 
 	const pointerDownCapture = (event: PointerEvent) => {
-		if (onAction(event.target)) { clearPending(); return; }
+		if (onAction(event.target)) {
+			armActionTapGuard();
+			clearPending();
+			return;
+		}
+		clearActionTapGuard();
 		if (shown || timer !== undefined) dismiss("interaction");
 		pointerDown = true;
+		selectionDirtyDuringPointer = false;
+		lastTouch = event.pointerType === "touch" || event.pointerType === "pen";
 		const target = event.target as Element | null;
-		gesture = event.button === 0 && !event.defaultPrevented && element.contains(target) && !target?.closest("button, [role=button]");
+		gesture = !lastTouch && event.button === 0 && !event.defaultPrevented && element.contains(target) && !target?.closest("button, [role=button]");
+	};
+	const finishTouchPointer = (target: EventTarget | null) => {
+		pointerDown = false;
+		gesture = false;
+		if (actionTapActive || onAction(target)) return;
+		if (selectionDirtyDuringPointer) {
+			selectionDirtyDuringPointer = false;
+			schedule(TOUCH_SELECTION_SETTLE_MS, null);
+		}
+	};
+	const pointerUpCapture = (event: PointerEvent) => {
+		if (event.pointerType === "mouse") {
+			pointerDown = false;
+			return;
+		}
+		lastTouch = true;
+		finishTouchPointer(event.target);
+	};
+	const pointerCancelCapture = (event: PointerEvent) => {
+		if (event.pointerType === "touch" || event.pointerType === "pen") lastTouch = true;
+		if (actionTapActive || onAction(event.target)) {
+			pointerDown = false;
+			gesture = false;
+			return;
+		}
+		const hadSelectionChange = selectionDirtyDuringPointer;
+		pointerDown = false;
+		gesture = false;
+		selectionDirtyDuringPointer = false;
+		if (shown || timer !== undefined) dismiss("cancel");
+		if (hadSelectionChange) schedule(TOUCH_SELECTION_SETTLE_MS, null);
+	};
+	const touchStartCapture = (event: TouchEvent) => {
+		lastTouch = true;
+		if (onAction(event.target)) {
+			armActionTapGuard();
+			clearPending();
+		}
+	};
+	const touchEndOrCancelCapture = (event: TouchEvent) => {
+		lastTouch = true;
+		if (event.touches && event.touches.length > 0) return;
+		finishTouchPointer(event.target);
 	};
 	const mouseUp = (event: MouseEvent) => {
 		pointerDown = false;
@@ -104,9 +217,17 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		if (event.key === "Escape") { if (shown || timer !== undefined) dismiss("cancel"); return; }
 		pointerDown = false;
 	};
-	const cancel = () => { if (shown || timer !== undefined) dismiss("cancel"); };
+	const cancel = () => {
+		pointerDown = false;
+		gesture = false;
+		selectionDirtyDuringPointer = false;
+		if (shown || timer !== undefined) dismiss("cancel");
+	};
 	const contextMenu = () => dismiss("interaction");
-	const focusIn = (event: FocusEvent) => { if (shown && !onAction(event.target)) dismiss("interaction"); };
+	const focusIn = (event: FocusEvent) => {
+		if (actionTapActive) return;
+		if (shown && !onAction(event.target)) dismiss("interaction");
+	};
 	const scroll = () => {
 		if (pointerDown) return; // autoscroll while dragging keeps the gesture
 		const wasShown = shown;
@@ -117,31 +238,57 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 	};
 
 	document.addEventListener("pointerdown", pointerDownCapture, true);
+	document.addEventListener("pointerup", pointerUpCapture, true);
+	view.addEventListener("pointercancel", pointerCancelCapture, true);
+	document.addEventListener("touchstart", touchStartCapture, true);
+	document.addEventListener("touchend", touchEndOrCancelCapture, true);
+	document.addEventListener("touchcancel", touchEndOrCancelCapture, true);
 	document.addEventListener("mouseup", mouseUp, true);
 	document.addEventListener("keydown", keyDown, true);
 	document.addEventListener("focusin", focusIn, true);
 	element.addEventListener("contextmenu", contextMenu);
 	element.addEventListener("scroll", scroll, true);
-	view.addEventListener("pointercancel", cancel);
 	view.addEventListener("blur", cancel);
 	view.addEventListener("resize", cancel);
 
 	return {
 		selectionChanged() {
-			if (pointerDown) { if (shown) dismiss("cancel"); return; }
+			if (actionTapActive) return;
+			if (pointerDown) {
+				selectionDirtyDuringPointer = true;
+				if (shown) dismiss("cancel");
+				return;
+			}
+			const isTouch = lastTouch || Boolean(view.matchMedia?.("(pointer: coarse)")?.matches);
+			if (isTouch) {
+				schedule(TOUCH_SELECTION_SETTLE_MS, null);
+				return;
+			}
 			if (timer === undefined && frame === undefined) schedule(0, null);
 		},
-		cancel() { clearPending(); shown = false; },
+		cancel() {
+			clearPending();
+			clearActionTapGuard();
+			pointerDown = false;
+			gesture = false;
+			selectionDirtyDuringPointer = false;
+			shown = false;
+		},
 		dispose() {
 			clearPending();
+			clearActionTapGuard();
 			if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
 			document.removeEventListener("pointerdown", pointerDownCapture, true);
+			document.removeEventListener("pointerup", pointerUpCapture, true);
+			view.removeEventListener("pointercancel", pointerCancelCapture, true);
+			document.removeEventListener("touchstart", touchStartCapture, true);
+			document.removeEventListener("touchend", touchEndOrCancelCapture, true);
+			document.removeEventListener("touchcancel", touchEndOrCancelCapture, true);
 			document.removeEventListener("mouseup", mouseUp, true);
 			document.removeEventListener("keydown", keyDown, true);
 			document.removeEventListener("focusin", focusIn, true);
 			element.removeEventListener("contextmenu", contextMenu);
 			element.removeEventListener("scroll", scroll, true);
-			view.removeEventListener("pointercancel", cancel);
 			view.removeEventListener("blur", cancel);
 			view.removeEventListener("resize", cancel);
 		},

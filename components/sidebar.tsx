@@ -64,7 +64,16 @@ const STORAGE_KEY = "lh:sidebar-open";
 import type { ChatGPTControlBridge, NativeSubscriptionControlBridge } from "@/src/core";
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
+import { isMobileTouchViewport, type MobileViewportWindowLike } from "@/components/use-narrow-viewport";
 const SIDEBAR_AUTOCLOSE = 928;
+
+/** True when the sidebar must stay in overlay-drawer mode: narrow browser windows
+ *  (< SIDEBAR_AUTOCLOSE) OR touch phones rotated to landscape (e.g. 932×430 iPhone
+ *  Pro Max where width >= 928px), so rotating a phone never auto-opens the inline sidebar. */
+export function isSidebarOverlayViewport(win: MobileViewportWindowLike, isElectron = false): boolean {
+	if (isElectron) return win.innerWidth < SIDEBAR_AUTOCLOSE;
+	return win.innerWidth < SIDEBAR_AUTOCLOSE || isMobileTouchViewport(win);
+}
 
 // Module scope, guarded for SSR (the server has no navigator).
 const IS_ELECTRON = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
@@ -195,10 +204,17 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// Both this and the mount effect land before the first paint, so a
 	// narrow window never flashes the open sidebar on load.
 	useEffect(() => {
-		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
+		const onResize = () => setNarrow(isSidebarOverlayViewport(window, IS_ELECTRON));
 		onResize();
+		const coarse = window.matchMedia?.("(pointer: coarse)");
+		coarse?.addEventListener("change", onResize);
 		window.addEventListener("resize", onResize);
-		return () => window.removeEventListener("resize", onResize);
+		window.addEventListener("orientationchange", onResize);
+		return () => {
+			coarse?.removeEventListener("change", onResize);
+			window.removeEventListener("resize", onResize);
+			window.removeEventListener("orientationchange", onResize);
+		};
 	}, []);
 
 	const toggle = useCallback(() => {

@@ -2,9 +2,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { PlanMarginalia, planExists } from "../components/plan-window.tsx";
-import type { PopupMessage } from "../components/plan-block.tsx";
+import { PlanPopup, type PopupMessage } from "../components/plan-block.tsx";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { blockLayout, chartMeasure, edgePathD, type LayoutNode } from "../components/plan-layout.ts";
 import type { PlanTree } from "../src/core/contracts.ts";
+import { chatStore } from "../src/store/chats.ts";
+import { GET as getChatRoute } from "../app/api/chats/[id]/route.ts";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { PATHS } from "../config.ts";
 
 // The plan marginalia: the bare diagram in the dock band's right flank —
 // full plan (padded viewBox, meet-fit), statuses + glow live by derivation,
@@ -87,6 +93,76 @@ describe("PlanMarginalia render", () => {
 			html.includes("url(#:r0:-dim)") || /url\(#\S*-dim\)/.test(html),
 			"dimmed arrowhead into the upcoming node",
 		);
+	});
+
+	it("renders full plan and merges pre-tail baseStatuses when messages are tail-sliced without plan_init", () => {
+		// Tail messages have only a quiz on "c" — plan_init and earlier quiz on "a"/"b" were omitted pre-tail.
+		const tailOnly: PopupMessage[] = [
+			{
+				parts: [{ type: "tool-quiz", state: "input-available", input: { nodeId: "c" } }],
+			},
+		];
+		const html = renderToStaticMarkup(
+			<PlanMarginalia messages={tailOnly} tree={CHAIN} baseStatuses={{ current: "b", visited: ["a"] }} />,
+		);
+		assert.ok(html.includes('data-testid="plan-node-a" data-status="visited"'), "pre-tail visited node a stays visited");
+		assert.ok(html.includes('data-testid="plan-node-b" data-status="visited"'), "pre-tail current node b promoted to visited");
+		assert.ok(html.includes('data-testid="plan-node-c" data-status="current"'), "live tail node c is current");
+
+		// PlanPopup also merges pre-tail statuses before earlier messages are loaded.
+		const popupHtml = renderToStaticMarkup(
+			<InteractionLayersProvider>
+				<PlanPopup messages={[]} tree={CHAIN} baseStatuses={{ current: "b", visited: ["a"] }} onClose={() => {}} />
+			</InteractionLayersProvider>,
+		);
+		assert.ok(popupHtml.includes('data-testid="plan-node-a" data-status="visited"'), "popup preserves pre-tail visited node a");
+		assert.ok(popupHtml.includes('data-testid="plan-node-b" data-status="current"'), "popup preserves pre-tail current node b");
+	});
+
+	it("GET /api/chats/[id]?tail=... returns server-derived planStatuses from full history when truncated", async () => {
+		const chat = chatStore.createChat("Truncated plan statuses");
+		try {
+			chatStore.saveTree(chat.id, CHAIN);
+			const now = Date.now();
+			const messages: Array<Record<string, unknown>> = [
+				{ id: "u0", role: "user", content: "Start", timestamp: now },
+				{
+					id: "a0", role: "assistant", api: "anthropic-messages", provider: "anthropic", model: "test",
+					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+					stopReason: "toolUse", timestamp: now + 1,
+					content: [{ type: "toolCall", id: "q_a", name: "quiz", arguments: { nodeId: "a", question: "Q1" } }],
+				},
+				{ id: "tr_a", role: "toolResult", toolCallId: "q_a", toolName: "quiz", content: [{ type: "text", text: "{}" }], isError: false, timestamp: now + 2 },
+				{
+					id: "a1", role: "assistant", api: "anthropic-messages", provider: "anthropic", model: "test",
+					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+					stopReason: "toolUse", timestamp: now + 3,
+					content: [{ type: "toolCall", id: "q_b", name: "quiz", arguments: { nodeId: "b", question: "Q2" } }],
+				},
+				{ id: "tr_b", role: "toolResult", toolCallId: "q_b", toolName: "quiz", content: [{ type: "text", text: "{}" }], isError: false, timestamp: now + 4 },
+			];
+			// Add 6 more user/assistant pairs so ?tail=2 truncates out the early quiz calls.
+			for (let i = 0; i < 6; i++) {
+				messages.push(
+					{ id: `u_late_${i}`, role: "user", content: `Follow up ${i}`, timestamp: now + 10 + i * 2 },
+					{
+						id: `a_late_${i}`, role: "assistant", api: "anthropic-messages", provider: "anthropic", model: "test",
+						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+						stopReason: "stop", timestamp: now + 11 + i * 2,
+						content: [{ type: "text", text: `Reply ${i}` }],
+					},
+				);
+			}
+			chatStore.saveMessages(chat.id, messages as never);
+
+			const res = await getChatRoute(new Request(`http://localhost/api/chats/${chat.id}?tail=2`), { params: Promise.resolve({ id: chat.id }) });
+			assert.equal(res.status, 200);
+			const body = (await res.json()) as { truncated?: boolean; planStatuses?: { current: string | null; visited: string[] } | null };
+			assert.equal(body.truncated, true);
+			assert.deepEqual(body.planStatuses, { current: "b", visited: ["a"] });
+		} finally {
+			fs.unlinkSync(path.join(PATHS.chats, `${chat.id}.json`));
+		}
 	});
 });
 

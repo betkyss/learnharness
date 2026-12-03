@@ -65,6 +65,7 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 			["plugins", "Community plugins", "puzzle"],
 		];
 		assert.ok(document.querySelector('[data-testid="settings-nav"]')!.classList.contains("md:w-44"), "responsive sidebar retains the fork width");
+		assert.equal(document.querySelector('[data-testid="settings-nav"]')!.classList.contains("bg-card"), false, "settings nav shares the unified bg-background dialog surface");
 		assert.ok(document.querySelector('[data-testid="settings-dialog"]')!.classList.contains("w-[920px]"), "overall dialog width is unchanged");
 		const buttons = [...document.querySelectorAll('[data-testid="settings-nav"] button')];
 		assert.deepEqual(buttons.map(button => button.textContent), expected.map(([, label]) => label));

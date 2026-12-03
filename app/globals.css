@@ -1263,8 +1263,31 @@ html:not(.lh-electron) .lh-floating-header {
 	}
 	/* Keep fixed fullscreen sheets aligned to visualViewport when the iOS keyboard is open. */
 	html[data-keyboard-open="true"] [data-testid="mobile-session-sheet-backdrop"],
+	html[data-keyboard-open="true"] [data-testid="side-thread-sheet-backdrop"],
 	html[data-keyboard-open="true"] [data-testid="settings-backdrop"],
 	html[data-keyboard-open="true"] [data-testid="setup-backdrop"],
+	html[data-keyboard-open="true"] [data-session-sidebar] {
+		top: var(--vv-top, 0px);
+		bottom: auto;
+		height: var(--vvh, var(--lh-app-height, 100dvh));
+	}
+}
+@media (pointer: coarse) and (max-height: 767px) {
+	html:not(.lh-electron) .lh-mobile-fs-header {
+		padding-top: env(safe-area-inset-top, 0px);
+	}
+	html:not(.lh-electron) .lh-mobile-sheet-footer {
+		padding-bottom: var(--mobile-safe-bottom, calc(0.625rem + env(safe-area-inset-bottom, 0px)));
+	}
+	html[data-keyboard-open="true"]:not(.lh-electron) .lh-mobile-sheet-footer {
+		padding-bottom: 0.5rem;
+	}
+	html:not(.lh-electron) [data-testid="side-thread-input"] {
+		font-size: max(16px, var(--lh-prose-size));
+		max-height: min(6.5rem, calc(var(--vvh, 100dvh) / 3));
+		overflow-y: auto;
+	}
+	html[data-keyboard-open="true"] [data-testid="side-thread-sheet-backdrop"],
 	html[data-keyboard-open="true"] [data-session-sidebar] {
 		top: var(--vv-top, 0px);
 		bottom: auto;

@@ -116,7 +116,7 @@ export const DICTATION_ACTIVE_ELSEWHERE = "Dictation is active elsewhere";
 // window-wide owner, synchronously, before settings/mic/token awaits.
 let recordingOwner: symbol | null = null;
 let recordingTarget: ((text: string) => unknown) | null = null;
-const controllers = new Map<symbol, { primary: boolean; toggle: () => void; cancel: () => void }>();
+const controllers = new Map<symbol, { primary: boolean; toggle: () => void; cancel: () => void; onHidden: () => void }>();
 function toggleGlobalDictation() {
 	if (dispatchFocusedPluginShortcut("toggle-dictation")) return;
 	for (const controller of controllers.values()) {
@@ -129,10 +129,27 @@ function toggleGlobalDictation() {
 function cancelGlobalDictation() {
 	if (recordingOwner) controllers.get(recordingOwner)?.cancel();
 }
-function registerController(id: symbol, controller: { primary: boolean; toggle: () => void; cancel: () => void }) {
+function handleVisibilityChange() {
+	if (typeof document === "undefined") return;
+	if (document.visibilityState === "hidden") {
+		if (recordingOwner) controllers.get(recordingOwner)?.onHidden();
+	} else if (document.visibilityState === "visible") {
+		// Returning from background (iOS PWA switch/lock): refresh the warm token so
+		// stale tokens never drop the first second, and discard any interrupted AudioContext.
+		warmTokens.refresh();
+		if (sharedCtx) {
+			const state = sharedCtx.state as string;
+			if (state === "interrupted" || state === "closed") {
+				discardAudioContext(sharedCtx);
+			}
+		}
+	}
+}
+function registerController(id: symbol, controller: { primary: boolean; toggle: () => void; cancel: () => void; onHidden: () => void }) {
 	if (controllers.size === 0) {
 		window.addEventListener("lh:kbd-toggle-dictation", toggleGlobalDictation);
 		window.addEventListener("lh:kbd-cancel-dictation", cancelGlobalDictation);
+		document.addEventListener("visibilitychange", handleVisibilityChange);
 	}
 	controllers.set(id, controller);
 	return () => {
@@ -140,6 +157,7 @@ function registerController(id: symbol, controller: { primary: boolean; toggle: 
 		if (controllers.size === 0) {
 			window.removeEventListener("lh:kbd-toggle-dictation", toggleGlobalDictation);
 			window.removeEventListener("lh:kbd-cancel-dictation", cancelGlobalDictation);
+			document.removeEventListener("visibilitychange", handleVisibilityChange);
 		}
 	};
 }
@@ -207,9 +225,25 @@ const warmTokens = createWarmMinter(mintFreshToken);
 let sharedCtx: AudioContext | null = null;
 let workletModule: Promise<void> | null = null;
 
+/** Timeout before treating an attached AudioWorklet with zero messages as stalled (iOS WebKit). */
+const WORKLET_STALL_TIMEOUT_MS = 1200;
+/** Grace period for transient track mute (e.g. notification ducking) before tearing down. */
+const TRACK_MUTE_TIMEOUT_MS = 4000;
+
 function audioContextCtor(): (typeof AudioContext) | undefined {
 	if (typeof AudioContext !== "undefined") return AudioContext;
 	return (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+}
+
+function discardAudioContext(ctx: AudioContext | null): void {
+	if (!ctx) return;
+	if (sharedCtx === ctx) {
+		sharedCtx = null;
+		workletModule = null;
+	}
+	try {
+		void ctx.close?.().catch?.(() => {});
+	} catch {}
 }
 
 /** Create and kick-start the shared AudioContext synchronously inside a user
@@ -217,21 +251,26 @@ function audioContextCtor(): (typeof AudioContext) | undefined {
 function unlockAudioContext(): AudioContext | null {
 	const Ctor = audioContextCtor();
 	if (!Ctor) return null;
-	if (!sharedCtx || sharedCtx.state === "closed") {
+	const state = sharedCtx ? (sharedCtx.state as string) : "closed";
+	if (!sharedCtx || state === "closed") {
 		sharedCtx = new Ctor();
 		workletModule = null;
-	}
-	if (sharedCtx.state === "suspended") {
-		void sharedCtx.resume?.().catch(() => {});
+	} else if (state !== "running") {
+		try {
+			const res = sharedCtx.resume?.();
+			void Promise.resolve(res).catch(() => {});
+		} catch {
+			discardAudioContext(sharedCtx);
+			sharedCtx = new Ctor();
+			workletModule = null;
+		}
 	}
 	return sharedCtx;
 }
 
-function ensureAudioGraph(): { ctx: AudioContext; module: Promise<void> | null } {
-	const ctx = unlockAudioContext();
-	if (!ctx) throw new Error("Audio capture is unavailable in this browser");
+function loadWorkletModule(ctx: AudioContext): Promise<void> | null {
 	if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== "function") {
-		return { ctx, module: null };
+		return null;
 	}
 	if (!workletModule) {
 		workletModule = ctx.audioWorklet.addModule("/worklets/pcm-capture.js").catch((e: unknown) => {
@@ -239,7 +278,37 @@ function ensureAudioGraph(): { ctx: AudioContext; module: Promise<void> | null }
 			throw e;
 		});
 	}
-	return { ctx, module: workletModule };
+	return workletModule;
+}
+
+/** Ensure we have a running AudioContext, recovering from iOS WebKit's stuck
+ *  "interrupted" or "suspended" state by closing/discarding and rebuilding fresh. */
+async function ensureRunningAudioGraph(): Promise<{ ctx: AudioContext; module: Promise<void> | null }> {
+	let ctx = unlockAudioContext();
+	if (!ctx) throw new Error("Audio capture is unavailable in this browser");
+	if ((ctx.state as string) !== "running") {
+		let running = false;
+		try {
+			await ctx.resume?.();
+			running = (ctx.state as string) === "running";
+		} catch {
+			running = false;
+		}
+		if (!running) {
+			discardAudioContext(ctx);
+			ctx = unlockAudioContext();
+			if (!ctx) throw new Error("Audio capture is unavailable in this browser");
+			if ((ctx.state as string) !== "running") {
+				try {
+					await ctx.resume?.();
+				} catch {}
+			}
+		}
+	}
+	if ((ctx.state as string) !== "running") {
+		throw new Error("Microphone audio is paused by the browser. Tap Dictate again.");
+	}
+	return { ctx, module: loadWorkletModule(ctx) };
 }
 
 /** Reset persistent AudioContext cache (tests only). */
@@ -414,6 +483,10 @@ export function useDictation({ append, destination = "primary", disabled = false
 	const fallbackNodeRef = useRef<AudioNode | null>(null);
 	const fallbackGainRef = useRef<AudioNode | null>(null);
 	const fallbackResamplerRef = useRef<PcmResampler | null>(null);
+	const workletStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const muteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const workletDeliveredRef = useRef(false);
+	const stopRef = useRef<() => void>(() => {});
 	/** Frames captured before the socket is OPEN (mitigation A): flushed in
 	 *  order on open; capped at 256 frames (≈32s) with the oldest dropped;
 	 *  cleared at teardown so a dead run's audio can't leak into the next. */
@@ -447,6 +520,15 @@ export function useDictation({ append, destination = "primary", disabled = false
 	}, []);
 
 	const disconnectAudioNodes = useCallback((flushTail: boolean) => {
+		if (workletStallTimerRef.current) {
+			clearTimeout(workletStallTimerRef.current);
+			workletStallTimerRef.current = null;
+		}
+		if (muteTimerRef.current) {
+			clearTimeout(muteTimerRef.current);
+			muteTimerRef.current = null;
+		}
+		workletDeliveredRef.current = false;
 		if (flushTail) {
 			try {
 				workletRef.current?.port?.postMessage?.({ type: "flush" });
@@ -456,10 +538,18 @@ export function useDictation({ append, destination = "primary", disabled = false
 				enqueueAudioFrame(tail.buffer as ArrayBuffer);
 			}
 		}
-		for (const track of streamRef.current?.getTracks() ?? []) track.stop();
+		for (const track of streamRef.current?.getTracks() ?? []) {
+			track.onended = null;
+			track.onmute = null;
+			track.onunmute = null;
+			track.stop();
+		}
 		streamRef.current = null;
 		sourceRef.current?.disconnect();
 		sourceRef.current = null;
+		if (workletRef.current?.port) {
+			workletRef.current.port.onmessage = null;
+		}
 		workletRef.current?.disconnect();
 		workletRef.current = null;
 		fallbackNodeRef.current?.disconnect();
@@ -467,6 +557,35 @@ export function useDictation({ append, destination = "primary", disabled = false
 		fallbackGainRef.current?.disconnect();
 		fallbackGainRef.current = null;
 		fallbackResamplerRef.current = null;
+	}, [enqueueAudioFrame]);
+
+	const attachScriptProcessor = useCallback((ctx: AudioContext, source: MediaStreamAudioSourceNode, gen: number): boolean => {
+		const createScript = (ctx as AudioContext & {
+			createScriptProcessor?: (bufferSize: number, inputChannels: number, outputChannels: number) => ScriptProcessorNode;
+		}).createScriptProcessor;
+		if (typeof createScript !== "function") return false;
+		const processor = createScript.call(ctx, 4096, 1, 1);
+		const resampler = createPcmResampler(ctx.sampleRate || 48_000);
+		fallbackNodeRef.current = processor;
+		fallbackResamplerRef.current = resampler;
+		processor.onaudioprocess = (event) => {
+			if (gen !== genRef.current) return;
+			const input = event.inputBuffer.getChannelData(0);
+			const { rms, frames } = resampler.push(input);
+			levelRef.current = rms;
+			for (const frame of frames) enqueueAudioFrame(frame.buffer as ArrayBuffer);
+		};
+		source.connect(processor);
+		if (typeof ctx.createGain === "function") {
+			const silentGain = ctx.createGain();
+			silentGain.gain.value = 0;
+			fallbackGainRef.current = silentGain;
+			processor.connect(silentGain);
+			silentGain.connect(ctx.destination);
+		} else {
+			processor.connect(ctx.destination);
+		}
+		return true;
 	}, [enqueueAudioFrame]);
 
 	/** Flush into this run's fixed destination. Called exactly once at cleanup; the
@@ -645,14 +764,40 @@ export function useDictation({ append, destination = "primary", disabled = false
 		interimRef.current = "";
 		pendingRef.current = []; // fresh run, fresh queue (mitigation A)
 		const gen = ++genRef.current;
-		// Unlock/create the AudioContext synchronously inside the user tap gesture
-		// BEFORE any async awaits (iOS standalone PWA suspends contexts created later).
+		// Unlock/create the AudioContext AND initiate getUserMedia SYNCHRONOUSLY inside
+		// the user tap gesture BEFORE any awaits so iOS Safari / standalone PWA never
+		// loses user activation. Language and warm token run concurrently with mic setup.
 		try {
 			unlockAudioContext();
 		} catch {}
+		const languagePromise = getLanguage();
+		languagePromise.catch(() => {}); // surfaced below; no unhandled rejection
+		const tokenPromise = warmTokens.mint();
+		tokenPromise.catch(() => {}); // surfaced below; no unhandled rejection
+		let micPromise: Promise<MediaStream>;
+		try {
+			micPromise = navigator.mediaDevices.getUserMedia({
+				audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+			});
+		} catch (e) {
+			if (gen !== genRef.current) return;
+			setError(e instanceof Error ? e.message : "mic unavailable");
+			cleanup();
+			return;
+		}
+		// Immediately claim or dispose the resolved stream so canceling, unmounting,
+		// or a language-load failure can never strand a live microphone track.
+		void micPromise.then((resolved) => {
+			if (gen !== genRef.current) {
+				for (const track of resolved.getTracks()) track.stop();
+			} else {
+				streamRef.current = resolved;
+			}
+		}, () => {});
+
 		let language: DictationLanguage;
 		try {
-			language = await getLanguage();
+			language = await languagePromise;
 		} catch (e) {
 			if (gen !== genRef.current) return;
 			setError(e instanceof Error ? e.message : "Dictation language unavailable");
@@ -661,29 +806,48 @@ export function useDictation({ append, destination = "primary", disabled = false
 		}
 		if (gen !== genRef.current) return;
 
-		// Mitigation D: the warm token (pre-minted at mount / after the last
-		// run) resolves ~instantly; a cold/keyless mint surfaces below. The
-		// mic is the long pole (macOS HAL + APM init) and gates everything —
-		// the token runs concurrently with it. 127.0.0.1 is a secure
-		// context, so getUserMedia works without TLS; macOS TCC prompts on
-		// first use.
-		const tokenPromise = warmTokens.mint();
-		tokenPromise.catch(() => {}); // surfaced below; no unhandled rejection
-		const micPromise = navigator.mediaDevices.getUserMedia({
-			audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-		});
 		let stream: MediaStream;
 		try {
 			stream = await micPromise;
-			if (gen !== genRef.current) {
-				for (const track of stream.getTracks()) track.stop();
-				return;
-			}
+			// Late stream tracks are already stopped exactly once by the .then guard above.
+			if (gen !== genRef.current) return;
 			streamRef.current = stream;
 
-			// Mitigation C: app-lifetime context + memoized worklet module —
-			// per-run costs (context creation, module fetch) are gone.
-			const { ctx, module } = ensureAudioGraph();
+			// Attach live track lifecycle listeners (OS mic reclaim / calls / Siri / interruptions).
+			for (const track of stream.getTracks()) {
+				track.onended = () => {
+					if (gen !== genRef.current) return;
+					if (phaseRef.current === "recording" || phaseRef.current === "connecting") {
+						stopRef.current();
+					}
+				};
+				track.onmute = () => {
+					if (gen !== genRef.current) return;
+					if (muteTimerRef.current) clearTimeout(muteTimerRef.current);
+					muteTimerRef.current = setTimeout(() => {
+						muteTimerRef.current = null;
+						if (gen !== genRef.current) return;
+						if (phaseRef.current === "recording" || phaseRef.current === "connecting") {
+							setError("Microphone was interrupted");
+							stopRef.current();
+						}
+					}, TRACK_MUTE_TIMEOUT_MS);
+				};
+				track.onunmute = () => {
+					if (gen !== genRef.current) return;
+					if (muteTimerRef.current) {
+						clearTimeout(muteTimerRef.current);
+						muteTimerRef.current = null;
+					}
+					if (sharedCtx && (sharedCtx.state as string) !== "running") {
+						void sharedCtx.resume?.().catch(() => {});
+					}
+				};
+			}
+
+			// Mitigation C + iOS "interrupted" AudioContext recovery.
+			const { ctx, module } = await ensureRunningAudioGraph();
+			if (gen !== genRef.current) return;
 			let workletReady = false;
 			if (module) {
 				try {
@@ -693,12 +857,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 					workletReady = false;
 				}
 			}
-			// Re-resume after getUserMedia: iOS system mic prompts can re-suspend the context.
-			if (ctx.state === "suspended") await ctx.resume?.();
 			if (gen !== genRef.current) return;
-			if (ctx.state === "suspended") {
-				throw new Error("Microphone audio is paused by the browser. Tap Dictate again.");
-			}
 
 			const source = ctx.createMediaStreamSource(stream);
 			sourceRef.current = source;
@@ -708,8 +867,32 @@ export function useDictation({ append, destination = "primary", disabled = false
 				try {
 					const worklet = new AudioWorkletNode(ctx, "pcm-capture");
 					workletRef.current = worklet;
+					workletDeliveredRef.current = false;
+					const fallbackFromWorklet = () => {
+						if (gen !== genRef.current || workletDeliveredRef.current || sourceRef.current !== source) return;
+						if (phaseRef.current !== "connecting" && phaseRef.current !== "recording") return;
+						if (typeof (ctx as AudioContext & { createScriptProcessor?: unknown }).createScriptProcessor !== "function") return;
+						if (workletStallTimerRef.current) {
+							clearTimeout(workletStallTimerRef.current);
+							workletStallTimerRef.current = null;
+						}
+						if (workletRef.current) {
+							if (workletRef.current.port) workletRef.current.port.onmessage = null;
+							workletRef.current.disconnect();
+							workletRef.current = null;
+						}
+						attachScriptProcessor(ctx, source, gen);
+					};
+					worklet.onprocessorerror = fallbackFromWorklet;
 					worklet.port.onmessage = (e) => {
 						if (gen !== genRef.current) return;
+						if (!workletDeliveredRef.current) {
+							workletDeliveredRef.current = true;
+							if (workletStallTimerRef.current) {
+								clearTimeout(workletStallTimerRef.current);
+								workletStallTimerRef.current = null;
+							}
+						}
 						const msg = e.data as { type: string; rms?: number; buffer?: ArrayBuffer | Int16Array };
 						if (msg.type === "level") {
 							levelRef.current = msg.rms ?? 0; // never reset to zero (dictate pattern)
@@ -725,6 +908,9 @@ export function useDictation({ append, destination = "primary", disabled = false
 					// an unconnected worklet node is never clocked.
 					worklet.connect(ctx.destination);
 					attachedWorklet = true;
+					// iOS WebKit stall guard: if worklet delivers zero callbacks within the
+					// stall budget, fall back seamlessly to ScriptProcessorNode + resampler.
+					workletStallTimerRef.current = setTimeout(fallbackFromWorklet, WORKLET_STALL_TIMEOUT_MS);
 				} catch {
 					workletRef.current = null;
 					attachedWorklet = false;
@@ -732,33 +918,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 			}
 
 			if (!attachedWorklet) {
-				// iOS WebKit fallback when AudioWorklet is unavailable or fails to load.
-				const createScript = (ctx as AudioContext & {
-					createScriptProcessor?: (bufferSize: number, inputChannels: number, outputChannels: number) => ScriptProcessorNode;
-				}).createScriptProcessor;
-				if (typeof createScript !== "function") {
+				if (!attachScriptProcessor(ctx, source, gen)) {
 					throw new Error("Audio capture is not supported in this browser");
-				}
-				const processor = createScript.call(ctx, 4096, 1, 1);
-				const resampler = createPcmResampler(ctx.sampleRate || 48_000);
-				fallbackNodeRef.current = processor;
-				fallbackResamplerRef.current = resampler;
-				processor.onaudioprocess = (event) => {
-					if (gen !== genRef.current) return;
-					const input = event.inputBuffer.getChannelData(0);
-					const { rms, frames } = resampler.push(input);
-					levelRef.current = rms;
-					for (const frame of frames) enqueueAudioFrame(frame.buffer as ArrayBuffer);
-				};
-				source.connect(processor);
-				if (typeof ctx.createGain === "function") {
-					const silentGain = ctx.createGain();
-					silentGain.gain.value = 0;
-					fallbackGainRef.current = silentGain;
-					processor.connect(silentGain);
-					silentGain.connect(ctx.destination);
-				} else {
-					processor.connect(ctx.destination);
 				}
 			}
 		} catch (e) {
@@ -787,7 +948,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// Mitigation B: the handshake fires the moment the graph is live,
 		// overlapping any remaining token wait — mic-gated, never before it.
 		openSocket(gen, token, language);
-	}, [openSocket, cleanup, enqueueAudioFrame, getLanguage, owner, primary, setPhase]);
+	}, [attachScriptProcessor, openSocket, cleanup, enqueueAudioFrame, getLanguage, owner, primary, setPhase]);
 
 	const stop = useCallback(() => {
 		const gen = genRef.current;
@@ -826,6 +987,17 @@ export function useDictation({ append, destination = "primary", disabled = false
 			cleanup();
 		}
 	}, [cleanup, disconnectAudioNodes, setPhase]);
+
+	stopRef.current = stop;
+
+	const onHidden = useCallback(() => {
+		if (phaseRef.current === "recording") {
+			stop();
+		} else if (phaseRef.current === "connecting") {
+			if (pendingRef.current.length > 0) stop();
+			else cleanup(false);
+		}
+	}, [cleanup, stop]);
 
 	const cancel = useCallback(() => {
 		if (phaseRef.current === "idle") return;
@@ -884,7 +1056,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 			cleanup(false);
 		};
 	}, [cleanup]);
-	useEffect(() => registerController(owner, { primary, toggle, cancel }), [owner, primary, toggle, cancel]);
+	useEffect(() => registerController(owner, { primary, toggle, cancel, onHidden }), [owner, primary, toggle, cancel, onHidden]);
 
 	return {
 		phase,
@@ -1030,7 +1202,7 @@ export function InlineDictationIndicator({
 	dictation,
 	testId = "mobile-dictation-indicator",
 }: {
-	dictation: Dictation;
+	dictation: Pick<Dictation, "phase" | "active"> & { levelRef?: { current: number } };
 	testId?: string;
 }) {
 	const { phase, levelRef, active } = dictation;
@@ -1042,7 +1214,7 @@ export function InlineDictationIndicator({
 		const id = setInterval(() => {
 			setLevels((ring) => {
 				const next = ring.slice(1);
-				next.push(rmsToMeter(levelRef.current));
+				next.push(rmsToMeter(levelRef?.current ?? 0));
 				return next;
 			});
 		}, METER_TICK_MS);
@@ -1071,7 +1243,7 @@ export function InlineDictationIndicator({
 }
 
 /** Compact mobile-only error banner shown only when dictation fails (zero height otherwise). */
-export function MobileDictationError({ dictation }: { dictation: Dictation }) {
+export function MobileDictationError({ dictation }: { dictation: Pick<Dictation, "error" | "active"> & { clearError?: () => void } }) {
 	const { error, active, clearError } = dictation;
 	const { open: openSettings } = useSettingsDialog();
 	if (!error || active) return null;
@@ -1086,7 +1258,7 @@ export function MobileDictationError({ dictation }: { dictation: Dictation }) {
 				<button
 					type="button"
 					onClick={() => {
-						clearError();
+						clearError?.();
 						openSettings("keys", DEEPGRAM_KEY_ID);
 					}}
 					className="min-w-0 truncate text-left underline underline-offset-2"
@@ -1096,14 +1268,16 @@ export function MobileDictationError({ dictation }: { dictation: Dictation }) {
 			) : (
 				<span className="min-w-0 truncate">{error}</span>
 			)}
-			<button
-				type="button"
-				aria-label="Dismiss dictation error"
-				onClick={clearError}
-				className="shrink-0 px-1 text-muted-foreground hover:text-foreground"
-			>
-				✕
-			</button>
+			{clearError && (
+				<button
+					type="button"
+					aria-label="Dismiss dictation error"
+					onClick={clearError}
+					className="shrink-0 px-1 text-muted-foreground hover:text-foreground"
+				>
+					✕
+				</button>
+			)}
 		</div>
 	);
 }
@@ -1114,12 +1288,16 @@ export function MobileDictationButton({
 	disabled = false,
 	onToggle,
 	testId = "mobile-dictation-toggle",
+	startLabel = "Start dictation",
+	stopLabel = "Stop dictation",
 	className,
 }: {
-	dictation: Dictation;
+	dictation: Pick<Dictation, "phase" | "error" | "toggle" | "active" | "blocked"> & { clearError?: () => void };
 	disabled?: boolean;
 	onToggle?: () => void;
 	testId?: string;
+	startLabel?: string;
+	stopLabel?: string;
 	className?: string;
 }) {
 	const { phase, error, toggle, active, clearError, blocked } = dictation;
@@ -1133,7 +1311,8 @@ export function MobileDictationButton({
 				type="button"
 				onClick={trigger}
 				disabled={phase === "stopping"}
-				aria-label="Stop dictation"
+				aria-label={stopLabel}
+				aria-pressed={true}
 				data-testid={testId}
 				className={`flex size-11 shrink-0 items-center justify-center rounded-full text-destructive transition-colors ${className ?? ""}`}
 			>
@@ -1153,15 +1332,16 @@ export function MobileDictationButton({
 			type="button"
 			onClick={() => {
 				if (keyless) {
-					clearError();
+					clearError?.();
 					openSettings("keys", DEEPGRAM_KEY_ID);
 				} else {
 					trigger();
 				}
 			}}
 			disabled={disabled || blocked}
-			title={error ?? "Dictate"}
-			aria-label={error ? `Dictation failed: ${error}` : "Start dictation"}
+			title={error ?? startLabel}
+			aria-label={error ? `Dictation failed: ${error}` : startLabel}
+			aria-pressed={false}
 			data-testid={testId}
 			className={`flex size-11 shrink-0 items-center justify-center rounded-full transition-colors ${
 				error ? "text-destructive" : "text-muted-foreground hover:text-foreground"

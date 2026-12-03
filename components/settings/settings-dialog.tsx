@@ -502,7 +502,7 @@ export function SettingsDialogBody({
 <nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="lh-settings-nav hidden min-h-0 w-full shrink-0 gap-1 overflow-x-auto md:flex border-b border-divider bg-card p-2 md:w-44 md:flex-col md:overflow-y-auto md:border-r md:border-b-0"
+					className="lh-settings-nav hidden min-h-0 w-full shrink-0 gap-1 overflow-x-auto md:flex border-b border-divider p-2 md:w-44 md:flex-col md:overflow-y-auto md:border-r md:border-b-0"
 				>
 					{navSections.map((s, index) => (
 						<div key={s.id} className="shrink-0">

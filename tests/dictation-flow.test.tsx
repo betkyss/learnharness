@@ -191,7 +191,7 @@ test("waits for the saved language; reconnect preserves it and finals still flus
 	await act(async () => { f.dictation.toggle(); });
 	assert.equal(f.dictation.phase, "connecting");
 	assert.equal(f.state.active, true, "the settings row locks while connecting");
-	assert.equal(f.state.captures, 0);
+	assert.equal(f.state.captures, 1, "getUserMedia starts synchronously in tap gesture to preserve iOS user activation");
 	assert.equal(Socket.all.length, 0, "must not open a default-English socket before settings arrive");
 	await act(async () => { read.resolve(Response.json({ settings: f.state.record })); });
 	const first = Socket.all[0]!;
@@ -227,7 +227,7 @@ test("a failed save keeps the previous language, including a shortcut pressed wh
 	await act(async () => { saved = f.setting.save("multi"); });
 	assert.equal(f.setting.saving, true);
 	await act(async () => { f.dictation.toggle(); });
-	assert.equal(f.state.captures, 0);
+	assert.equal(Socket.all.length, 0, "socket waits for in-flight language save");
 	await act(async () => { write.resolve(Response.json({}, { status: 500 })); await saved; });
 	assert.equal(await saved, false);
 	assert.equal(f.setting.language, "pl");
@@ -235,7 +235,7 @@ test("a failed save keeps the previous language, including a shortcut pressed wh
 	assert.equal(Socket.all[0]!.language, "pl");
 });
 
-test("confirmed choices stay cached across navigation; failed explicit refreshes block capture", async () => {
+test("confirmed choices stay cached across navigation; failed explicit refreshes block capture and stop mic tracks", async () => {
 	const f = await fixture();
 	await f.mount();
 	await act(async () => { assert.equal(await f.setting.save("multi"), true); });
@@ -247,7 +247,7 @@ test("confirmed choices stay cached across navigation; failed explicit refreshes
 	await act(async () => { notifySettingsSaved("dictation"); });
 	await act(async () => { f.dictation.toggle(); });
 	assert.match(f.dictation.error!, /Could not load/);
-	assert.equal(f.state.captures, 0);
+	assert.equal(f.state.stops, f.state.captures, "any acquired mic track stops immediately when language refresh fails");
 	assert.equal(Socket.all.length, 0);
 	f.state.readFails = false;
 	await act(async () => { f.dictation.toggle(); });
@@ -262,13 +262,13 @@ test("a shortcut waits for a language save made by the separate settings control
 	let saved!: Promise<boolean>;
 	await act(async () => { saved = f.setting.save("multi"); });
 	await act(async () => { f.dictation.toggle(); });
-	assert.equal(f.state.captures, 0);
+	assert.equal(Socket.all.length, 0);
 	f.state.record.dictation = { language: "multi" };
 	await act(async () => { write.resolve(Response.json({ settings: f.state.record })); await saved; });
 	assert.equal(Socket.all[0]!.language, "multi");
 });
 
-test("a saved-language refresh gates capture even when an older choice is cached", async () => {
+test("a saved-language refresh gates socket creation even when an older choice is cached", async () => {
 	const f = await fixture();
 	await f.mount();
 	const read = deferred<Response>();
@@ -276,7 +276,6 @@ test("a saved-language refresh gates capture even when an older choice is cached
 	f.state.record.dictation = { language: "multi" };
 	await act(async () => { notifySettingsSaved("dictation"); });
 	await act(async () => { f.dictation.toggle(); });
-	assert.equal(f.state.captures, 0);
 	assert.equal(Socket.all.length, 0);
 	await act(async () => { read.resolve(Response.json({ settings: f.state.record })); });
 	assert.equal(Socket.all[0]!.language, "multi");
@@ -295,7 +294,7 @@ test("a stale settings refresh cannot overwrite a newer confirmed choice", async
 	assert.equal(Socket.all[0]!.language, "multi");
 });
 
-test("cancel while settings load does not open a microphone or socket later", async () => {
+test("cancel while settings load stops acquired microphone tracks and never opens a socket later", async () => {
 	const read = deferred<Response>();
 	const f = await fixture("pl", read.promise);
 	await f.mount();
@@ -303,7 +302,7 @@ test("cancel while settings load does not open a microphone or socket later", as
 	await act(async () => { f.dictation.cancel(); });
 	await act(async () => { read.resolve(Response.json({ settings: f.state.record })); });
 	assert.equal(f.dictation.phase, "idle");
-	assert.equal(f.state.captures, 0);
+	assert.equal(f.state.stops, f.state.captures);
 	assert.equal(Socket.all.length, 0);
 });
 
@@ -333,14 +332,14 @@ test("a confirmed save applies to capture even when subsequent settings GET requ
 	assert.equal(Socket.all[0]!.language, "multi");
 });
 
-test("unmount during a pending language read prevents orphaned capture", async () => {
+test("unmount during a pending language read stops mic tracks and prevents orphaned capture", async () => {
 	const read = deferred<Response>();
 	const f = await fixture("pl", read.promise);
 	await f.mount();
 	await act(async () => { f.dictation.toggle(); });
 	await f.unmount();
 	await act(async () => { read.resolve(Response.json({ settings: f.state.record })); });
-	assert.equal(f.state.captures, 0);
+	assert.equal(f.state.stops, f.state.captures);
 	assert.equal(Socket.all.length, 0);
 	assert.equal(isDictationActive(), false);
 });
@@ -435,5 +434,161 @@ test("BUG-3 iOS PWA: unlocks suspended AudioContext synchronously on tap, falls 
 	});
 	assert.deepEqual(f.state.appends, ["Проверка диктовки"]);
 	assert.equal(f.dictation.phase, "idle");
+	_resetAudioGraphForTests();
+});
+
+test("iOS PWA: initiates getUserMedia synchronously inside the tap gesture before any async await", async () => {
+	_resetAudioGraphForTests();
+	const f = await fixture("en");
+	await f.mount();
+	// Call toggle() directly WITHOUT awaiting — captures MUST already be 1 synchronously on the same turn!
+	await act(async () => {
+		f.dictation.toggle();
+		assert.equal(f.state.captures, 1, "getUserMedia must fire synchronously inside user tap gesture");
+	});
+	_resetAudioGraphForTests();
+});
+
+test("iOS PWA: recovers from stuck 'interrupted' AudioContext by closing/discarding and constructing a fresh one", async () => {
+	_resetAudioGraphForTests();
+	const f = await fixture("en");
+	let instances = 0;
+	let closedFirst = 0;
+	let addModuleCalls = 0;
+
+	class InterruptedThenFreshAudioContext {
+		id: number;
+		state: "interrupted" | "running" | "closed";
+		sampleRate = 48_000;
+		destination = {};
+		audioWorklet = {
+			addModule: async () => { addModuleCalls++; },
+		};
+		constructor() {
+			this.id = ++instances;
+			// First context simulates an iOS PWA context stuck in "interrupted" after background/call.
+			this.state = this.id === 1 ? "interrupted" : "running";
+		}
+		async resume() {
+			if (this.id === 1) throw new Error("AudioContext interrupted");
+			this.state = "running";
+		}
+		async close() {
+			if (this.id === 1) closedFirst++;
+			this.state = "closed";
+		}
+		createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+	}
+	Object.defineProperty(globalThis, "AudioContext", { configurable: true, writable: true, value: InterruptedThenFreshAudioContext });
+
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	assert.equal(instances, 2, "must discard broken interrupted AudioContext and create a fresh one");
+	assert.equal(closedFirst, 1, "broken context must be closed");
+	assert.equal(addModuleCalls, 1, "worklet module loads on the fresh running context");
+	assert.equal(f.dictation.error, null);
+	assert.equal(Socket.all.length, 1);
+	_resetAudioGraphForTests();
+});
+
+test("iOS PWA: track.onended and visibilitychange background/resume tear down cleanly and refresh warm token", async () => {
+	_resetAudioGraphForTests();
+	const f = await fixture("en");
+	let tokenMints = 0;
+	const origFetch = globalThis.fetch;
+	globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+		if (String(url) === "/api/stt/token") {
+			tokenMints++;
+			return Response.json({ token: `token-${tokenMints}` });
+		}
+		return origFetch(url, init);
+	}) as typeof fetch;
+
+	const track: { stop: () => void; onended: (() => void) | null; onmute: (() => void) | null; onunmute: (() => void) | null } = {
+		stop() { f.state.stops++; },
+		onended: null,
+		onmute: null,
+		onunmute: null,
+	};
+	f.state.nextMic = Promise.resolve({ getTracks: () => [track] });
+	await f.mount();
+	const mintsAfterMount = tokenMints;
+
+	// Start recording, speak a phrase, then OS reclaims the mic (track.onended).
+	await act(async () => { f.dictation.toggle(); });
+	const socket1 = Socket.all[0]!;
+	await act(async () => { socket1.open(); socket1.final("Before call"); });
+	assert.equal(f.dictation.phase, "recording");
+	await act(async () => { track.onended?.(); });
+	assert.equal(f.dictation.phase, "stopping", "track.onended transitions cleanly to stopping instead of wedging");
+	await act(async () => { socket1.end(1000); });
+	assert.equal(f.dictation.phase, "idle");
+	assert.deepEqual(f.state.appends, ["Before call"]);
+
+	// Start a second run, then background the PWA (visibilitychange -> hidden), then return (-> visible).
+	f.state.nextMic = Promise.resolve({ getTracks: () => [{ stop() { f.state.stops++; } }] });
+	await act(async () => { f.dictation.toggle(); });
+	const socket2 = Socket.all[1]!;
+	await act(async () => { socket2.open(); socket2.final("Before background"); });
+	Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+	await act(async () => { document.dispatchEvent(new window.Event("visibilitychange")); });
+	assert.equal(f.dictation.phase, "stopping", "backgrounding tears down active capture cleanly");
+	await act(async () => { socket2.end(1000); });
+	assert.equal(f.dictation.phase, "idle");
+
+	const mintsBeforeResume = tokenMints;
+	Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+	await act(async () => { document.dispatchEvent(new window.Event("visibilitychange")); });
+	assert.ok(tokenMints > mintsBeforeResume && tokenMints > mintsAfterMount, "returning to foreground refreshes warm token");
+	_resetAudioGraphForTests();
+});
+
+test("iOS PWA: falls back to ScriptProcessorNode when AudioWorklet attaches silently without delivering audio callbacks", async (t) => {
+	_resetAudioGraphForTests();
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const f = await fixture("en");
+	let scriptProcessorCreated = 0;
+	let workletDisconnected = 0;
+	const audioHook: { onProcess?: (e: { inputBuffer: { getChannelData: () => Float32Array } }) => void } = {};
+
+	class StalledWorklet {
+		port = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage() {} };
+		connect() {}
+		disconnect() { workletDisconnected++; }
+	}
+	class StallAudioContext {
+		state = "running";
+		sampleRate = 48_000;
+		destination = {};
+		audioWorklet = { addModule: async () => {} };
+		createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+		createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+		createScriptProcessor() {
+			scriptProcessorCreated++;
+			return {
+				set onaudioprocess(fn: typeof audioHook.onProcess) { audioHook.onProcess = fn; },
+				get onaudioprocess() { return audioHook.onProcess; },
+				connect() {},
+				disconnect() {},
+			};
+		}
+	}
+	Object.defineProperty(globalThis, "AudioContext", { configurable: true, writable: true, value: StallAudioContext });
+	Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, writable: true, value: StalledWorklet });
+
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const socket = Socket.all[0]!;
+	await act(async () => { socket.open(); });
+	assert.equal(scriptProcessorCreated, 0, "worklet is tried first");
+
+	// Advance past worklet stall timeout without any worklet port messages arriving.
+	await act(async () => { t.mock.timers.tick(1500); });
+	assert.equal(workletDisconnected, 1, "stalled worklet is disconnected");
+	assert.equal(scriptProcessorCreated, 1, "falls back seamlessly to ScriptProcessorNode");
+
+	// Fallback delivers PCM frames to the open WebSocket.
+	audioHook.onProcess?.({ inputBuffer: { getChannelData: () => new Float32Array(6144).fill(0.25) } });
+	assert.ok(socket.sent.some((item) => item instanceof ArrayBuffer), "fallback ScriptProcessor streams PCM frames");
 	_resetAudioGraphForTests();
 });

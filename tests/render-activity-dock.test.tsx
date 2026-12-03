@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
+import { ActivityProvider, ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
+import { ServerEventsProvider, type NotifySource } from "../components/server-events.tsx";
 import { formatTokens, formatUsd } from "../components/usage-format.ts";
 
 // The section's pure layer: folds, formatting, and blob order — then the SSR
@@ -353,6 +354,76 @@ describe("activity section render", () => {
 			assert.equal(dom.document.querySelector("[data-testid='activity-abort']"), null, "settled feed removes the control");
 		} finally {
 			finish(Response.json({ ok: true }));
+			await act(async () => root.unmount());
+			for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+		}
+	});
+
+	it("ActivityProvider uses cache: no-store and queues a follow-up fetch when events arrive while a request is in flight", async (t) => {
+		const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+		const globals = { window: dom.window, self: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
+			Element: dom.window.Element, Node: dom.window.Node, MutationObserver: dom.window.MutationObserver, IS_REACT_ACT_ENVIRONMENT: true };
+		const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+		Object.assign(globalThis, globals);
+
+		const callbacks = new Map<string, (raw: string) => void>();
+		const onOpenListeners: Array<() => void> = [];
+		const source: NotifySource = {
+			close() {},
+			onOpen(cb) { onOpenListeners.push(cb); },
+			onEvent(name, cb) { callbacks.set(name, cb); },
+		};
+
+		const requests: Array<{ url: string; cache: RequestCache | undefined; resolve: (res: Response) => void }> = [];
+		t.mock.method(globalThis, "fetch", (url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((resolve) => {
+			requests.push({ url: String(url), cache: init?.cache, resolve });
+		}));
+
+		const root = createRoot(dom.document.querySelector("#root")!);
+		try {
+			await act(async () => {
+				root.render(
+					<ServerEventsProvider connect={() => source}>
+						<ActivityProvider>
+							<ActivitySection />
+						</ActivityProvider>
+					</ServerEventsProvider>,
+				);
+			});
+
+			assert.equal(requests.length, 1, "initial mount fetches /api/activity");
+			assert.equal(requests[0]!.url, "/api/activity");
+			assert.equal(requests[0]!.cache, "no-store", "activity fetch must bypass HTTP cache");
+
+			// Emit two events while the initial request is still in flight (250ms debounce).
+			await act(async () => {
+				callbacks.get("jobs-changed")?.(JSON.stringify({ chatId: "c1" }));
+				callbacks.get("activity-changed")?.(JSON.stringify({}));
+				await new Promise((r) => setTimeout(r, 280));
+			});
+			assert.equal(requests.length, 1, "still only one fetch in flight");
+
+			// Complete the first request (returned empty before the new job existed).
+			await act(async () => {
+				requests[0]!.resolve(Response.json({ jobs: [], pluginWorkers: [], extractions: [] }));
+				await Promise.resolve();
+			});
+
+			// The pending announcement MUST automatically trigger one follow-up fetch.
+			assert.equal(requests.length, 2, "must trigger one follow-up fetch instead of silently dropping the event");
+			assert.equal(requests[1]!.cache, "no-store");
+
+			await act(async () => {
+				requests[1]!.resolve(Response.json({
+					jobs: [job({ id: "j_live", title: "Live research", activity: "searching…" })],
+					pluginWorkers: [],
+					extractions: [],
+				}));
+				await Promise.resolve();
+			});
+			assert.ok(dom.document.querySelector('[data-activity-id="j_live"]'), "follow-up fetch populates the running job");
+		} finally {
+			for (const req of requests) req.resolve(Response.json({ jobs: [], pluginWorkers: [], extractions: [] }));
 			await act(async () => root.unmount());
 			for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
 		}

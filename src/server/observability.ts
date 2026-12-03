@@ -23,7 +23,7 @@ import { extractionStatuses, type ExtractionPhase } from "../agent/subagents/ext
 import { chatStore } from "../store/chats.ts";
 import { graphRevision } from "./graph.ts";
 import { catalogContextLimits } from "./model-catalog.ts";
-import { listJobs } from "./jobs.ts";
+import { listRunningJobs } from "./jobs.ts";
 import { jobCost } from "./pricing.ts";
 import { pluginWorkerActivities, type PluginWorkerActivity } from "./plugin-worker-activity.ts";
 import type { JobRecord } from "../core/contracts.ts";
@@ -80,18 +80,19 @@ export function activityFeed(): {
 	graphRevision: number;
 } {
 	const chats = chatStore.listChats();
+	const chatsById = new Map(chats.map((chat) => [chat.id, chat]));
 	const limits = catalogContextLimits();
 	const jobs: ActivityJob[] = [];
-	for (const chat of chats) {
-		for (const job of listJobs(chat.id)) {
-			if (job.status === "running") {
-				jobs.push({
-					...job,
-					costUsd: jobCost(job),
-					title: chat.title ?? chat.id,
-					contextLimit: job.usage ? (limits.get(job.usage.model) ?? null) : null,
-				});
-			}
+	if (chatsById.size > 0) {
+		for (const job of listRunningJobs(new Set(chatsById.keys()))) {
+			const chat = chatsById.get(job.chatId);
+			if (!chat) continue;
+			jobs.push({
+				...job,
+				costUsd: jobCost(job),
+				title: chat.title ?? chat.id,
+				contextLimit: job.usage ? (limits.get(job.usage.model) ?? null) : null,
+			});
 		}
 	}
 	const extractions: ActivityExtraction[] = extractionStatuses().map((run) => ({
@@ -102,7 +103,7 @@ export function activityFeed(): {
 		// status route) — the chat store's title, or the bare id for notes
 		// sources, plus the chunk suffix when the source fanned out.
 		title:
-			(run.label ?? chatStore.getChat(run.chatId)?.title ?? run.chatId) +
+			(run.label ?? chatsById.get(run.chatId)?.title ?? chatStore.getChat(run.chatId)?.title ?? run.chatId) +
 			(run.part ? ` · ${run.part.i}/${run.part.n}` : ""),
 		phase: run.phase,
 		startedAt: run.startedAt,

@@ -1,5 +1,5 @@
 import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
-import { CLAUDE_CODE_PROVIDER, pendingPluginQuestionOf, activeProblemOf, sanitizeMessagesForClient, sessionCacheHitRate, sliceChatTailForClient } from "@/src/core";
+import { CLAUDE_CODE_PROVIDER, derivePlanStatusesLh, pendingPluginQuestionOf, activeProblemOf, sanitizeMessagesForClient, serializePlanStatuses, sessionCacheHitRate, sliceChatTailForClient } from "@/src/core";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
@@ -83,6 +83,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 					omittedViewGroups: tailSlice.omittedViewGroups,
 					truncated: tailSlice.truncated,
 					initialPhase: tailSlice.startPhase,
+					planStatuses: tailSlice.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null,
 				}
 			: {}),
 		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),

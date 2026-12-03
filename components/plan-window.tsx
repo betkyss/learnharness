@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo } from "react";
-import { derivedNodeStatus, derivePlanStatuses } from "@/src/core";
+import { derivedNodeStatus, derivePlanStatuses, mergePlanStatuses, type PlanTree, type SerializedPlanStatuses } from "@/src/core";
 import {
 	PlanDiagram,
 	PlanLayoutProbe,
@@ -43,12 +43,20 @@ export function planExists(messages: readonly PopupMessage[]): boolean {
 	return !!tree && tree.nodes.length > 0;
 }
 
-export function PlanMarginalia({ messages }: { messages: readonly PopupMessage[] }) {
+export function PlanMarginalia({
+	messages,
+	tree: treeProp,
+	baseStatuses,
+}: {
+	messages: readonly PopupMessage[];
+	tree?: PlanTree | null;
+	baseStatuses?: SerializedPlanStatuses | null;
+}) {
 	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
-	const tree = useMemo(() => latestTree(messages), [messages]);
+	const tree = useMemo(() => (treeProp !== undefined ? treeProp : latestTree(messages)), [treeProp, messages]);
 	const statuses = useMemo(
-		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
-		[tree, messages],
+		() => (tree ? mergePlanStatuses(tree, baseStatuses, derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1])) : null),
+		[tree, baseStatuses, messages],
 	);
 	const plan = usePlanLayout(tree);
 	const { appearance } = useAppearance();

@@ -4,6 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { createSideQuestionActions, SideThreadBody, sideThreadPlaceholder, type SideThreadHandlers } from "../components/side-thread.tsx";
+import { isMobileSheetViewport, isMobileTouchViewport } from "../components/use-narrow-viewport.ts";
 import type { SideThreadState } from "../components/use-side-thread.ts";
 
 const state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", messages: [
@@ -11,23 +12,48 @@ const state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", m
 	{ id: "answer", role: "assistant", text: "Because it is continuous.", at: "2026-11-05T00:00:02Z" },
 ], answering: false, streamText: "", mode: "popover", anchor: { kind: "composer" } };
 const handlers = { onAsk: async () => true, onStop() {}, onExpand() {}, onFloat() {}, onClose() {} };
-const render = (s = state, dictation?: SideThreadHandlers["dictation"], onCurrentStep?: () => void) => parseHTML(`<html><body>${renderToStaticMarkup(<SideThreadBody state={s} dictation={dictation} onCurrentStep={onCurrentStep} {...handlers} />)}</body></html>`).document;
+const render = (s = state, dictation?: SideThreadHandlers["dictation"], onCurrentStep?: () => void, mobileSheet = false) =>
+	parseHTML(`<html><body>${renderToStaticMarkup(<SideThreadBody state={s} dictation={dictation} onCurrentStep={onCurrentStep} mobileSheet={mobileSheet} {...handlers} />)}</body></html>`).document;
 
 describe("floating/docked raw side conversation", () => {
-	it("shows raw questions and replies, with no summary, tutor toggle, or delete action", () => {
+	it("matches main chat message styling (full-width left-bordered You card + assistant MessageResponse) with no summary, tutor toggle, or delete action", () => {
 		const doc = render();
-		assert.equal(doc.querySelector('[data-testid="side-learner-message"]')!.textContent, "Selected wordsWhy?");
-		assert.match(doc.querySelector('[data-testid="side-helper-message"]')!.textContent!, /Because it is continuous/);
+		const learner = doc.querySelector('[data-testid="side-learner-message"]')!;
+		const helper = doc.querySelector('[data-testid="side-helper-message"]')!;
+		assert.match(learner.textContent!, /You/);
+		assert.match(learner.textContent!, /Selected words/);
+		assert.match(learner.textContent!, /Why\?/);
+		assert.match(helper.textContent!, /Because it is continuous/);
 		assert.equal(doc.querySelector('[data-testid="side-context-status"]'), null);
-		assert.ok(doc.querySelector('[data-testid="side-learner-message"]')!.classList.contains("max-w-[70%]"));
-		assert.ok(doc.querySelector('[data-testid="side-learner-message"]')!.classList.contains("ml-auto"));
-		assert.equal(doc.querySelector('[data-testid="side-helper-message"]')!.classList.contains("bg-muted"), false);
-		assert.ok(doc.querySelector('[aria-label="Send side question"]')!.classList.contains("bg-primary"));
+		assert.ok(learner.classList.contains("w-full"), "learner card is full width like main chat");
+		assert.ok(learner.classList.contains("bg-card"), "learner card uses bg-card like main chat");
+		assert.ok(learner.classList.contains("border-muted-foreground/30"), "learner card carries main-chat left accent border");
+		assert.equal(learner.classList.contains("max-w-[70%]"), false, "no narrow right-aligned chat bubble");
+		assert.equal(learner.classList.contains("ml-auto"), false);
+		assert.ok(learner.querySelector(".lh-prose"), "learner body uses main-chat prose typography");
+		assert.ok(helper.classList.contains("is-assistant"), "helper uses Message from=assistant");
+		assert.ok(helper.querySelector(".lh-prose"), "helper uses MessageResponse .lh-prose typography");
+		assert.equal(helper.classList.contains("bg-muted"), false);
+		// Unified main-chat composer pill with circular send button inside (no + attach or sparkles model button).
+		const surface = doc.querySelector('[data-testid="side-composer-surface"]')!;
+		assert.ok(surface.classList.contains("rounded-[24px]"), "composer uses unified 24px pill radius");
+		const sendBtn = doc.querySelector('[aria-label="Send side question"]')!;
+		assert.ok(surface.contains(sendBtn), "send button lives inside the unified composer pill");
+		assert.ok(sendBtn.querySelector("svg.lucide-arrow-up"), "idle send button uses ArrowUpIcon");
+		assert.equal(doc.querySelector('[data-testid="mobile-attach-button"]'), null, "no + attachment button in Side question");
+		assert.equal(doc.querySelector('[data-testid="mobile-session-settings-trigger"]'), null, "no model sparkles trigger in Side question");
 		assert.ok(doc.querySelector('[title="Pin to side"] svg.lucide-pin'));
 		assert.ok(doc.querySelector('[aria-label="Close side conversation"]'));
 		assert.ok(doc.querySelector('[aria-label="Dock side conversation"]'));
 		assert.equal(doc.querySelector('[data-testid="side-note"]'), null);
 		assert.doesNotMatch(doc.body.textContent!, /Tell tutor|Send to tutor|Delete/);
+	});
+	it("uses the exact main-chat PendingTurnIndicator (BrailleSpinner + THINKING… Shimmer) before streamText arrives", () => {
+		const doc = render({ ...state, answering: true, streamText: "" });
+		const pending = doc.querySelector('[data-testid="side-streaming-answer"]')!;
+		assert.match(pending.textContent!, /THINKING…/);
+		assert.ok(pending.querySelector('[aria-label="Thinking"]'), "BrailleSpinner uses Thinking label");
+		assert.ok(pending.innerHTML.includes("uppercase"), "uses main-chat uppercase font-ui indicator");
 	});
 	it("keeps an old conversation editable without adding a context-status line", () => {
 		const doc = render(state, undefined, () => {});
@@ -36,10 +62,14 @@ describe("floating/docked raw side conversation", () => {
 		assert.equal(doc.querySelector('[data-testid="side-current-step"]')!.textContent?.trim(), "Go to current step");
 		assert.equal(render().querySelector('[data-testid="side-current-step"]'), null, "current conversations need no navigation row");
 	});
-	it("offers Stop while streaming, never blocks the main answer, and preserves draft editing", () => {
+	it("offers Stop inside the pill while streaming, never blocks the main answer, and preserves draft editing", () => {
 		const doc = render({ ...state, answering: true, streamText: "Partial helper reply" });
-		assert.match(doc.querySelector('[data-testid="side-streaming-answer"]')!.textContent!, /Partial helper reply/);
-		assert.ok(doc.querySelector('[aria-label="Stop side answer"]'));
+		const stream = doc.querySelector('[data-testid="side-streaming-answer"]')!;
+		assert.match(stream.textContent!, /Partial helper reply/);
+		assert.ok(stream.querySelector(".lh-prose"), "streaming reply renders with MessageResponse .lh-prose");
+		const stopBtn = doc.querySelector('[aria-label="Stop side answer"]')!;
+		assert.ok(doc.querySelector('[data-testid="side-composer-surface"]')!.contains(stopBtn));
+		assert.ok(stopBtn.querySelector("svg.lucide-square"));
 		assert.equal(doc.querySelector('textarea')!.hasAttribute("disabled"), false);
 	});
 	it("can return a docked conversation to its floating window", () => {
@@ -47,13 +77,37 @@ describe("floating/docked raw side conversation", () => {
 		assert.ok(doc.querySelector('[aria-label="Float side conversation"]'));
 		assert.ok(doc.querySelector('[title="Unpin to float"] svg.lucide-pin-off'));
 	});
-	it("places the side microphone inside the input and uses the error token while recording", () => {
-		const dictation = { phase: "idle" as const, active: false, blocked: false, error: null, toggle() {}, finish: async () => {} };
+	it("uses the unified pill dictation button and 10-bar InlineDictationIndicator while recording", () => {
+		const dictation = { phase: "idle" as const, active: false, blocked: false, error: null, levelRef: { current: 0 }, toggle() {}, finish: async () => {}, clearError() {} };
 		const idle = render(state, dictation);
-		assert.ok(idle.querySelector("textarea")!.parentElement!.querySelector('[aria-label="Start side dictation"]'));
+		const surface = idle.querySelector('[data-testid="side-composer-surface"]')!;
+		assert.ok(surface.querySelector('[data-testid="side-dictation-toggle"]'));
+		assert.equal(idle.querySelector('[data-testid="side-dictation-indicator"]'), null);
 		const active = render(state, { ...dictation, phase: "recording", active: true });
-		assert.equal(active.querySelector('[data-testid="side-dictation-toggle"]')!.getAttribute("aria-pressed"), "true");
-		assert.ok(active.querySelector('[data-testid="side-dictation-toggle"]')!.classList.contains("text-error"));
+		const activeSurface = active.querySelector('[data-testid="side-composer-surface"]')!;
+		assert.equal(activeSurface.getAttribute("data-recording"), "true");
+		const indicator = active.querySelector('[data-testid="side-dictation-indicator"]')!;
+		assert.ok(indicator, "uses InlineDictationIndicator inside the pill");
+		assert.equal(indicator.querySelectorAll("span.rounded-full.bg-muted-foreground\\/70, span").length >= 11, true);
+		assert.equal(active.querySelector('[data-testid="side-input-meter"]'), null, "legacy 3-bar meter is retired");
+		assert.ok(active.querySelector("textarea")!.classList.contains("hidden"), "textarea hides while recording indicator owns the pill");
+		const toggle = active.querySelector('[data-testid="side-dictation-toggle"]')!;
+		assert.equal(toggle.getAttribute("aria-pressed"), "true");
+		assert.ok(toggle.classList.contains("rounded-full"), "circular MobileDictationButton");
+		assert.ok(toggle.classList.contains("text-destructive"));
+	});
+	it("renders fullscreen mobile sheet header matching MobileSessionSheetBody without check/pin/drag controls", () => {
+		const doc = render(state, undefined, undefined, true);
+		const header = doc.querySelector('[data-testid="side-thread-header"]')!;
+		assert.equal(header.tagName.toLowerCase(), "header");
+		assert.ok(header.classList.contains("lh-mobile-fs-header"));
+		assert.ok(doc.querySelector('[data-testid="side-thread-sheet-grabber"]'));
+		assert.ok(doc.querySelector('[data-testid="side-thread-sheet-close"]'));
+		assert.equal(header.querySelector("h2")?.textContent, "Side question");
+		assert.equal(doc.querySelector('[aria-label="Done"]'), null, "no checkmark button");
+		assert.equal(doc.querySelector('[aria-label="Dock side conversation"]'), null, "no pin button on mobile sheet");
+		assert.equal(doc.querySelector('[aria-label="Float side conversation"]'), null, "no unpin button on mobile sheet");
+		assert.ok(doc.querySelector(".lh-mobile-sheet-footer"), "mobile sheet footer respects safe-area inset");
 	});
 	it("keeps failed partial replies and offers an explicit retry", () => {
 		const doc = render({ ...state, messages: [...state.messages, { id: "failed", role: "assistant", text: "Partial…", error: "Request failed", at: "" }] });
@@ -65,6 +119,32 @@ describe("floating/docked raw side conversation", () => {
 		assert.equal(sideThreadPlaceholder({ ...state, messages: [] }), "Ask a side question…");
 		assert.equal(sideThreadPlaceholder(state), "Ask a follow-up…");
 		assert.equal(sideThreadPlaceholder({ ...state, pendingPassage: { text: "Quote", sourceMessageId: "lesson" } }), "Ask about this passage…");
+	});
+});
+
+describe("mobile viewport detection (portrait + landscape phones vs desktop/Electron)", () => {
+	const win = (opts: { w: number; h: number; coarse?: boolean; electron?: boolean; touchPoints?: number }) => ({
+		innerWidth: opts.w,
+		innerHeight: opts.h,
+		navigator: { userAgent: opts.electron ? "Mozilla/5.0 Electron/44" : "Mozilla/5.0 iPhone", maxTouchPoints: opts.touchPoints ?? (opts.coarse ? 5 : 0) },
+		document: { documentElement: { classList: { contains: (c: string) => c === "lh-electron" && Boolean(opts.electron) } } },
+		matchMedia: (q: string) => ({
+			matches:
+				q === "(min-width: 768px)" ? opts.w >= 768
+				: q === "(max-width: 767px)" ? opts.w <= 767
+				: q === "(pointer: coarse)" ? Boolean(opts.coarse)
+				: q === "(hover: none)" ? Boolean(opts.coarse)
+				: false,
+		}),
+	});
+	it("detects portrait and landscape phones (including 932x430 iPhone Pro Max) as mobile sheet viewports", () => {
+		assert.equal(isMobileSheetViewport(win({ w: 393, h: 852, coarse: true })), true);
+		assert.equal(isMobileSheetViewport(win({ w: 932, h: 430, coarse: true })), true);
+		assert.equal(isMobileTouchViewport(win({ w: 932, h: 430, coarse: true })), true);
+		assert.equal(isMobileSheetViewport(win({ w: 1280, h: 800, coarse: false })), false);
+		assert.equal(isMobileTouchViewport(win({ w: 1280, h: 800, coarse: false })), false);
+		assert.equal(isMobileSheetViewport(win({ w: 1024, h: 768, coarse: true })), false, "iPad landscape stays desktop");
+		assert.equal(isMobileSheetViewport(win({ w: 680, h: 700, coarse: false, electron: true })), false, "Electron desktop never switches to mobile sheet");
 	});
 });
 

@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
-import { derivePlanStatuses, derivedNodeStatus, type PlanTree, type PlanToolResult } from "../src/core/contracts.ts";
+import { derivePlanStatuses, derivedNodeStatus, mergePlanStatuses, serializePlanStatuses, type PlanTree, type PlanToolResult } from "../src/core/contracts.ts";
 import { createTree, emptyTree, PlanTreeError } from "../src/core/plan-tree.ts";
 import { planTools } from "../src/agent/tools/plan.ts";
 import { parseMermaidPlan } from "../src/agent/tools/mermaid-plan.ts";
@@ -449,5 +449,49 @@ describe("derivePlanStatuses: tagged explain calls move the map like quiz calls"
 		]);
 		assert.equal(st.current, "b");
 		assert.deepEqual([...st.visited], ["a"]);
+	});
+});
+
+describe("mergePlanStatuses + serializePlanStatuses (tail-sliced pre-tail progress)", () => {
+	const tree: PlanTree = {
+		nodes: [
+			{ id: "a", title: "A" },
+			{ id: "b", title: "B" },
+			{ id: "c", title: "C" },
+		],
+		edges: [
+			{ from: "a", to: "b" },
+			{ from: "b", to: "c" },
+		],
+		version: 1,
+	};
+
+	it("preserves pre-tail current and visited when live tail has no tagged checks yet", () => {
+		const base = serializePlanStatuses({ current: "b", visited: new Set(["a"]) });
+		const merged = mergePlanStatuses(tree, base, { current: null, visited: new Set() });
+		assert.equal(merged.current, "b");
+		assert.deepEqual([...merged.visited], ["a"]);
+	});
+
+	it("keeps same-node stay on b without marking b visited, and promotes b to visited once live moves to c", () => {
+		const base = { current: "b", visited: ["a"] };
+		const same = mergePlanStatuses(tree, base, { current: "b", visited: new Set() });
+		assert.equal(same.current, "b");
+		assert.deepEqual([...same.visited], ["a"]);
+
+		const advanced = mergePlanStatuses(tree, base, { current: "c", visited: new Set() });
+		assert.equal(advanced.current, "c");
+		assert.deepEqual([...advanced.visited].sort(), ["a", "b"]);
+	});
+
+	it("handles revisits across the tail boundary and drops node IDs removed by a plan rewrite", () => {
+		const revisit = mergePlanStatuses(tree, { current: "b", visited: ["a"] }, { current: "a", visited: new Set() });
+		assert.equal(revisit.current, "a");
+		assert.deepEqual([...revisit.visited].sort(), ["a", "b"]);
+
+		const rewritten: PlanTree = { ...tree, nodes: [tree.nodes[1]!, tree.nodes[2]!] };
+		const filtered = mergePlanStatuses(rewritten, { current: "a", visited: ["a", "b"] }, { current: null, visited: new Set() });
+		assert.equal(filtered.current, null);
+		assert.deepEqual([...filtered.visited], ["b"]);
 	});
 });

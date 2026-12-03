@@ -72,6 +72,42 @@ export interface DerivedPlanStatuses {
 	visited: ReadonlySet<string>;
 }
 
+/** JSON-serializable snapshot of derived plan statuses (e.g. computed
+ *  server-side from full history when shipping a tail-sliced session). */
+export interface SerializedPlanStatuses {
+	current: string | null;
+	visited: string[];
+}
+
+export function serializePlanStatuses(statuses: DerivedPlanStatuses): SerializedPlanStatuses {
+	return { current: statuses.current, visited: [...statuses.visited] };
+}
+
+/** Combine server-computed pre-tail statuses with statuses derived from live
+ *  client messages, filtering against the active tree so rewritten/dropped
+ *  nodes never leak through. */
+export function mergePlanStatuses(
+	tree: PlanTree,
+	base: SerializedPlanStatuses | null | undefined,
+	live: DerivedPlanStatuses,
+): DerivedPlanStatuses {
+	if (!base) return live;
+	const ids = new Set(tree.nodes.map((n) => n.id));
+	const visited = new Set<string>();
+	for (const id of base.visited) {
+		if (ids.has(id)) visited.add(id);
+	}
+	const baseCurrent = base.current && ids.has(base.current) ? base.current : null;
+	for (const id of live.visited) {
+		if (ids.has(id)) visited.add(id);
+	}
+	if (live.current && ids.has(live.current)) {
+		if (baseCurrent && baseCurrent !== live.current) visited.add(baseCurrent);
+		return { current: live.current, visited };
+	}
+	return { current: baseCurrent, visited };
+}
+
 /** Statuses of a node: the derived view the plan panel should render. */
 export function derivedNodeStatus(statuses: DerivedPlanStatuses, nodeId: string): PlanNodeStatus {
 	if (statuses.current === nodeId) return "current";

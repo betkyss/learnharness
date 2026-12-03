@@ -60,6 +60,53 @@ test("activityFeed: running jobs across ALL chats, running-only, title-joined, o
 	}
 });
 
+test("activityFeed: reads jobs in a single pass across many chats instead of O(chats × jobs)", () => {
+	const chats = Array.from({ length: 8 }, (_, i) => chatStore.createChat(`perf chat ${i}`));
+	const createdJobs: string[] = [];
+	const jobsDir = path.join(PATHS.data, "jobs");
+	try {
+		const job0 = jobStore.createJob({ kind: "research", chatId: chats[0]!.id, toolCallId: "tc_perf_0" });
+		const jobLast = jobStore.createJob({ kind: "demo", chatId: chats.at(-1)!.id, toolCallId: "tc_perf_last" });
+		const orphan = jobStore.createJob({ kind: "research", chatId: "chat_missing_owner", toolCallId: "tc_perf_orphan" });
+		createdJobs.push(job0.id, jobLast.id, orphan.id);
+
+		assert.equal(typeof jobStore.listAllJobs, "function", "jobStore must expose single-pass listAllJobs()");
+		const origListAll = jobStore.listAllJobs!;
+		const origListJobs = jobStore.listJobs;
+		let allCalls = 0;
+		let perChatCalls = 0;
+		jobStore.listAllJobs = () => {
+			allCalls++;
+			return origListAll();
+		};
+		jobStore.listJobs = (chatId: string) => {
+			perChatCalls++;
+			return origListJobs(chatId);
+		};
+		try {
+			const feed = activityFeed();
+			assert.equal(perChatCalls, 0, "activityFeed must not call per-chat listJobs(chatId) in a loop");
+			assert.equal(allCalls, 1, "activityFeed must read jobs in a single pass");
+			const ids = new Set(feed.jobs.map((j) => j.id));
+			assert.equal(ids.has(job0.id), true);
+			assert.equal(ids.has(jobLast.id), true);
+			assert.equal(ids.has(orphan.id), false, "jobs whose chat does not exist must remain excluded");
+			assert.equal(feed.jobs.find((j) => j.id === job0.id)?.title, "perf chat 0");
+			assert.equal(feed.jobs.find((j) => j.id === jobLast.id)?.title, "perf chat 7");
+		} finally {
+			jobStore.listAllJobs = origListAll;
+			jobStore.listJobs = origListJobs;
+		}
+	} finally {
+		for (const chat of chats) {
+			fs.unlinkSync(`${PATHS.chats}/${chat.id}.json`);
+		}
+		for (const id of createdJobs) {
+			fs.unlinkSync(path.join(jobsDir, `${id}.json`));
+		}
+	}
+});
+
 test("activityFeed: contextLimit is the server's live-catalog join (owner amendment, 2026-09-23)", () => {
 	// keyed-provider federation — the same env-key pattern as the
 	// model-catalog tests; file-local (each test file is its own process)

@@ -110,11 +110,13 @@ export function VisualViewportSync() {
 		vv?.addEventListener("resize", schedule);
 		vv?.addEventListener("scroll", schedule);
 		window.addEventListener("resize", schedule);
+		window.addEventListener("orientationchange", schedule);
 		return () => {
 			if (raf) cancelAnimationFrame(raf);
 			vv?.removeEventListener("resize", schedule);
 			vv?.removeEventListener("scroll", schedule);
 			window.removeEventListener("resize", schedule);
+			window.removeEventListener("orientationchange", schedule);
 		};
 	}, []);
 	return null;
@@ -136,10 +138,12 @@ export function useIsShortViewport(): boolean {
 		const vv = window.visualViewport;
 		vv?.addEventListener("resize", update);
 		window.addEventListener("resize", update);
+		window.addEventListener("orientationchange", update);
 		return () => {
 			media?.removeEventListener("change", update);
 			vv?.removeEventListener("resize", update);
 			window.removeEventListener("resize", update);
+			window.removeEventListener("orientationchange", update);
 		};
 	}, []);
 	return short;

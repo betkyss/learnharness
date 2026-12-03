@@ -89,19 +89,30 @@ function updateJob(id: string, patch: JobPatch): JobRecord | null {
 	return next;
 }
 
-/** All jobs for a chat, newest activity first. */
-function listJobs(chatId: string): JobRecord[] {
+/** Read every job record on disk in one directory pass. */
+function readAllJobs(): JobRecord[] {
 	try {
 		fs.mkdirSync(JOBS_DIR, { recursive: true });
 		return fs
 			.readdirSync(/* turbopackIgnore: true */ JOBS_DIR)
 			.filter((f) => f.endsWith(".json"))
 			.map((f) => getJob(f.slice(0, -5)))
-			.filter((j): j is JobRecord => j !== null && j.chatId === chatId)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+			.filter((j): j is JobRecord => j !== null);
 	} catch {
 		return [];
 	}
+}
+
+/** All jobs across every chat, newest activity first (single pass). */
+function listAllJobs(): JobRecord[] {
+	return readAllJobs().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** All jobs for a chat, newest activity first. */
+function listJobs(chatId: string): JobRecord[] {
+	return readAllJobs()
+		.filter((j) => j.chatId === chatId)
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** The job fulfilling a given tool part, if any (spawn-hook dedup). */
@@ -135,6 +146,7 @@ export const jobStore: JobStore = {
 	getJob,
 	updateJob,
 	listJobs,
+	listAllJobs,
 	findJobByToolCallId,
 	deleteJobsForChat,
 };

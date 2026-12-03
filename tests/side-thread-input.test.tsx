@@ -2,7 +2,9 @@ import React, { act, useState } from "react";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { parseHTML } from "linkedom";
-import { SideThreadBody } from "../components/side-thread.tsx";
+import { SideThreadBody, SideThreadSheet } from "../components/side-thread.tsx";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
+import { installModalDom } from "./modal-dom.ts";
 import { useEnterSubmits } from "../components/enter-submits.ts";
 import type { SideThreadState } from "../components/use-side-thread.ts";
 
@@ -84,18 +86,83 @@ test("docked side-control Enter stays native and cannot submit the main question
 	assert.equal(f.toggles(), 1);
 });
 
-test("side input bars follow actual microphone level, not a decorative animation", async (t) => {
+test("side input waveform follows actual microphone level via InlineDictationIndicator, not a decorative animation", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const f = await fixture(true);
-	const meter = () => document.querySelector('[data-testid="side-input-meter"]')!;
-	assert.equal(meter().getAttribute("aria-valuenow"), "0");
+	const indicator = () => document.querySelector('[data-testid="side-dictation-indicator"]')!;
+	const bars = () => indicator().querySelector("div")!.querySelectorAll<HTMLElement>("span");
+	assert.equal(bars().length, 10, "10-bar InlineDictationIndicator");
+	const quiet = bars()[9]!.getAttribute("style");
 	f.levelRef.current = 0.5;
 	await act(async () => t.mock.timers.tick(60));
-	assert.equal(meter().getAttribute("aria-valuenow"), "100");
-	const loud = meter().children[1]!.getAttribute("style");
+	const loud = bars()[9]!.getAttribute("style");
+	assert.notEqual(loud, quiet, "bar height responds to live RMS");
 	f.levelRef.current = 0;
 	await act(async () => t.mock.timers.tick(60));
-	assert.equal(meter().getAttribute("aria-valuenow"), "0");
-	assert.notEqual(meter().children[1]!.getAttribute("style"), loud);
+	assert.notEqual(bars()[9]!.getAttribute("style"), loud);
 	assert.equal(f.mainSubmits(), 0); assert.deepEqual(f.sent, []);
+});
+
+test("SideThreadSheet mounts fullscreen HostDialog with header swipe-down dismissal and close button", async () => {
+	const dom = parseHTML("<html><head></head><body><div id='root'></div></body></html>");
+	(dom.window as unknown as Record<string, unknown>).getSelection ??= () => null;
+	const previous = new Map<string, PropertyDescriptor | undefined>();
+	for (const [key, value] of Object.entries({
+		React, window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
+		Element: dom.window.Element, Node: dom.window.Node, ShadowRoot: class {},
+		navigator: { userAgent: "", platform: "" }, IS_REACT_ACT_ENVIRONMENT: true,
+	})) {
+		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	}
+	const restoreModal = installModalDom(dom);
+	const { createRoot } = await import("react-dom/client");
+	const root = createRoot(document.getElementById("root")!);
+	let closed = 0;
+	const state: SideThreadState = {
+		threadId: "side_mobile", segmentId: "lesson", messages: [], answering: false,
+		streamText: "", mode: "popover", anchor: { kind: "composer" },
+	};
+	dispose = async () => {
+		await act(async () => root.unmount());
+		await new Promise((r) => setTimeout(r, 0));
+		restoreModal();
+		for (const [key, descriptor] of previous) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else Reflect.deleteProperty(globalThis, key);
+		}
+	};
+	await act(async () => root.render(
+		<InteractionLayersProvider>
+			<SideThreadSheet
+				state={state}
+				chatId="chat_1"
+				onAsk={async () => true}
+				onStop={() => {}}
+				onExpand={() => {}}
+				onFloat={() => {}}
+				onClose={() => { closed++; }}
+			/>
+		</InteractionLayersProvider>,
+	));
+	assert.ok(document.querySelector('[data-testid="side-thread-sheet-backdrop"]'), "renders fullscreen HostDialog backdrop");
+	const header = document.querySelector<HTMLElement>('[data-testid="side-thread-header"]')!;
+	assert.ok(header.classList.contains("lh-mobile-fs-header"));
+	assert.ok(document.querySelector('[data-testid="side-thread-sheet-grabber"]'));
+	// Swipe down on the header past threshold dismisses the sheet.
+	const touchEvent = (type: string, y: number) => Object.assign(new dom.window.Event(type, { bubbles: true, cancelable: true }), {
+		touches: type === "touchend" ? [] : [{ clientX: 180, clientY: y }],
+		changedTouches: [{ clientX: 180, clientY: y }],
+	});
+	await act(async () => {
+		header.dispatchEvent(touchEvent("touchstart", 40));
+		header.dispatchEvent(touchEvent("touchmove", 160));
+		header.dispatchEvent(touchEvent("touchend", 160));
+	});
+	assert.equal(closed, 1, "header swipe down dismisses SideThreadSheet");
+	// Explicit close button also closes.
+	await act(async () => {
+		document.querySelector<HTMLButtonElement>('[data-testid="side-thread-sheet-close"]')!.click();
+	});
+	assert.equal(closed, 2);
 });

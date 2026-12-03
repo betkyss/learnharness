@@ -115,15 +115,21 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 	const [feed, setFeed] = useState<ActivityFeed>(EMPTY_FEED);
 	const aliveRef = useRef(true);
 	const inFlightRef = useRef<Promise<void> | null>(null);
-	const lastFetchAtRef = useRef(0);
+	const pendingRefreshRef = useRef(false);
+	const lastResumeAtRef = useRef(0);
 	const fetchFeed = useCallback((force = false) => {
-		if (inFlightRef.current) return;
 		const now = Date.now();
-		if (!force && now - lastFetchAtRef.current < 500) return;
-		lastFetchAtRef.current = now;
+		if (!force) {
+			if (now - lastResumeAtRef.current < 500) return;
+			lastResumeAtRef.current = now;
+		}
+		if (inFlightRef.current) {
+			pendingRefreshRef.current = true;
+			return;
+		}
 		const task = (async () => {
 			try {
-				const res = await fetch("/api/activity");
+				const res = await fetch("/api/activity", { cache: "no-store" });
 				if (res.ok) {
 					const data = (await res.json()) as Partial<ActivityFeed>;
 					if (aliveRef.current)
@@ -133,6 +139,10 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 				// transport blip: keep the last feed, announce again next event
 			} finally {
 				inFlightRef.current = null;
+				if (aliveRef.current && pendingRefreshRef.current) {
+					pendingRefreshRef.current = false;
+					fetchFeed(true);
+				}
 			}
 		})();
 		inFlightRef.current = task;

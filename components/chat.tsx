@@ -91,7 +91,9 @@ import { createCiteAction, type CitationEditTarget } from "@/components/citation
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
 import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
-import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover } from "@/components/side-thread";
+import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover, SideThreadSheet } from "@/components/side-thread";
+import { attachOrientationScrollGuard } from "@/components/scroll-anchor";
+import { useMobileViewport } from "@/components/use-narrow-viewport";
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
 import { useRouter } from "next/navigation";
 import { PracticeDock } from "@/components/practice-dock";
@@ -107,7 +109,7 @@ import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginSessionViewInput } from "@/src/core";
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
-import type { JobRecord, LhViewMessage, Phase3, PlanTree, QuestionAnswerData, QuestionFormDraft, TurnUsage, SessionPricing } from "@/src/core";
+import type { JobRecord, LhViewMessage, Phase3, PlanTree, QuestionAnswerData, QuestionFormDraft, SerializedPlanStatuses, TurnUsage, SessionPricing } from "@/src/core";
 import { isSubagentSteer, newestLearnerTurnFrom } from "./transcript-rows";
 import { PhaseDivider } from "@/components/phase-divider";
 import {
@@ -530,6 +532,7 @@ export function Chat({
 	initialTruncated = false,
 	initialPhase = "probe",
 	initialPlanTree = null,
+	initialPlanStatuses = null,
 	initialPricing,
 	initialError,
 	initialPrompt,
@@ -551,6 +554,8 @@ export function Chat({
 	initialPhase?: Phase3;
 	/** Persisted plan tree from the server record (available even before earlier messages load). */
 	initialPlanTree?: PlanTree | null;
+	/** Server-derived plan statuses across full history when SSR shipped a tail slice. */
+	initialPlanStatuses?: SerializedPlanStatuses | null;
 	/** Server-computed session pricing summary so SSR avoids an eager `?view=stats` fetch on mount. */
 	initialPricing?: SessionPricing;
 	/** Memory-only settlement notice supplied on reopening. */
@@ -579,6 +584,7 @@ export function Chat({
 	const reattachSettledRef = useRef<(reconciled?: SessionRecordSnapshot) => void>(() => {});
 	const [sessionStartPhase, setSessionStartPhase] = useState<Phase3>(initialPhase);
 	const [serverPlanTree, setServerPlanTree] = useState<PlanTree | null>(initialPlanTree);
+	const [serverPlanStatuses, setServerPlanStatuses] = useState<SerializedPlanStatuses | null>(initialPlanStatuses);
 
 	const {
 		draftsReady,
@@ -722,6 +728,7 @@ export function Chat({
 	// never visibly crawls from "Show earlier messages" down to the bottom over
 	// 1-3s. Cleared immediately on any user touch, wheel, or Show-earlier tap.
 	const [settlingInitialScroll, setSettlingInitialScroll] = useState(() => initialMessages.length > 0);
+	const [orientationResizing, setOrientationResizing] = useState(false);
 	const settlingInitialScrollRef = useRef(settlingInitialScroll);
 	settlingInitialScrollRef.current = settlingInitialScroll;
 	const stopInitialScrollSettle = useCallback(() => {
@@ -1675,8 +1682,10 @@ export function Chat({
 		return { phase: owns ? recording.phase : "idle" as const, active: owns && recording.active,
 			blocked: !owns && recording.active, error: owns ? recording.error : null, levelRef: recording.levelRef,
 			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text), true) }),
-			finish: () => recording.finishFor(destinationId) };
+			finish: () => recording.finishFor(destinationId),
+			clearError: recording.clearError };
 	};
+	const mobileViewport = useMobileViewport();
 	const renderSideEntry = (sourceMessageId?: string) => {
 		if (!sourceMessageId) return null;
 		const hasHistory = sideThread.threads.some((thread) => thread.anchor.messageId === sourceMessageId && thread.messages.length > 0);
@@ -1831,6 +1840,8 @@ export function Chat({
 		if (record.initialPhase !== undefined) setSessionStartPhase(record.initialPhase);
 		else if (record.truncated === false) setSessionStartPhase("probe");
 		if (record.tree !== undefined) setServerPlanTree(record.tree ?? null);
+		if (record.planStatuses !== undefined) setServerPlanStatuses(record.planStatuses ?? null);
+		else if (record.truncated === false) setServerPlanStatuses(null);
 	}, []);
 	setRecordAdopted(applyAdoptedRecord);
 
@@ -1868,7 +1879,8 @@ export function Chat({
 	// The live plan popup (wave 4): opened by any transcript plan block, the
 	// top-bar plan chip, and the dock band's marginalia.
 	const [planOpen, setPlanOpen] = useState(false);
-	const hasPlan = useMemo(() => Boolean(serverPlanTree) || planExists(messages), [messages, serverPlanTree]);
+	const planTree = useMemo(() => latestTree(messages) ?? serverPlanTree, [messages, serverPlanTree]);
+	const hasPlan = useMemo(() => Boolean(planTree && planTree.nodes.length > 0) || planExists(messages), [messages, planTree]);
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.
 	const [coverageTick, setCoverageTick] = useState(0);
@@ -1896,9 +1908,6 @@ export function Chat({
 	planOpenRef.current = planOpen;
 	const setupOpenRef = useRef(setupOpen);
 	setupOpenRef.current = setupOpen;
-	// The session's live plan (drives the top-bar chip; the marginalia
-	// derives its own from the same transcript).
-	const planTree = useMemo(() => latestTree(messages) ?? serverPlanTree, [messages, serverPlanTree]);
 
 	// ── Session usage (wave-4 stats bar) ──
 	// The money channel: the record's turns log and read-time server Pi
@@ -2426,11 +2435,15 @@ export function Chat({
 				<Conversation
 					className="h-full min-w-0 flex-1"
 					initial="instant"
-					resize={settlingInitialScroll ? "instant" : "smooth"}
+					resize={settlingInitialScroll || orientationResizing ? "instant" : "smooth"}
 					contextRef={scrollContextRef}
 				>
 					<SessionMessageNavigation />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
+					<OrientationScrollStabilizer
+						isSuspended={() => pendingScrollRestoreRef.current !== null}
+						onRestoringChange={setOrientationResizing}
+					/>
 					<ConversationContent className="min-h-full gap-0 p-0">
 						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
 							{messages.length === 0 && !busy && (
@@ -2602,7 +2615,7 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
+					plan={hasPlan ? <PlanMarginalia messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} /> : undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
@@ -2691,43 +2704,32 @@ export function Chat({
 					}}
 				/>
 				</Conversation>
-				{sideThread.state?.mode === "panel" && (
-					<SideThreadPanel>
-						<SideThreadBody
-							key={sideThread.state.threadId}
-							state={sideThread.state}
-							chatId={chatId}
-							draft={sideThread.draftFor(sideThread.state.threadId)}
-							readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
-							dictation={sideDictationFor(sideThread.state.threadId)}
-							onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}
-							onAsk={(text, retry) => sideThread.ask(text, retry, sideThread.state!.threadId)}
-							onStop={sideThread.stop}
-							onExpand={sideThread.expand}
-							onFloat={sideThread.float}
-							onClose={closeSideThread}
-							onCurrentStep={goToCurrentSideStep}
-						/>
-					</SideThreadPanel>
-				)}
-
-				{sideThread.state?.mode === "popover" && (
-					<SideThreadPopover
-						state={sideThread.state}
-						chatId={chatId}
-						draft={sideThread.draftFor(sideThread.state.threadId)}
-						readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
-						dictation={sideDictationFor(sideThread.state.threadId)}
-						onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}
-						composer={() => composerInputRef.current}
-						onAsk={(text, retry) => sideThread.ask(text, retry, sideThread.state!.threadId)}
-						onStop={sideThread.stop}
-						onExpand={sideThread.expand}
-						onFloat={sideThread.float}
-						onClose={closeSideThread}
-						onCurrentStep={goToCurrentSideStep}
-					/>
-				)}
+				{(() => {
+					if (!sideThread.state) return null;
+					const threadId = sideThread.state.threadId;
+					const sharedSideProps = {
+						state: sideThread.state,
+						chatId,
+						draft: sideThread.draftFor(threadId),
+						readDraft: sideThread.draftFor.bind(null, threadId),
+						dictation: sideDictationFor(threadId),
+						onDraftChange: sideThread.saveDraft.bind(null, threadId),
+						onAsk: (text: string, retry?: boolean) => sideThread.ask(text, retry, threadId),
+						onStop: sideThread.stop,
+						onExpand: sideThread.expand,
+						onFloat: sideThread.float,
+						onClose: closeSideThread,
+						onCurrentStep: goToCurrentSideStep,
+					};
+					if (mobileViewport) return <SideThreadSheet {...sharedSideProps} />;
+					if (sideThread.state.mode === "panel") {
+						return <SideThreadPanel><SideThreadBody key={threadId} {...sharedSideProps} /></SideThreadPanel>;
+					}
+					if (sideThread.state.mode === "popover") {
+						return <SideThreadPopover {...sharedSideProps} composer={() => composerInputRef.current} />;
+					}
+					return null;
+				})()}
 
 				{/* The session-scoped focuses (chrome-melt wave, 2026-09-19): mounted
 				    INSIDE the session area — absolute inset-0 siblings of the scroller,
@@ -2743,7 +2745,7 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} tree={planTree} onClose={() => setPlanOpen(false)} />}
+				{planOpen && <PlanPopup messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} onClose={() => setPlanOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
@@ -2913,6 +2915,55 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 		}, 50);
 		return () => { window.clearInterval(id); onElement(null); };
 	}, [scrollRef, onElement]);
+	return null;
+}
+
+/** Preserves reading position across portrait ↔ landscape / width changes inside Conversation. */
+function OrientationScrollStabilizer({
+	isSuspended,
+	onRestoringChange,
+}: {
+	isSuspended: () => boolean;
+	onRestoringChange: (restoring: boolean) => void;
+}) {
+	const { scrollRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottomContext();
+	const atBottomRef = useRef(isAtBottom);
+	atBottomRef.current = isAtBottom;
+	const suspendedRef = useRef(isSuspended);
+	suspendedRef.current = isSuspended;
+	const restoringRef = useRef(onRestoringChange);
+	restoringRef.current = onRestoringChange;
+
+	useEffect(() => {
+		let guard: ReturnType<typeof attachOrientationScrollGuard> | null = null;
+		const attach = (el: HTMLElement) => {
+			guard = attachOrientationScrollGuard(el, {
+				itemSelector: "[data-transcript-row-id]",
+				itemIdAttr: "data-transcript-row-id",
+				isAtBottom: () => atBottomRef.current || el.scrollHeight - el.clientHeight - el.scrollTop <= 24,
+				stopScroll,
+				scrollToBottomInstant: () => {
+					void scrollToBottom({ animation: "instant" });
+					el.scrollTop = el.scrollHeight;
+				},
+				isSuspended: () => suspendedRef.current(),
+				onRestoringChange: (active) => restoringRef.current(active),
+			});
+		};
+		if (scrollRef.current) {
+			attach(scrollRef.current);
+			return () => guard?.dispose();
+		}
+		const id = window.setInterval(() => {
+			if (!scrollRef.current) return;
+			window.clearInterval(id);
+			attach(scrollRef.current);
+		}, 50);
+		return () => {
+			window.clearInterval(id);
+			guard?.dispose();
+		};
+	}, [scrollRef, scrollToBottom, stopScroll]);
 	return null;
 }
 
@@ -3478,18 +3529,28 @@ export function DockOverlay({
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el) return;
-		// Stamp geometry mute on vertical viewport height changes (e.g. iOS keyboard open/close)
-		// so shrinking clientHeight never fires a phantom scroll-collapse under the user's finger.
+		// Stamp geometry mute on viewport height/width or orientation changes (e.g. iOS keyboard or rotation)
+		// so layout reflow never fires a phantom scroll-collapse under the user's finger.
 		let prevClientH = el.clientHeight;
+		let prevClientW = el.clientWidth;
+		const stampGeometry = () => {
+			geometryAtRef.current = Date.now();
+		};
 		const ro = new ResizeObserver(() => {
-			if (Math.abs(el.clientHeight - prevClientH) > 1) {
+			if (Math.abs(el.clientHeight - prevClientH) > 1 || Math.abs(el.clientWidth - prevClientW) > 1) {
 				prevClientH = el.clientHeight;
-				geometryAtRef.current = Date.now();
+				prevClientW = el.clientWidth;
+				stampGeometry();
 			}
 		});
 		ro.observe(el);
+		window.addEventListener("orientationchange", stampGeometry);
 		const onScroll = () => {
 			if (!pendingRef.current) return;
+			if (el.dataset.orientationRestoring === "true") {
+				stampGeometry();
+				return;
+			}
 			const tail = collapsedTailRef.current;
 			if (tail && tail.dockHeight > 0) offer(tail.dockHeight);
 			// Resize mute (owner, resize round): a geometry change re-clamps
@@ -3523,6 +3584,7 @@ export function DockOverlay({
 		el.addEventListener("scroll", onScroll, { passive: true });
 		return () => {
 			ro.disconnect();
+			window.removeEventListener("orientationchange", stampGeometry);
 			el.removeEventListener("scroll", onScroll);
 		};
 	}, [scrollRef, scrollToBottom, offer]);

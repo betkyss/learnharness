@@ -1,14 +1,20 @@
 "use client";
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Pin, PinOff, Square, X } from "lucide-react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowRight, ArrowUpIcon, GripVertical, MessageCircleQuestion, Pin, PinOff, SquareIcon, X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { actionForBinding, collectCitations, eventBinding, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
-import { rmsToMeter, type DictationPhase } from "./dictation";
+import { InlineDictationIndicator, MobileDictationButton, MobileDictationError, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
-import { MessageResponse } from "./ai-elements/message";
+import { Message, MessageContent, MessageResponse } from "./ai-elements/message";
+import { Shimmer } from "./ai-elements/shimmer";
 import { BrailleSpinner } from "./braille-spinner";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
+import { HostDialog } from "./host-dialog";
+import { shouldCommitSheetDismiss } from "./mobile-session-sheet";
+import { attachOrientationScrollGuard } from "./scroll-anchor";
+import { isMobileSheetViewport } from "./use-narrow-viewport";
 import { fitResizableSideThreadFrame, placeSideThread, resizeSideThread, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
 import type { SelectionAction } from "./selection-toolbar";
 import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
@@ -34,7 +40,7 @@ export function sideThreadPlaceholder(state: SideThreadState): string {
 	return state.pendingPassage ? "Ask about this passage…" : state.messages.length ? "Ask a follow-up…" : "Ask a side question…";
 }
 export interface SideThreadHandlers {
-	dictation?: { phase: DictationPhase; active: boolean; blocked: boolean; error: string | null; levelRef?: { current: number }; toggle: () => void; finish: () => Promise<void> };
+	dictation?: { phase: DictationPhase; active: boolean; blocked: boolean; error: string | null; levelRef?: { current: number }; toggle: () => void; finish: () => Promise<void>; clearError?: () => void };
 	readDraft?: () => string;
 	draft?: string;
 	onDraftChange?: (text: string) => void;
@@ -55,23 +61,10 @@ function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitat
 		className="cursor-pointer rounded-sm text-left hover:bg-row-hover" onClick={(event) => actions.openSource!(citation, event.currentTarget)}>{quote}</button>;
 }
 
-/** Sample locally: microphone frames must not rerender the chat/composer. */
-function SideInputMeter({ levelRef }: { levelRef?: { current: number } }) {
-	const [level, setLevel] = useState(0);
-	useEffect(() => {
-		const timer = setInterval(() => setLevel(rmsToMeter(levelRef?.current ?? 0)), 60);
-		return () => clearInterval(timer);
-	}, [levelRef]);
-	return <span data-testid="side-input-meter" role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level * 100)}
-		className="flex h-4 items-center gap-px text-error">
-		{[0.6, 1, 0.6].map((scale, index) => <span key={index} aria-hidden="true" className="w-0.5 rounded-full bg-current transition-[height] duration-75 motion-reduce:transition-none" style={{ height: 2 + 12 * scale * level }} />)}
-	</span>;
-}
-
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
-export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart }: {
-	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
+export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart, mobileSheet = false, closeBtnRef }: {
+	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void; mobileSheet?: boolean; closeBtnRef?: React.RefObject<HTMLButtonElement | null>;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
 	const [question, setQuestion] = useState(draft || state.failedQuestion || "");
@@ -87,30 +80,126 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (draft !== undefined && draft !== draftRef.current) { draftRef.current = draft; setQuestion(draft); }
 	}, [draft]);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
+	const composerRef = useRef<HTMLDivElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const followAnswer = useRef(true);
-	useEffect(() => { if (isInteractionScopeEligible(inputRef.current, controller)) inputRef.current?.focus({ preventScroll: true }); }, [state.mode, controller]);
+	const [dragY, setDragY] = useState(0);
+	const [dragging, setDragging] = useState(false);
+	const swipeRef = useRef<{
+		startX: number;
+		startY: number;
+		lastX: number;
+		lastY: number;
+		startTime: number;
+		locked: boolean;
+	} | null>(null);
+
+	const beginHeaderSwipe = useCallback((e: React.TouchEvent) => {
+		swipeRef.current = null;
+		if (e.touches.length !== 1) return;
+		const touch = e.touches[0]!;
+		swipeRef.current = {
+			startX: touch.clientX,
+			startY: touch.clientY,
+			lastX: touch.clientX,
+			lastY: touch.clientY,
+			startTime: Date.now(),
+			locked: false,
+		};
+	}, []);
+
+	const moveHeaderSwipe = useCallback((e: React.TouchEvent) => {
+		const swipe = swipeRef.current;
+		if (!swipe || e.touches.length !== 1) return;
+		const touch = e.touches[0]!;
+		swipe.lastX = touch.clientX;
+		swipe.lastY = touch.clientY;
+		const dy = touch.clientY - swipe.startY;
+		const dx = touch.clientX - swipe.startX;
+		if (!swipe.locked) {
+			if (dy < 8) {
+				if (dy < -8 || Math.abs(dx) > 14) swipeRef.current = null;
+				return;
+			}
+			if (Math.abs(dx) > dy * 0.9) {
+				swipeRef.current = null;
+				return;
+			}
+			swipe.locked = true;
+			setDragging(true);
+		}
+		setDragY(Math.max(0, dy));
+	}, []);
+
+	const endHeaderSwipe = useCallback(() => {
+		const swipe = swipeRef.current;
+		swipeRef.current = null;
+		if (!swipe) return;
+		const finalY = Math.max(0, swipe.lastY - swipe.startY);
+		const finalX = swipe.lastX - swipe.startX;
+		setDragging(false);
+		setDragY(0);
+		if (
+			swipe.locked &&
+			shouldCommitSheetDismiss({
+				dy: finalY,
+				dx: finalX,
+				durationMs: Date.now() - swipe.startTime,
+				startedInHeader: true,
+				scrollTopAtStart: 0,
+			})
+		) {
+			onClose();
+		}
+	}, [onClose]);
+
+	useEffect(() => {
+		if (!mobileSheet && isInteractionScopeEligible(inputRef.current, controller)) {
+			inputRef.current?.focus({ preventScroll: true });
+		}
+	}, [state.mode, controller, mobileSheet]);
 	useLayoutEffect(() => {
 		const scroll = scrollRef.current;
 		if (!scroll) return;
 		// A single long question can move the reply a screen away in one commit.
 		// On phones, use the reader's position from before the content grew.
-		const follow = isMobileSideThread() ? followAnswer.current : scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160;
+		const follow = (mobileSheet || isMobileSheetViewport(window)) ? followAnswer.current : scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160;
 		if (follow) scroll.scrollTop = scroll.scrollHeight;
-	}, [state.messages, state.streamText, state.answering]);
+	}, [state.messages, state.streamText, state.answering, mobileSheet]);
 	useEffect(() => {
 		const scroll = scrollRef.current;
-		if (!scroll || typeof ResizeObserver === "undefined") return;
-		const observer = new ResizeObserver(() => {
-			if (isMobileSideThread() && followAnswer.current) scroll.scrollTop = scroll.scrollHeight;
+		if (!scroll) return;
+		const guard = attachOrientationScrollGuard(scroll, {
+			itemSelector: "[data-side-message-id]",
+			itemIdAttr: "data-side-message-id",
+			isAtBottom: () => followAnswer.current || scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 16,
+			scrollToBottomInstant: () => {
+				scroll.scrollTop = scroll.scrollHeight;
+			},
 		});
-		observer.observe(scroll);
-		return () => observer.disconnect();
-	}, []);
+		let prevW = scroll.clientWidth;
+		let observer: ResizeObserver | undefined;
+		if (typeof ResizeObserver !== "undefined") {
+			observer = new ResizeObserver(() => {
+				const widthChanged = Math.abs(scroll.clientWidth - prevW) > 12;
+				prevW = scroll.clientWidth;
+				// Keyboard open/close (height-only resize) keeps at-bottom pinned; width changes are handled by guard.
+				if (!widthChanged && scroll.dataset.orientationRestoring !== "true" && (mobileSheet || isMobileSheetViewport(window)) && followAnswer.current) {
+					scroll.scrollTop = scroll.scrollHeight;
+				}
+			});
+			observer.observe(scroll);
+		}
+		return () => {
+			guard.dispose();
+			observer?.disconnect();
+		};
+	}, [mobileSheet]);
 	const submit = async () => {
-		if (state.answering || !isInteractionScopeEligible(inputRef.current, controller)) return;
+		const scope = composerRef.current ?? inputRef.current;
+		if (state.answering || !isInteractionScopeEligible(scope, controller)) return;
 		if (dictation?.active) await dictation.finish();
-		if (!isInteractionScopeEligible(inputRef.current, controller)) return;
+		if (!isInteractionScopeEligible(scope, controller)) return;
 		// A dictation flush updates the saved draft synchronously, before
 		// React commits its new prop. Never submit the pre-flush local text.
 		const sent = readDraft?.() ?? draftRef.current;
@@ -119,8 +208,20 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (await onAsk(sent) && (readDraft?.() ?? draftRef.current) === sent) changeDraft("");
 	};
 	const last = state.messages.at(-1);
+	const dictationActive = Boolean(dictation?.active);
+	const canSend = Boolean(question.trim() || dictationActive);
 	return (
-		<div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="side-thread" onKeyDown={(event) => {
+		<div
+			className={cn(
+				"flex min-h-0 flex-1 flex-col",
+				mobileSheet ? "h-full w-full bg-background text-foreground" : "gap-3",
+			)}
+			data-testid="side-thread"
+			style={mobileSheet && (dragY > 0 || dragging) ? {
+				transform: `translateY(${dragY}px)`,
+				transition: dragging ? "none" : "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
+			} : undefined}
+			onKeyDown={(event) => {
 				if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
 				if (dictation && actionForBinding(eventBinding(event.nativeEvent)) === "toggle-dictation") {
 					event.preventDefault(); event.stopPropagation(); dictation.toggle();
@@ -129,71 +230,176 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					// native button activation, but never submit the main question.
 					event.stopPropagation();
 				}
-			}}>
-			<div className={`flex items-center gap-1.5 ${onDragStart ? "cursor-grab touch-none select-none active:cursor-grabbing" : ""}`}
-				data-testid="side-thread-header" onPointerDown={onDragStart}>
-				{onDragStart && <GripVertical aria-hidden="true" className="-ml-1 size-3.5 text-muted-foreground" />}
-				<MessageCircleQuestion aria-hidden="true" className="size-3.5 text-muted-foreground" />
-				<span className="flex-1 font-ui text-xs text-muted-foreground">Side question</span>
-				<Button type="button" size="icon-xs" variant="ghost" aria-label={state.mode === "popover" ? "Dock side conversation" : "Float side conversation"}
-					title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat}>
-					{state.mode === "popover" ? <Pin aria-hidden="true" /> : <PinOff aria-hidden="true" />}
-				</Button>
-				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}><X aria-hidden="true" /></Button>
-			</div>
-			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose"
+			}}
+		>
+			{mobileSheet ? (
+				<header
+					data-testid="side-thread-header"
+					className="lh-mobile-fs-header shrink-0 border-b border-divider bg-background"
+					onTouchStart={beginHeaderSwipe}
+					onTouchMove={moveHeaderSwipe}
+					onTouchEnd={endHeaderSwipe}
+					onTouchCancel={endHeaderSwipe}
+				>
+					<div className="flex justify-center pt-1.5" aria-hidden="true">
+						<span data-testid="side-thread-sheet-grabber" className="h-1 w-9 rounded-full bg-muted-foreground/30" />
+					</div>
+					<div className="flex h-[50px] items-center justify-between gap-3 px-4">
+						<button
+							ref={closeBtnRef}
+							type="button"
+							aria-label="Close side conversation"
+							data-testid="side-thread-sheet-close"
+							onClick={onClose}
+							className="flex size-10 shrink-0 items-center justify-center rounded-full border border-control-edge bg-control text-foreground transition-colors active:bg-row-pressed"
+						>
+							<X aria-hidden="true" className="size-4" />
+						</button>
+						<h2 className="min-w-0 truncate text-base font-semibold tracking-tight">Side question</h2>
+						<span className="size-10 shrink-0" aria-hidden="true" />
+					</div>
+				</header>
+			) : (
+				<div className={`flex items-center gap-1.5 ${onDragStart ? "cursor-grab touch-none select-none active:cursor-grabbing" : ""}`}
+					data-testid="side-thread-header" onPointerDown={onDragStart}>
+					{onDragStart && <GripVertical aria-hidden="true" className="-ml-1 size-3.5 text-muted-foreground" />}
+					<MessageCircleQuestion aria-hidden="true" className="size-3.5 text-muted-foreground" />
+					<span className="flex-1 font-ui text-xs text-muted-foreground">Side question</span>
+					<Button type="button" size="icon-xs" variant="ghost" aria-label={state.mode === "popover" ? "Dock side conversation" : "Float side conversation"}
+						title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat}>
+						{state.mode === "popover" ? <Pin aria-hidden="true" /> : <PinOff aria-hidden="true" />}
+					</Button>
+					<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}><X aria-hidden="true" /></Button>
+				</div>
+			)}
+			<div
+				ref={scrollRef}
+				data-side-scroll=""
+				className={cn(
+					"flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto",
+					mobileSheet && "overscroll-contain px-4 py-3",
+				)}
 				onScroll={event => {
 					const scroll = event.currentTarget;
+					if (scroll.dataset.orientationRestoring === "true") return;
 					followAnswer.current = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 4;
-				}}>
+				}}
+			>
 				{state.messages.map((message) => (
-					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
-						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
-						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <MessageResponse>{message.text}</MessageResponse>}
-						{message.stopped && <span className="font-ui text-xs text-muted-foreground">Stopped</span>}
-						{message.error && <span role="alert" className="text-xs text-destructive">{message.error}</span>}
-					</div>
+					message.role === "user" ? (
+						<div
+							key={message.id}
+							data-testid="side-learner-message"
+							data-side-message-id={message.id}
+							className="my-2 w-full border-l-[calc(3ch-14px)] border-muted-foreground/30 bg-card py-1 pl-[14px] pr-4 font-ui text-xs [overflow-wrap:anywhere]"
+						>
+							<div className="font-medium uppercase tracking-wide text-muted-foreground">You</div>
+							{message.quotes?.length ? (
+								<div className="my-1.5 flex flex-col gap-1.5">
+									{message.quotes.map((quote, index) => (
+										<Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />
+									))}
+								</div>
+							) : null}
+							<div className="lh-prose whitespace-pre-wrap text-foreground">{message.text}</div>
+						</div>
+					) : (
+						<Message key={message.id} from="assistant" className="max-w-full" data-testid="side-helper-message" data-side-message-id={message.id}>
+							<MessageContent className="w-full min-w-0">
+								<MessageResponse>{message.text}</MessageResponse>
+								{message.stopped && <span className="font-ui text-xs text-muted-foreground">Stopped</span>}
+								{message.error && <span role="alert" className="text-xs text-destructive">{message.error}</span>}
+							</MessageContent>
+						</Message>
+					)
 				))}
-				{state.answering && <div data-testid="side-streaming-answer" className="text-sm">
-					{state.streamText ? <MessageResponse>{state.streamText}</MessageResponse> : <BrailleSpinner label="Answering" />}
-				</div>}
+				{state.answering && (
+					<div data-testid="side-streaming-answer">
+						{state.streamText ? (
+							<Message from="assistant" className="max-w-full">
+								<MessageContent className="w-full min-w-0">
+									<MessageResponse>{state.streamText}</MessageResponse>
+								</MessageContent>
+							</Message>
+						) : (
+							<span className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
+								<BrailleSpinner label="Thinking" />
+								<Shimmer duration={1}>THINKING…</Shimmer>
+							</span>
+						)}
+					</div>
+				)}
 				{state.error && <p role="alert" className="text-xs text-destructive">{state.error}</p>}
 				{!state.answering && (last?.role === "user" || (last?.role === "assistant" && last.error !== undefined)) && (
 					<button type="button" className="self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={() => void onAsk("", true)}>Retry answer</button>
 				)}
 			</div>
-			<div className="flex flex-col gap-1.5 font-prose">
+			<div className={cn("flex shrink-0 flex-col gap-1.5", mobileSheet && "lh-mobile-sheet-footer border-t border-divider/60 bg-background px-3 pt-2")}>
 				{onCurrentStep && <button type="button" data-testid="side-current-step" className="flex items-center gap-1.5 self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={onCurrentStep}>
 					Go to current step <ArrowRight aria-hidden="true" className="size-3.5" />
 				</button>}
 				{state.pendingPassage && <Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} />}
-				{dictation?.error && <p role="alert" className="font-ui text-xs text-destructive">{dictation.error}</p>}
-				<div className="flex items-end gap-1.5">
-					<div data-testid="side-composer-surface" className="relative min-w-0 flex-1 rounded-[10px] border bg-composer focus-within:border-ring/50">
-					<Textarea ref={inputRef} aria-label="Side question" data-testid="side-thread-input" className="min-h-9 resize-none border-0 bg-transparent pr-14 font-prose text-sm shadow-none focus-visible:ring-0 dark:bg-transparent" rows={1}
-						value={question} maxLength={SIDE_QUESTION_MAX_CHARS} placeholder={sideThreadPlaceholder(state)} onChange={(event) => changeDraft(event.target.value)}
+				{dictation && <MobileDictationError dictation={dictation} />}
+				<div
+					ref={composerRef}
+					data-testid="side-composer-surface"
+					data-recording={dictationActive ? "true" : undefined}
+					className="flex min-h-12 items-end gap-0.5 rounded-[24px] border bg-composer p-0.5 focus-within:border-ring/50"
+				>
+					{dictationActive && dictation && (
+						<div className="flex min-w-0 flex-1 items-center">
+							<InlineDictationIndicator dictation={dictation} testId="side-dictation-indicator" />
+						</div>
+					)}
+					<Textarea
+						ref={inputRef}
+						aria-label="Side question"
+						data-testid="side-thread-input"
+						className={cn(
+							"field-sizing-content lh-input max-h-36 min-h-11 flex-1 resize-none border-0 bg-transparent px-3 py-2.5 leading-6 shadow-none focus-visible:ring-0 dark:bg-transparent",
+							dictationActive && "hidden",
+						)}
+						rows={1}
+						value={question}
+						maxLength={SIDE_QUESTION_MAX_CHARS}
+						placeholder={sideThreadPlaceholder(state)}
+						onChange={(event) => changeDraft(event.target.value)}
 						onKeyDown={(event) => {
 							if (event.nativeEvent.isComposing || !isInteractionScopeEligible(inputRef.current, controller)) return;
 							if (event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); event.stopPropagation(); void submit(); }
 							else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
-						}} />
-					{dictation && <div className="absolute right-1 bottom-1 flex h-7 items-center gap-1">
-						{dictation.phase === "recording" && <SideInputMeter levelRef={dictation.levelRef} />}
-						<button type="button" data-testid="side-dictation-toggle"
-						aria-label={dictation.active ? "Stop side dictation" : "Start side dictation"} aria-pressed={dictation.active}
-						title={dictation.error ?? (dictation.active ? "Stop side dictation" : "Dictate side question")}
-						disabled={dictation.blocked || dictation.phase === "stopping"} onClick={dictation.toggle}
-						className={`flex size-7 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${dictation.active ? "bg-error/15 text-error" : "text-muted-foreground hover:bg-row-hover hover:text-foreground"}`}>
-						<Mic aria-hidden="true" className="size-3.5" />
-					</button></div>}
-					</div>
-					<button type="button" aria-label={state.answering ? "Stop side answer" : "Send side question"}
-						onPointerDown={event => {
-							if (event.pointerType === "touch" && isMobileSideThread() && document.activeElement === inputRef.current) event.preventDefault();
 						}}
-						disabled={!state.answering && !question.trim() && !dictation?.active} onClick={state.answering ? onStop : () => void submit()}
-						className={`flex size-9 shrink-0 items-center justify-center rounded-[10px] transition-colors ${state.answering ? "bg-secondary text-foreground hover:bg-row-hover" : "bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40"}`}>
-						{state.answering ? <Square aria-hidden="true" className="size-4" /> : <CornerDownLeft aria-hidden="true" className="size-5" />}
+					/>
+					{dictation && (
+						<MobileDictationButton
+							dictation={dictation}
+							testId="side-dictation-toggle"
+							startLabel="Start side dictation"
+							stopLabel="Stop side dictation"
+						/>
+					)}
+					<button
+						type="button"
+						aria-label={state.answering ? "Stop side answer" : "Send side question"}
+						onPointerDown={event => {
+							if (event.pointerType === "touch" && (mobileSheet || isMobileSheetViewport(window)) && document.activeElement === inputRef.current) event.preventDefault();
+						}}
+						disabled={!state.answering && !canSend}
+						onClick={state.answering ? onStop : () => void submit()}
+						className="flex size-11 shrink-0 items-center justify-center rounded-full bg-transparent transition-colors"
+					>
+						<span
+							className={cn(
+								"flex size-9 items-center justify-center rounded-full transition-colors",
+								state.answering
+									? "bg-secondary text-foreground hover:bg-row-hover"
+									: canSend
+										? "bg-action text-action-foreground hover:opacity-90"
+										: "bg-secondary text-muted-foreground/70",
+							)}
+						>
+							{state.answering ? <SquareIcon aria-hidden="true" className="size-3.5" /> : <ArrowUpIcon aria-hidden="true" className="size-4" />}
+						</span>
 					</button>
 				</div>
 			</div>
@@ -201,8 +407,29 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	);
 }
 
-function isMobileSideThread() {
-	return !document.documentElement.classList.contains("lh-electron") && window.matchMedia?.("(max-width: 767px)").matches;
+/** Fullscreen mobile sheet for Side question (portrait & landscape phones),
+ *  matching MobileSessionSheetBody geometry, HostDialog isolation, and iOS keyboard alignment. */
+export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThreadState; chatId: string } & SideThreadHandlers) {
+	const closeBtnRef = useRef<HTMLButtonElement>(null);
+	const handleClose = useCallback(() => {
+		handlers.onClose();
+		return "closed" as const;
+	}, [handlers.onClose]);
+	return (
+		<HostDialog
+			open={true}
+			onClose={handleClose}
+			initialFocusRef={closeBtnRef}
+			aria-label="Side question"
+			backdropProps={{
+				className: "fixed inset-0 z-50 bg-background",
+				"data-testid": "side-thread-sheet-backdrop",
+			}}
+			frame={<div className="h-full w-full overflow-hidden bg-background" />}
+		>
+			<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} mobileSheet closeBtnRef={closeBtnRef} />
+		</HostDialog>
+	);
 }
 
 function anchorRect(anchor: SideThreadAnchor, composer: () => HTMLElement | null) {
