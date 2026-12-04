@@ -141,9 +141,15 @@ import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/th
 /** Shared appearance width, retaining each container's existing padding. */
 const COLUMN = "lh-transcript-column mx-auto w-full max-w-(--lh-chat-max-width) px-6";
 const DOCK = "mx-auto w-full max-w-(--lh-chat-max-width) px-4";
-// The desktop lesson plan sits in the dock's right margin.
+// The plan marginalia's geometry (owner, plan-placement round): it sits in the
+// dock band's RIGHT flank — MARGIN_GAP from the DOCK container's edge and
+// the same from the column's right edge. The box width is pure CSS, so
+// the diagram shrinks CONTINUOUSLY with the flank; MARGIN_MIN_W is only
+// the fade floor (owner, resize round) — below it the marginalia fades
+// out over the normal transition instead of popping away, and it stays
+// mounted while the question owns the band so widening fades it back.
 const MARGIN_GAP = 16;
-const PLAN_MARGIN_WIDTH = 220;
+const MARGIN_MIN_W = 220;
 // The dock overlay's gradient band (h-6) — part of the reserved tail.
 const GRADIENT_H = 24;
 // Fold thresholds (owner, scroll round 1, tuned round 3): pixel distance
@@ -2609,7 +2615,7 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={kind === "teach" && hasPlan && !mobileViewport ? <PlanMarginalia messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} /> : undefined}
+					plan={hasPlan ? <PlanMarginalia messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} /> : undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
@@ -3197,7 +3203,14 @@ export function DockOverlay({
 	const unavailableViewKey = unavailableOccurrence ? pluginQuestionOccurrenceKey(unavailableOccurrence) : "";
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, mode, expanded, revealPending, readingThinking, unavailableViewKey]);
 
-	// Window and sidebar resizes change the space shared by the dock and plan.
+	// The plan marginalia's flank width (owner, plan-placement round): from
+	// the DOCK container's right edge to the block's right edge — the bare
+	// diagram's canvas. Tracked LIVE by a ResizeObserver on the block
+	// (owner, resize round): every geometry change — window resize, sidebar
+	// toggle, scrollbar appearance, the box's own rewrap — reports the real
+	// width instantly, so the fade floor never lags behind reality (the old
+	// render-time measurement went stale during drag-resizes and the mount
+	// decision popped late).
 	const [blockW, setBlockW] = useState(0);
 	// The root font size: the dock's rem geometry in px.
 	const [rem, setRem] = useState(16);
@@ -3237,14 +3250,10 @@ export function DockOverlay({
 	const nativeQuestion = !!pending && !pluginQuestion && !unreadablePlugin;
 	const adaptive = appearance.adaptiveQuestions && nativeQuestion;
 	const widthRem = CHAT_WIDTH_REM[appearance.chatWidth];
-	// Use spare space to the right of a centered dock first. In narrower
-	// desktop windows the plan shares the row with the composer or question.
-	const planMargin = plan ? Math.min(PLAN_MARGIN_WIDTH + 2 * MARGIN_GAP, blockW / 4) : 0;
-	const availableDockWidth = blockW - planMargin;
-	const composerWidth = widthRem === null ? availableDockWidth : Math.min(availableDockWidth, widthRem * rem);
+	const composerWidth = widthRem === null ? blockW : Math.min(blockW, widthRem * rem);
 	const containerMax = appearance.transcriptMaxWidth === null
 		? composerWidth
-		: Math.min(availableDockWidth, Math.max(0, dockContainerMax(blockW, rem, appearance.transcriptMaxWidth)));
+		: Math.max(0, dockContainerMax(blockW, rem, appearance.transcriptMaxWidth));
 	const fontKey = layoutFontKey(appearance);
 	const geometry = questionCardGeometry(rem);
 	const base = Math.max(0, Math.min(composerWidth, containerMax) - geometry.chrome);
@@ -3262,7 +3271,8 @@ export function DockOverlay({
 		? questionWidth
 		: null;
 	const dockW = adaptedW ?? composerWidth;
-	const dockLeft = Math.min((blockW - dockW) / 2, availableDockWidth - dockW);
+	const marginLeft = Math.max(0, Math.min((blockW + dockW) / 2 + MARGIN_GAP, blockW - MARGIN_GAP));
+	const flankW = Math.max(0, blockW - marginLeft - MARGIN_GAP);
 	const widthMorphRef = useRef<ReturnType<typeof createDockWidthMorph> | null>(null);
 	if (!widthMorphRef.current) widthMorphRef.current = createDockWidthMorph();
 	// Shared-width and viewport changes apply immediately. Only changes to the question layout morph.
@@ -3632,8 +3642,7 @@ export function DockOverlay({
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
 			<div className="h-3 md:h-6 bg-gradient-to-t from-background via-background/85 to-transparent" />
 			<div ref={blockRef} className="lh-dock-block pointer-events-auto relative bg-background pb-2 md:pb-5">
-				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK}
-					style={plan && blockW > 0 ? { maxWidth: dockW, marginLeft: dockLeft } : adaptedW ? { maxWidth: adaptedW } : undefined}>
+				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
 					{setupCta}
@@ -3758,15 +3767,30 @@ export function DockOverlay({
 					    child. */}
 					<ConversationScrollButton className="pointer-events-auto bottom-full mb-2" />
 				</div>
-				{plan && blockW > 0 && (
+				{/* The plan marginalia (owner, plan-placement round): the bare
+				    diagram in the band's right flank — boundaless, meet-fitted, part
+				    of the lesson's page rather than a floating widget. Mounted only
+				    while a question owns the band (its reserved height is the canvas);
+				    folding the dock fades + blurs it out of existence, so reading
+				    the transcript in full wipes the margin clean. Click → popup.
+				    Width (owner, resize round): the box shrinks continuously with
+				    the flank; below MARGIN_MIN_W it FADES (never pops away — no
+				    mid-question unmount), and widening past the floor fades it
+				    back in. */}
+				{(pending || pluginQuestion) && plan && (
 					<Hint label="Open the full plan" side="bottom">
 					<button
 						type="button"
 						data-testid="plan-marginalia"
-						aria-label="Open the full plan"
+						tabIndex={expanded && flankW >= MARGIN_MIN_W ? 0 : -1}
+						aria-hidden={!(expanded && flankW >= MARGIN_MIN_W)}
 						onClick={onOpenPlan}
-						style={{ left: dockLeft + dockW + MARGIN_GAP }}
-						className="pointer-events-auto absolute bottom-5 right-4 top-0 cursor-pointer"
+						style={{ left: marginLeft }}
+						className={`absolute bottom-5 right-4 top-0 cursor-pointer transition-[filter,opacity] duration-300 ease-out ${
+							expanded && flankW >= MARGIN_MIN_W
+								? "pointer-events-auto opacity-100 blur-0"
+								: "pointer-events-none opacity-0 blur-md"
+						}`}
 					>
 						{plan}
 					</button>

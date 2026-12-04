@@ -469,10 +469,7 @@ async function main() {
 
 		// 2. Popup (the live plan) on the hard titles, default + mono + big.
 		await openChat(page, origin, HARD_CHAT);
-		// The desktop miniature must open the full plan even in a chat with no pending question.
-		const miniature = await page.waitForSelector("[data-testid=plan-marginalia]", { visible: true });
-		assert.equal(await miniature.evaluate(el => getComputedStyle(el).opacity), "1");
-		await miniature.click();
+		await page.click("[data-testid=plan-chip]");
 		await page.waitForSelector("[data-testid=plan-popup] svg[aria-label='Plan diagram']");
 		for (const [name, stack, size] of [["default", null, null], ["JetBrains Mono", FONTS[1][1], null], ["JetBrains Mono", FONTS[1][1], "24px"]]) {
 			await setFont(page, stack, size);
