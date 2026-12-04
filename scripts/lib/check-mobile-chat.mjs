@@ -232,12 +232,24 @@ export async function checkMobileChat(page, predictionUrl, screenshot) {
 	await page.emulateMediaFeatures([]);
 
 	const scrollBy = distance => page.$eval("[role=log] > div", (el, value) => { el.scrollTop += value; }, distance);
-	async function checkPosition(button) {
+	async function checkFixedReadingPosition(button) {
 		const { frames, dockPositions } = await transition(button);
 		assert.ok(Math.max(...frames) - Math.min(...frames) <= 1, `paragraph moved during ${button}: ${frames.join(", ")}`);
 		assert.ok(Math.max(...dockPositions) - Math.min(...dockPositions) > 10, "dock still moves");
 	}
-	await checkPosition(reveal);
+	async function toggleCheck(button) {
+		const previousTop = await page.$eval(".lh-dock-block", el => el.getBoundingClientRect().top);
+		await page.tap(button);
+		await page.waitForFunction(previous => {
+			const transcript = document.querySelector("[role=log] > div");
+			const dock = document.querySelector(".lh-dock-block").getBoundingClientRect();
+			const spacer = document.querySelector('[data-testid="dock-spacer"]').getBoundingClientRect();
+			return Math.abs(dock.top - previous) > 10
+				&& Math.abs(spacer.height - dock.height - 24) <= 2
+				&& transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <= 2;
+		}, { timeout: 5000 }, previousTop);
+	}
+	await toggleCheck(reveal);
 	const optionType = await page.$eval('[data-question-options] [role="radio"] p', paragraph => {
 		const code = paragraph.querySelector("code");
 		const number = paragraph.querySelector(".lh-inline-number");
@@ -257,11 +269,11 @@ export async function checkMobileChat(page, predictionUrl, screenshot) {
 	assert.ok(optionType.codeHeight <= optionType.lineHeight, "inline code fits the answer line");
 	assert.ok(optionType.centerOffset <= 2, "the number and its answer text share the same line");
 	await scrollBy(100000);
-	await checkPosition(hide);
+	await toggleCheck(hide);
 	await scrollBy(-350);
-	await checkPosition('[data-testid="question-dock-bar"]');
-	await checkPosition(hide);
-	await checkPosition('[data-testid="question-dock-bar"]');
+	await toggleCheck('[data-testid="question-dock-bar"]');
+	await toggleCheck(hide);
+	await toggleCheck('[data-testid="question-dock-bar"]');
 
 	const transcript = "[role=log] > div";
 	const option = '[data-testid="question-dock"] [role="radio"]';
@@ -295,18 +307,17 @@ export async function checkMobileChat(page, predictionUrl, screenshot) {
 		await page.setRequestInterception(false);
 	}
 
-	// Predictions arrive expanded. Hide and reopen use the same reading
-	// position rule as a teach check without changing the arrival behavior.
+	// Predictions arrive expanded and keep their original mobile reading position.
 	await page.goto(predictionUrl, { waitUntil: "domcontentloaded" });
 	await page.waitForSelector(hide, { visible: true });
 	await page.waitForFunction(() => {
 		const el = document.querySelector("[role=log] > div");
 		return el && el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 2;
 	});
-	await checkPosition(hide);
+	await checkFixedReadingPosition(hide);
 	await scrollBy(-350);
-	await checkPosition('[data-testid="question-dock-bar"]');
-	await checkPosition(hide);
+	await checkFixedReadingPosition('[data-testid="question-dock-bar"]');
+	await checkFixedReadingPosition(hide);
 	return checkMobileSideQuestion(page, screenshot);
 }
 

@@ -108,7 +108,10 @@ try {
 	async function open(route) {
 		await page.goto(origin + route, { waitUntil: "domcontentloaded", timeout: 120000 });
 		await page.waitForSelector('[data-file-path-input]');
-		await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--lh-chat-max-width") !== "");
+		await page.waitForFunction(() => {
+			const entry = document.querySelector('[data-testid="settings-entry"]');
+			return entry && Object.keys(entry).some(key => key.startsWith("__reactFiber"));
+		});
 	}
 	async function select(mode) {
 		await page.evaluate(() => document.querySelector('[data-testid="settings-entry"]').click());
@@ -133,12 +136,18 @@ try {
 		const data = await page.evaluate(selector => {
 			const boxes = [...document.querySelectorAll(selector)].map(e => {
 				const r = e.getBoundingClientRect(), p = e.parentElement.getBoundingClientRect();
-				return { width: r.width, parent: p.width, center: r.x + r.width / 2, parentCenter: p.x + p.width / 2 };
+				const plan = e.parentElement.querySelector('[data-testid="plan-marginalia"]');
+				return { width: r.width, parent: p.width, center: r.x + r.width / 2, parentCenter: p.x + p.width / 2, right: r.right, planLeft: plan?.getBoundingClientRect().left };
 			});
 			return { boxes, body: document.documentElement.scrollWidth, viewport: innerWidth };
 		}, laneSelector);
 		assert.equal(data.boxes.length, route === "/" ? 1 : 2, route);
 		for (const box of data.boxes) {
+			if (box.planLeft !== undefined) {
+				assert.ok(box.width > box.parent / 3 && box.width <= widths[mode] + 1, JSON.stringify(box));
+				assert.ok(box.right < box.planLeft, "plan has its own space beside the dock");
+				continue;
+			}
 			assert.ok(Math.abs(box.width - Math.min(widths[mode], box.parent)) < 2, JSON.stringify({ mode, route, box }));
 			assert.ok(Math.abs(box.center - box.parentCenter) < 2, JSON.stringify(box));
 		}
@@ -155,8 +164,7 @@ try {
 			for (const mode of Object.keys(widths)) { await select(mode); await check(mode, route); }
 		}
 	}
-	// Same viewport, changing only the preference must move and hide the plan.
-	// At 1600px the plan fits beside Comfortable even with the 288px sidebar open.
+	// All three desktop widths keep the plan visible and accessible.
 	await page.setViewport({ width: 1600, height: 1000 });
 	await open("/chat/width_question");
 	const positions = [];
@@ -164,13 +172,11 @@ try {
 		await select(mode);
 		await page.waitForFunction(() => {
 			const e = document.querySelector('[data-testid="plan-marginalia"]');
-			const r = e.getBoundingClientRect();
-			return getComputedStyle(e).opacity === (r.width >= 220 ? "1" : "0");
+			return e && e.getBoundingClientRect().width > 0 && getComputedStyle(e).opacity === "1";
 		});
 		const plan = await page.$eval('[data-testid="plan-marginalia"]', e => ({ left: e.getBoundingClientRect().left, width: e.getBoundingClientRect().width, hidden: e.getAttribute("aria-hidden"), tab: e.tabIndex }));
-		assert.equal(plan.hidden, mode === "comfortable" ? "false" : "true");
-		assert.equal(plan.tab, mode === "comfortable" ? 0 : -1);
-		if (mode === "full") assert.equal(plan.width, 0);
+		assert.notEqual(plan.hidden, "true");
+		assert.equal(plan.tab, 0);
 		positions.push(plan.left);
 		await check(mode, "/chat/width_question");
 	}
