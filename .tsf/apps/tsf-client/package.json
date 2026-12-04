@@ -1,0 +1,30 @@
+{
+  "name": "tsf-client",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tiny Software Factory web client: generated views on the left, the agent on the right, settings for cron, traces, models, tools, prompt, extensions, theme and hotkeys",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit -p . && vite build",
+    "check": "vue-tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@lucide/vue": "1.61.0",
+    "@tsf/shared": "file:../shared",
+    "dompurify": "3.4.17",
+    "highlight.js": "11.12.0",
+    "marked": "18.1.1",
+    "vue": "3.5.44"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "6.0.10",
+    "typescript": "5.9.3",
+    "vite": "8.3.5",
+    "vue-tsc": "3.3.13"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

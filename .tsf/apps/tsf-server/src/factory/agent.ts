@@ -1,0 +1,383 @@
+// The factory agent: the harness's root conversation. Settings become its pi.agent (model, thinking, extensions, tools,
+// cwd), chat messages and cron prompts become submissions, and its live status feeds the top bar.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import {
+  AssistantEntry,
+  watchEvents,
+  type AgentEventStream,
+  type Conversation,
+  type EntryId,
+  type InputSubmissionDraft,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import {
+  PAGE_KIT_CSS,
+  THINKING_LEVELS,
+  TIER_OF,
+  describeCron,
+  messageText,
+  toPolicy,
+  type AgentInfo,
+  type CronJob,
+  type ExtensionInfo,
+  type ModelView,
+  type PromptInfo,
+  type PromptSection,
+  type SendBody,
+  type SendResult,
+  type Settings,
+  type Thinking,
+  type ToolInfo,
+  type WireMessage,
+} from "@tsf/shared";
+import { loadPrompt, nestHeadings, renderSections, renderTemplate, signatureOf, type DurableHarness } from "#durable";
+import { imagesDir } from "../images/index.ts";
+import { SECTION_FILES } from "../../harness_engineering/section.ts";
+import type { ExtensionEntry, FactoryDeps } from "./deps.ts";
+
+export const SYSTEM_PROMPT_FILE = "SYSTEM_PROMPT.md";
+
+/** The variables SYSTEM_PROMPT.md may use. */
+export function promptVars(deps: Pick<FactoryDeps, "config" | "settings">): Record<string, string> {
+  const cfg = deps.settings.get();
+  return {
+    factory_name: cfg.name,
+    workspace: cfg.workspace === "root" ? deps.config.paths.rootDir : deps.config.paths.tsfDir,
+    root_dir: deps.config.paths.rootDir,
+    tsf_dir: deps.config.paths.tsfDir,
+    time_zone: deps.config.timeZone,
+    page_kit_css: PAGE_KIT_CSS,
+  };
+}
+
+/** The nearest level the model accepts, preferring more thinking over less. */
+export function clampThinking(level: Thinking, allowed: readonly Thinking[]): Thinking {
+  if (!allowed.length || allowed.includes(level)) return level;
+  const at = THINKING_LEVELS.indexOf(level);
+  const ranked = [...allowed].sort((a, b) => {
+    const da = THINKING_LEVELS.indexOf(a) - at;
+    const db = THINKING_LEVELS.indexOf(b) - at;
+    return Math.abs(da) - Math.abs(db) || db - da;
+  });
+  return ranked[0];
+}
+
+export class AgentService {
+  private readonly deps: FactoryDeps;
+  private readonly durable: DurableHarness;
+  private readonly entries: readonly ExtensionEntry[];
+  readonly conversation: Conversation;
+  private events?: AgentEventStream;
+  private running = false;
+  private queued = 0;
+  private compacting = 0;
+  private contextTokens = 0;
+
+  constructor(deps: FactoryDeps, durable: DurableHarness, entries: readonly ExtensionEntry[], conversation: Conversation) {
+    this.deps = deps;
+    this.durable = durable;
+    this.entries = entries;
+    this.conversation = conversation;
+  }
+
+  get conversationId(): number {
+    return this.conversation.id as number;
+  }
+
+  private get ctx() {
+    return this.durable.ctx;
+  }
+
+  /** Follow the conversation's events for the status the top bar shows. */
+  async watch(): Promise<void> {
+    this.events = await watchEvents(this.durable.harness, this.conversation.id, this.ctx);
+    const s = this.events.snapshot;
+    this.running = !!s.run;
+    this.queued = s.inbox.length;
+    this.compacting = s.compactions.length;
+    for (const entry of s.entries) this.track(entry.kind, entry.model as readonly WireMessage[] | undefined);
+    if (!this.running) this.deps.traces.settle(this.conversationId);
+    this.events.start(async (events) => {
+      for (const e of events) {
+        if (e.type === "run_start") this.running = true;
+        else if (e.type === "run_end") {
+          this.running = false;
+          this.deps.traces.settle(this.conversationId);
+        } else if (e.type === "inbox_update") this.queued = e.items.length;
+        else if (e.type === "compaction_start") this.compacting++;
+        else if (e.type === "compaction_end") this.compacting = Math.max(0, this.compacting - 1);
+        else if (e.type === "message_end" || e.type === "entry_appended") this.track(e.entry.kind, e.entry.model as readonly WireMessage[] | undefined);
+        else if (e.type === "snapshot") {
+          this.running = !!e.run;
+          this.queued = e.inbox.length;
+          this.compacting = e.compactions.length;
+        } else continue;
+        this.deps.bus.changed();
+      }
+    });
+  }
+
+  private track(kind: string, model: readonly WireMessage[] | undefined) {
+    if (kind === "pi.compaction" || kind === "pi.reset") this.contextTokens = 0;
+    if (kind !== "pi.assistant") return;
+    const m = model?.find((x) => x.role === "assistant") as { usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }; stopReason?: string } | undefined;
+    if (m?.usage && m.stopReason !== "error") this.contextTokens = m.usage.input + m.usage.cacheRead + m.usage.cacheWrite + m.usage.output;
+  }
+
+  // ---------------------------------------------------------------- configuration
+
+  /** The stack row the settings pick, resolved against the catalog. */
+  model(settings = this.deps.settings.get()): ModelView {
+    const line = settings.models.stack.find((s) => s.grade === settings.agent.model) ?? settings.models.stack[0];
+    return this.modelView(line);
+  }
+
+  modelView(row: Settings["models"]["stack"][number]): ModelView {
+    const info = this.deps.catalog.info(row.model);
+    return {
+      ...row,
+      tier: TIER_OF[row.grade],
+      name: info?.name ?? row.model,
+      contextWindow: info?.contextWindow ?? 128_000,
+      vision: info?.vision ?? false,
+      reasoning: info?.reasoning ?? false,
+      cost: info?.cost ?? { input: 0, output: 0 },
+      thinkingLevels: info?.thinkingLevels ?? [...THINKING_LEVELS],
+      available: !!info,
+    };
+  }
+
+  window(): number {
+    return this.model().contextWindow;
+  }
+
+  compactionPolicy() {
+    const c = this.deps.settings.get().agent.compaction;
+    return toPolicy(this.window(), c, c.enabled);
+  }
+
+  /** Make the conversation's pi.agent match the settings: model, thinking, extensions, tools and working directory. */
+  async apply(settings = this.deps.settings.get()): Promise<void> {
+    await this.deps.catalog.ensure(settings.models.stack.map((s) => s.model));
+    const model = this.model(settings);
+    const extensions = this.entries.filter((e) => e.locked || !settings.agent.disabledExtensions.includes(e.extension.name)).map((e) => e.extension);
+    const off = extensions.flatMap((e) => (e.tools ?? []).filter((t) => settings.agent.disabledTools.includes(t.name))) as ToolRegistration[];
+    await this.conversation.configure(
+      {
+        model: this.deps.catalog.ref(model.model),
+        thinkingLevel: clampThinking(settings.agent.thinking, model.thinkingLevels),
+        extensions,
+        tools: off.length ? { remove: off } : null,
+        cwd: settings.workspace === "root" ? this.deps.config.paths.rootDir : this.deps.config.paths.tsfDir,
+      },
+      this.ctx,
+    );
+  }
+
+  tools(settings = this.deps.settings.get()): ToolInfo[] {
+    return this.entries.flatMap((e) => {
+      const on = e.locked || !settings.agent.disabledExtensions.includes(e.extension.name);
+      return (e.extension.tools ?? []).map((t) => ({
+        name: t.name,
+        extension: e.extension.name,
+        enabled: on && !settings.agent.disabledTools.includes(t.name),
+        description: t.description,
+        signature: signatureOf(t.parameters),
+        parameters: t.parameters,
+      }));
+    });
+  }
+
+  extensions(settings = this.deps.settings.get()): ExtensionInfo[] {
+    return this.entries.map((e) => ({
+      name: e.extension.name,
+      title: e.title,
+      description: e.description,
+      enabled: !!e.locked || !settings.agent.disabledExtensions.includes(e.extension.name),
+      tools: (e.extension.tools ?? []).map((t) => t.name),
+      ...(e.locked ? { locked: true } : {}),
+    }));
+  }
+
+  info(): AgentInfo {
+    const conf = this.deps.settings.get();
+    const model = this.model(conf);
+    const latest = this.running ? this.deps.traces.latest(this.conversationId) : undefined;
+    const activity = this.compacting
+      ? "Compacting context"
+      : latest
+        ? latest.source === "cron"
+          ? `Cron: ${latest.label}`
+          : latest.source === "page"
+            ? `Page: ${latest.label}`
+            : "Answering you"
+        : this.running
+          ? "Working"
+          : undefined;
+    const c = conf.agent.compaction;
+    return {
+      conversationId: this.conversationId,
+      status: this.compacting ? "compacting" : this.running ? "working" : "idle",
+      ...(activity ? { activity } : {}),
+      model,
+      thinking: clampThinking(conf.agent.thinking, model.thinkingLevels),
+      cwd: conf.workspace === "root" ? this.deps.config.paths.rootDir : this.deps.config.paths.tsfDir,
+      queued: this.queued,
+      context: { tokens: this.contextTokens, window: model.contextWindow, background: c.background, force: c.force, enabled: c.enabled },
+    };
+  }
+
+  // ---------------------------------------------------------------- messages
+
+  private agentsDir() {
+    return join(this.deps.config.promptsDir, "agents");
+  }
+
+  async send(body: SendBody): Promise<SendResult> {
+    const content = body.content?.trim() ?? "";
+    if (!content && !body.images?.length) throw new Error("content is empty");
+    const whenBusy = body.mode ?? this.deps.settings.get().agent.whenBusy;
+    const requestId = `chat:${body.requestId ?? crypto.randomUUID()}`;
+    let draft: InputSubmissionDraft = { type: "input", content, whenBusy, requestId };
+    if (body.images?.length && !body.pageId) {
+      // Images dropped on the message box: the model gets their paths to open with read, the transcript the words and images.
+      const dir = imagesDir(this.deps.config.paths.dataDir);
+      draft = {
+        type: "input",
+        content: loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_chat_images.md", {
+          text: nestHeadings(content),
+          images: body.images.map((file) => `\`${join(dir, file)}\``).join(", "),
+        }),
+        whenBusy,
+        requestId,
+        entry: { kind: "tsf.chat", data: { text: content, images: body.images } },
+      };
+    }
+    if (body.pageId) {
+      const title = this.deps.pages.get(body.pageId)?.title ?? body.pageId;
+      draft = {
+        type: "input",
+        content: loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_page_action.md", { title, page_id: body.pageId, text: content }),
+        whenBusy,
+        requestId,
+        entry: { kind: "tsf.page", data: { pageId: body.pageId, title, text: content } },
+      };
+    }
+    const submission = await this.conversation.submit(draft, this.ctx);
+    this.deps.log.info("agent.message", { submissionId: submission.id, whenBusy, page: body.pageId, chars: content.length });
+    return this.settled(submission.id as number, Math.min(Math.max(body.waitMs ?? 0, 0), 300_000));
+  }
+
+  /** The cron service's sender: the job's prompt, its headings nested one level, wrapped in USER_PROMPT_cron.md and
+   *  placed as a tsf.cron entry. The transcript keeps the prompt as written. */
+  async sendCron(job: CronJob, scheduledFor: number, requestId: string): Promise<{ submissionId: number; queued: boolean }> {
+    const time = new Date(scheduledFor).toLocaleString("en-US", { timeZone: this.deps.config.timeZone, dateStyle: "medium", timeStyle: "short" });
+    const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_cron.md", {
+      name: job.name,
+      description: describeCron(job.schedule),
+      time,
+      prompt: nestHeadings(job.prompt),
+    });
+    const submission = await this.conversation.submit(
+      { type: "input", content, whenBusy: "followUp", requestId, entry: { kind: "tsf.cron", data: { jobId: job.id, name: job.name, text: job.prompt, scheduledFor } } },
+      this.ctx,
+    );
+    const status = await submission.status(this.ctx);
+    return { submissionId: submission.id as number, queued: status.status === "queued" };
+  }
+
+  async settled(submissionId: number, waitMs: number, signal?: AbortSignal): Promise<SendResult> {
+    const { harness } = this.durable;
+    const submission = await harness.submission(submissionId as never, this.ctx);
+    if (!submission) throw new Error(`No submission ${submissionId}`);
+    let record = await submission.status(this.ctx);
+    if (waitMs > 0 && record.status !== "done" && record.status !== "unanswered") {
+      const stop = signal ? AbortSignal.any([AbortSignal.timeout(waitMs), signal]) : AbortSignal.timeout(waitMs);
+      const aborted = new Promise<undefined>((r) => stop.addEventListener("abort", () => r(undefined), { once: true }));
+      record = (await Promise.race([submission.wait(this.ctx), aborted])) ?? (await submission.status(this.ctx));
+    }
+    if (record.status === "done" && record.answer !== undefined) {
+      const entry = await harness.commit((tx) => tx.entry(AssistantEntry, record.answer as EntryId), this.ctx);
+      const text = (entry?.model ?? []).map((m) => messageText(m as WireMessage)).join("").trim();
+      return { submissionId, status: "done", answer: { entryId: record.answer as number, text } };
+    }
+    if (record.status === "unanswered") return { submissionId, status: "unanswered", reason: record.reason };
+    return { submissionId, status: record.status === "queued" ? "queued" : "pending" };
+  }
+
+  async abort(): Promise<void> {
+    await this.conversation.abort(this.ctx);
+    this.deps.traces.settle(this.conversationId);
+    this.deps.log.warn("agent.aborted", {});
+  }
+
+  async compact(instructions?: string): Promise<number> {
+    const taskId = await this.conversation.compact(instructions?.trim() || undefined, this.ctx);
+    this.deps.log.info("agent.compact", { taskId });
+    return taskId as number;
+  }
+
+  /** Start a new context. Earlier messages stay stored and searchable in traces. */
+  async reset(): Promise<void> {
+    await this.conversation.reset(undefined, this.ctx);
+    this.deps.log.info("agent.reset", {});
+  }
+
+  // ---------------------------------------------------------------- system prompt
+
+  promptFile(): string {
+    return join(this.agentsDir(), "factory", SYSTEM_PROMPT_FILE);
+  }
+
+  async prompt(): Promise<PromptInfo> {
+    const settings = this.deps.settings.get();
+    const cwd = settings.workspace === "root" ? this.deps.config.paths.rootDir : this.deps.config.paths.tsfDir;
+    const sections = await renderSections(this.durable.harness, this.conversation, new NodeExecutionEnv({ cwd }), this.ctx);
+    const owner = new Map<string, string>();
+    for (const error of this.entries) for (const s of error.extension.sections ?? []) owner.set(s.key, error.title);
+    const tsfDir = this.deps.config.paths.tsfDir;
+    const origin = (key: string) => {
+      const file = SECTION_FILES.get(key);
+      return file ? relative(tsfDir, file) : "harness_engineering";
+    };
+    const rendered = sections.map((s) => s.text).join("\n\n");
+    // Attribution: SYSTEM_PROMPT.md and snippets are the engineer's own text; everything else comes from an extension.
+    // The snippets section is one block in the prompt and one row per enabled snippet here.
+    const result: PromptSection[] = sections.flatMap((s): PromptSection[] => {
+      if (s.key === "factory") return [{ key: s.key, kind: "custom", source: "System prompt", origin: origin(s.key), text: s.text }];
+      if (s.key === "snippets")
+        return settings.snippets
+          .filter((snip) => snip.enabled)
+          .map((snip) => ({
+            key: `snippet:${snip.id}`,
+            kind: "custom" as const,
+            source: `Snippet: ${snip.title}`,
+            origin: `settings.json snippets ${snip.id}`,
+            text: renderTemplate(snip.text, promptVars(this.deps), `Snippet ${snip.id}`).trim(),
+          }));
+      return [{ key: s.key, kind: "extension", source: owner.get(s.key) ?? s.key, origin: origin(s.key), text: s.text }];
+    });
+    return {
+      path: this.promptFile(),
+      template: readFileSync(this.promptFile(), "utf8"),
+      rendered,
+      sections: result,
+      tokens: Math.round(rendered.length / 4),
+    };
+  }
+
+  /** Replace SYSTEM_PROMPT.md. It must render with the known variables; it applies from the next request. */
+  writePrompt(template: string): void {
+    if (!template.trim()) throw new Error("The system prompt cannot be empty.");
+    renderTemplate(template, promptVars(this.deps), SYSTEM_PROMPT_FILE);
+    writeFileSync(this.promptFile(), template.endsWith("\n") ? template : `${template}\n`);
+    this.deps.log.info("agent.prompt_written", { chars: template.length });
+    this.deps.bus.changed();
+  }
+
+  async close(): Promise<void> {
+    await this.events?.stop();
+  }
+}

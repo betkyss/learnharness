@@ -1,0 +1,365 @@
+// The client's one store: the stream connection, factory state, the agent transcript, page html, layout and toasts.
+// Every action goes through the same HTTP API the CLI and the agent's tools use.
+import { reactive, shallowRef, watch } from "vue";
+import {
+  AgentModel,
+  TsfClient,
+  TsfError,
+  newRequestId,
+  themeById,
+  themeCss,
+  type AgentViewState,
+  type CronJob,
+  type CustomTheme,
+  type FactoryState,
+  type Frame,
+  type Page,
+  type Panel,
+  type PromptInfo,
+  type SettingsPatch,
+  type Snippet,
+  type TraceDetail,
+  type TracesPage,
+  type TracesQuery,
+  type UiCommand,
+  type UploadResult,
+  type WhenBusy,
+} from "@tsf/shared";
+
+export const api = new TsfClient("");
+
+export type Connection = "connecting" | "live" | "offline" | "locked";
+export type SettingsTab = "agent" | "context" | "cron" | "traces" | "models" | "tools" | "prompt" | "extensions" | "theme" | "animations" | "navBars" | "hotkeys";
+
+/** A question for ConfirmDialog.vue. `danger` marks an action that deletes something. */
+export interface Ask {
+  title: string;
+  message: string;
+  /** The action button's label, such as "Delete". */
+  confirm: string;
+  danger?: boolean;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone: "info" | "ok" | "warn" | "bad";
+}
+
+/** The list and the agent start at the same width: 460px, narrower when the window would leave the page under 320px. */
+const SIDE_WIDTH = Math.round(Math.min(460, Math.max(240, (innerWidth - 320) / 2)));
+
+/** The panels this browser last showed. At least one shows; anything unreadable shows all three. */
+function savedLayout(): Record<Panel, boolean> {
+  try {
+    const v = JSON.parse(localStorage.getItem("tsf.layout") ?? "null") as Partial<Record<Panel, unknown>> | null;
+    const layout = { list: v?.list !== false, page: v?.page !== false, agent: v?.agent !== false };
+    if (layout.list || layout.page || layout.agent) return layout;
+  } catch {}
+  return { list: true, page: true, agent: true };
+}
+
+export const ui = reactive({
+  connection: "connecting" as Connection,
+  /** Which panels show, kept in this browser. At least one does: hiding the last one keeps it. The list alone fills the screen. */
+  layout: savedLayout(),
+  agentWidth: Number(localStorage.getItem("tsf.agentWidth")) || SIDE_WIDTH,
+  listWidth: Number(localStorage.getItem("tsf.listWidth")) || SIDE_WIDTH,
+  activePage: (localStorage.getItem("tsf.activePage") || null) as string | null,
+  /** Folders open in the list. */
+  openFolders: JSON.parse(localStorage.getItem("tsf.openFolders") || "[]") as string[],
+  settings: { open: false, tab: "agent" as SettingsTab },
+  /** A hotkey dialog is listening for a combo: global hotkeys pause. */
+  capturing: false,
+  composerFocus: 0,
+  toasts: [] as Toast[],
+  /** The open confirm dialog, if any. */
+  ask: null as (Ask & { resolve: (ok: boolean) => void }) | null,
+  /** Goes up when the New folder nav item is pressed: the list starts naming a new folder. */
+  newFolder: 0,
+  /** Pages that changed while someone looked elsewhere. */
+  updated: [] as string[],
+});
+
+export const factory = shallowRef<FactoryState | null>(null);
+const model = new AgentModel();
+export const agent = shallowRef<AgentViewState>({ ...model.state });
+export const pages = reactive(new Map<string, Page>());
+
+/** Water drop: how many times each panel has updated. A header ripples when its count goes up (Settings > Animations). */
+export const pulses = reactive({ list: 0, page: 0, agent: 0 } as Record<Panel, number>);
+/** The list's shape: folders and pages with their titles, places and order. */
+const treeShape = (s: FactoryState) =>
+  JSON.stringify([s.folders.map((f) => [f.id, f.title, f.parent, f.position]), s.pages.map((p) => [p.id, p.title, p.folder, p.position])]);
+/** Messages in the conversation: every user turn and every finished reply with text. */
+const spoken = (s: AgentViewState) =>
+  s.items.filter((i) => i.kind === "user" || (i.kind === "assistant" && !i.streaming && i.blocks.some((b) => b.type === "text"))).length;
+// The open page ripples when its html or title changes, not when another page opens.
+watch(
+  () => [ui.activePage, ui.activePage ? pages.get(ui.activePage)?.version : undefined, ui.activePage ? pages.get(ui.activePage)?.title : undefined] as const,
+  ([id, version, title], [oldId, oldVersion, oldTitle]) => {
+    if (id && id === oldId && oldVersion !== undefined && (version !== oldVersion || title !== oldTitle)) pulses.page++;
+  },
+);
+
+// ------------------------------------------------------------------ toasts and errors
+
+let toastId = 0;
+export function toast(text: string, tone: Toast["tone"] = "info", ms = 3600) {
+  const id = ++toastId;
+  ui.toasts.push({ id, text, tone });
+  if (ui.toasts.length > 4) ui.toasts.shift();
+  setTimeout(() => {
+    const i = ui.toasts.findIndex((t) => t.id === id);
+    if (i >= 0) ui.toasts.splice(i, 1);
+  }, ms);
+}
+
+/** Run an API call; on failure show the server's message and resolve undefined. */
+export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof TsfError && error.status === 401) ui.connection = "locked";
+    toast(error instanceof Error ? error.message : String(error), "bad", 6000);
+    return undefined;
+  }
+}
+
+// ------------------------------------------------------------------ theme
+
+watch(
+  () => [factory.value?.settings.theme, factory.value?.settings.customThemes] as const,
+  ([id, custom]) => {
+    const theme = themeById(id, custom ?? []);
+    document.documentElement.setAttribute("style", themeCss(theme));
+    document.documentElement.dataset.theme = theme.id;
+  },
+  { immediate: true, deep: true },
+);
+
+watch(
+  () => ui.activePage,
+  (id) => {
+    localStorage.setItem("tsf.activePage", id ?? "");
+    ui.updated = ui.updated.filter((p) => p !== id);
+  },
+);
+watch(
+  () => ({ ...ui.layout }),
+  (layout) => localStorage.setItem("tsf.layout", JSON.stringify(layout)),
+);
+watch(
+  () => [...ui.openFolders],
+  (ids) => localStorage.setItem("tsf.openFolders", JSON.stringify(ids)),
+);
+watch(
+  () => ui.agentWidth,
+  (w) => localStorage.setItem("tsf.agentWidth", String(Math.round(w))),
+);
+watch(
+  () => ui.listWidth,
+  (w) => localStorage.setItem("tsf.listWidth", String(Math.round(w))),
+);
+
+// ------------------------------------------------------------------ the stream
+
+/** Every page in list order: folders first and depth first, then the pages at each level. */
+export function pagesInOrder(state: FactoryState | null): string[] {
+  if (!state) return [];
+  const walk = (parent: string | null): string[] => [
+    ...state.folders.filter((f) => f.parent === parent).flatMap((f) => walk(f.id)),
+    ...state.pages.filter((p) => p.folder === parent).map((p) => p.id),
+  ];
+  return walk(null);
+}
+
+async function syncPages(state: FactoryState) {
+  const ids = new Set(state.pages.map((p) => p.id));
+  for (const id of [...pages.keys()]) if (!ids.has(id)) pages.delete(id);
+  for (const meta of state.pages) {
+    const have = pages.get(meta.id);
+    if (have && have.version >= meta.version) {
+      if (have.title !== meta.title || have.folder !== meta.folder) pages.set(meta.id, { ...have, ...meta });
+      continue;
+    }
+    const page = await attempt(() => api.call<Page>("pageGet", { params: { id: meta.id } }));
+    if (page) pages.set(page.id, page);
+  }
+  // Nothing opens on its own: the center starts on its empty state. A deleted open page hands over to the first one.
+  if (ui.activePage && !ids.has(ui.activePage)) ui.activePage = pagesInOrder(state)[0] ?? null;
+}
+
+/** Open a folder and every folder above it in the list. */
+function openFolder(id: string | null | undefined) {
+  while (id) {
+    if (!ui.openFolders.includes(id)) ui.openFolders.push(id);
+    id = factory.value?.folders.find((f) => f.id === id)?.parent;
+  }
+}
+
+/** Ask before something that cannot be undone, in the factory's own dialog. Resolves true when confirmed. */
+export function ask(question: Ask): Promise<boolean> {
+  ui.ask?.resolve(false);
+  return new Promise((resolve) => (ui.ask = { ...question, resolve }));
+}
+
+/** The New folder nav item: open the list and start naming a folder there. */
+export function requestNewFolder() {
+  ui.layout.list = true;
+  ui.newFolder++;
+}
+
+/** Unfocus: close the open page. */
+export function closePage() {
+  ui.activePage = null;
+}
+
+/** Show a page in the center, with its folders open in the list. */
+export function openPage(id: string) {
+  ui.activePage = id;
+  ui.layout.page = true;
+  openFolder(factory.value?.pages.find((p) => p.id === id)?.folder);
+}
+
+function command(c: UiCommand) {
+  if (c.action === "focus") {
+    if (factory.value?.folders.some((f) => f.id === c.id)) {
+      openFolder(c.id);
+      ui.layout.list = true;
+    } else openPage(c.id);
+  }
+  else if (c.action === "unfocus") closePage();
+  else if (c.action === "layout") showPanels(c.panels);
+  else if (c.action === "toast") toast(c.text, c.tone ?? "info");
+  else if (c.action === "settings") openSettings((c.tab as SettingsTab) ?? "agent");
+}
+
+function apply(frame: Frame) {
+  if (frame.type === "hello") {
+    if (model.conversationId !== frame.conversationId) {
+      model.clear();
+      model.conversationId = frame.conversationId;
+    }
+  } else if (frame.type === "agent.snapshot" || frame.type === "agent.batch") {
+    const before = spoken(agent.value);
+    if (model.apply(frame)) agent.value = { ...model.state };
+    if (frame.type === "agent.batch" && spoken(agent.value) > before) pulses.agent++;
+  } else if (frame.type === "state") {
+    if (factory.value && treeShape(factory.value) !== treeShape(frame.state)) pulses.list++;
+    factory.value = frame.state;
+    void syncPages(frame.state);
+  } else if (frame.type === "page") {
+    pages.set(frame.page.id, frame.page);
+    if (frame.page.id !== ui.activePage && !ui.updated.includes(frame.page.id)) ui.updated.push(frame.page.id);
+  } else if (frame.type === "page.deleted") {
+    pages.delete(frame.id);
+  } else if (frame.type === "ui") command(frame.command);
+}
+
+let controller: AbortController | undefined;
+
+export async function connect(): Promise<void> {
+  controller?.abort();
+  const mine = new AbortController();
+  controller = mine;
+  let delay = 500;
+  while (!mine.signal.aborted) {
+    ui.connection = ui.connection === "live" ? "offline" : ui.connection === "locked" ? "connecting" : ui.connection;
+    try {
+      for await (const frame of api.stream(mine.signal)) {
+        if (ui.connection !== "live") ui.connection = "live";
+        delay = 500;
+        apply(frame);
+      }
+    } catch (error) {
+      if (mine.signal.aborted) return;
+      if (error instanceof TsfError && error.status === 401) {
+        ui.connection = "locked";
+        return;
+      }
+    }
+    ui.connection = "offline";
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay * 2, 8000);
+  }
+}
+
+export async function login(token: string): Promise<boolean> {
+  const res = await fetch("/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
+  if (!res.ok) return false;
+  void connect();
+  return true;
+}
+
+// ------------------------------------------------------------------ actions
+
+export function openSettings(tab: SettingsTab = ui.settings.tab) {
+  ui.settings.tab = tab;
+  ui.settings.open = true;
+}
+
+/** Show exactly these panels. With none, the agent shows. */
+export function showPanels(panels: Panel[]) {
+  for (const panel of ["list", "page", "agent"] as const) ui.layout[panel] = panels.includes(panel);
+  if (!ui.layout.list && !ui.layout.page && !ui.layout.agent) ui.layout.agent = true;
+}
+
+/** `[`, `\` and `]`: open or close the list, the page or the agent. */
+export function togglePanel(panel: Panel) {
+  ui.layout[panel] = !ui.layout[panel];
+  if (!ui.layout.list && !ui.layout.page && !ui.layout.agent) ui.layout[panel] = true;
+}
+
+export const send = (content: string, mode?: WhenBusy, pageId?: string, images?: string[]) =>
+  attempt(() => api.call("send", { body: { content, mode, pageId, images, requestId: newRequestId() } }));
+
+/** Save an image dropped on the message box on the server, ready to attach to the next message. */
+export async function uploadImage(file: File): Promise<UploadResult | undefined> {
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return attempt(() => api.call<UploadResult>("upload", { body: { data } }));
+}
+
+export const abort = () => attempt(() => api.call("abort"));
+export const compact = () => attempt(() => api.call<{ taskId: number }>("compact", { body: {} }));
+export const resetContext = () => attempt(() => api.call("reset"));
+
+export const patchSettings = (patch: SettingsPatch) => attempt(() => api.call("settingsPatch", { body: patch }));
+export const setTool = (name: string, enabled: boolean) => attempt(() => api.call("toolSet", { params: { name }, body: { enabled } }));
+export const setExtension = (name: string, enabled: boolean) =>
+  attempt(() => api.call("extensionSet", { params: { name }, body: { enabled } }));
+
+export const createCron = (job: Omit<CronJob, "id"> & { id?: string }) => attempt(() => api.call<CronJob>("cronCreate", { body: job }));
+export const updateCron = (id: string, change: Partial<CronJob>) => attempt(() => api.call<CronJob>("cronUpdate", { params: { id }, body: change }));
+export const deleteCron = (id: string) => attempt(() => api.call("cronDelete", { params: { id } }));
+export const runCron = (id: string) => attempt(() => api.call("cronRun", { params: { id } }));
+
+export const renamePage = (id: string, title: string) => attempt(() => api.call("pageUpdate", { params: { id }, body: { title } }));
+export const movePage = (id: string, folder: string | null) => attempt(() => api.call("pageUpdate", { params: { id }, body: { folder } }));
+export const deletePage = (id: string) => attempt(() => api.call("pageDelete", { params: { id } }));
+export const createFolder = (title: string) => attempt(() => api.call("folderCreate", { body: { title } }));
+export const renameFolder = (id: string, title: string) => attempt(() => api.call("folderUpdate", { params: { id }, body: { title } }));
+export const moveFolder = (id: string, parent: string | null) => attempt(() => api.call("folderUpdate", { params: { id }, body: { parent } }));
+export const deleteFolder = (id: string) => attempt(() => api.call("folderDelete", { params: { id } }));
+
+export const createSnippet = (snippet: { title: string; text: string; enabled: boolean }) =>
+  attempt(() => api.call<Snippet>("snippetCreate", { body: snippet }));
+export const updateSnippet = (id: string, change: Partial<Snippet>) => attempt(() => api.call<Snippet>("snippetUpdate", { params: { id }, body: change }));
+export const deleteSnippet = (id: string) => attempt(() => api.call("snippetDelete", { params: { id } }));
+
+export const createTheme = (theme: Partial<CustomTheme> & { name: string; apply?: boolean }) =>
+  attempt(() => api.call<CustomTheme>("themeCreate", { body: theme }));
+export const updateTheme = (id: string, change: Partial<CustomTheme>) => attempt(() => api.call<CustomTheme>("themeUpdate", { params: { id }, body: change }));
+export const deleteTheme = (id: string) => attempt(() => api.call("themeDelete", { params: { id } }));
+
+export const getPrompt = () => attempt(() => api.call<PromptInfo>("promptGet"));
+export const setPrompt = (template: string) => attempt(() => api.call<PromptInfo>("promptSet", { body: { template } }));
+
+export const getTraces = (query: TracesQuery) =>
+  attempt(() => api.call<TracesPage>("traces", { query: query as Record<string, string | number | undefined> }));
+export const getTrace = (id: number) => attempt(() => api.call<TraceDetail>("trace", { params: { id } }));
