@@ -17,7 +17,7 @@
 
 import { useSyncExternalStore } from "react";
 import { activeProblemOf, pendingPluginQuestionOf, pendingQuestionOf } from "@/src/core";
-import type { ChatListItem, ChatSettings, LhMessage, Phase3, PlanTree, SessionPricing, UserSettings } from "@/src/core";
+import type { ChatListItem, ChatSettings, LhMessage, Phase3, PlanTree, SessionPricing, SourceDirectory, UserSettings } from "@/src/core";
 
 const STORAGE_PREFIX = "lh:swr:v1:";
 const MAX_STORAGE_ENTRY_CHARS = 192_000;
@@ -263,6 +263,7 @@ export const SWR_KEYS = {
 	customProvider: "api:custom-provider",
 	models: "api:models",
 	chats: "api:chats",
+	sourceDirectory: "api:graph:sources",
 	graph: "api:graph",
 	graphRenderSettings: "api:graph:render-settings",
 	graphCosts: "api:graph:costs",
@@ -279,6 +280,14 @@ const emptyChatList = () => undefined;
 
 export function useCachedChatList() {
 	return useSyncExternalStore(subscribeChatList, readChatList, emptyChatList);
+}
+
+const subscribeSourceDirectory = (notify: () => void) => subscribeSwr(SWR_KEYS.sourceDirectory, notify);
+const readSourceDirectory = () => getSwrData<SourceDirectory>(SWR_KEYS.sourceDirectory);
+const emptySourceDirectory = () => undefined;
+
+export function useCachedSourceDirectory() {
+	return useSyncExternalStore(subscribeSourceDirectory, readSourceDirectory, emptySourceDirectory);
 }
 
 export interface SettingsApiPayload {

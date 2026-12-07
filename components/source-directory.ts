@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OrganizationAction, SourceDirectory } from "@/src/core";
+import { setSwrData, SWR_KEYS, useCachedSourceDirectory } from "@/components/client-swr";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 
 /**
@@ -10,11 +11,17 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
  * graph's folder filter use this; Chains keeps its own established reader
  * over the same route. Operation-based writes only — never whole-state.
  *
- * A failed read leaves `directory` undefined: callers fall back to their
- * folder-less presentation instead of failing.
+ * Cached in the shared SWR store (memory + sessionStorage) so reopening the
+ * sidebar or navigating across routes renders chats inside their folders on
+ * the very first frame without flashing a flat ungrouped list.
+ *
+ * A failed read still marks `settled = true` while leaving `directory`
+ * undefined (when uncached): callers fall back to their folder-less
+ * presentation instead of failing or getting stuck loading.
  */
 export function useSourceDirectory(enabled: boolean) {
-	const [directory, setDirectory] = useState<SourceDirectory>();
+	const directory = useCachedSourceDirectory();
+	const [readSettled, setReadSettled] = useState(false);
 	const [failure, setFailure] = useState("");
 	const version = useRef(0);
 	const request = useRef<AbortController | null>(null);
@@ -29,10 +36,16 @@ export function useSourceDirectory(enabled: boolean) {
 			const response = await fetch("/api/graph/sources", { cache: "no-store", signal: controller.signal });
 			if (!response.ok) throw new Error("Could not read folders.");
 			const body = await response.json() as SourceDirectory;
-			if (!controller.signal.aborted && current === version.current) setDirectory(body);
+			if (!controller.signal.aborted && current === version.current) {
+				setSwrData(SWR_KEYS.sourceDirectory, body);
+			}
 		} catch {
 			// Keep the last good organization; a transient failure must not
 			// collapse the list into a different shape.
+		} finally {
+			if (!controller.signal.aborted && current === version.current) {
+				setReadSettled(true);
+			}
 		}
 	}, []);
 
@@ -70,5 +83,12 @@ export function useSourceDirectory(enabled: boolean) {
 		return operation;
 	}, [read]);
 
-	return { directory, failure, clearFailure: () => setFailure(""), reportFailure: setFailure, change };
+	return {
+		directory,
+		settled: Boolean(directory) || readSettled,
+		failure,
+		clearFailure: () => setFailure(""),
+		reportFailure: setFailure,
+		change,
+	};
 }

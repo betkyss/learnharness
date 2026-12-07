@@ -11,8 +11,8 @@ import { AppearanceProvider } from "@/components/settings/appearance";
 import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { VisualViewportSync } from "@/components/visual-viewport";
-import { effectiveColors } from "@/src/core";
-import { readThemeBoot, isIPhoneAppearance } from "@/src/server";
+import { effectiveColors, type SourceOrganization } from "@/src/core";
+import { readThemeBoot, isIPhoneAppearance, stores } from "@/src/server";
 
 // System sans-serif is the default. Keep bundled fonts for code and saved choices.
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
@@ -52,6 +52,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	await connection();
 	const phone = isIPhoneAppearance(await headers());
 	const { appearance, theme, vars } = readThemeBoot(phone);
+	let initialOrganization: SourceOrganization | undefined;
+	try {
+		initialOrganization = stores.sourceOrganizationStore.read();
+	} catch {
+		initialOrganization = undefined;
+	}
 	return (
 		<html
 			lang="en"
@@ -66,7 +72,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			<ServerEventsProvider>
 				<PluginsProvider>
 					<AppearanceProvider phone={phone} initialAppearance={appearance} initialTheme={theme}>
-						<SidebarProvider>
+						<SidebarProvider initialOrganization={initialOrganization}>
 							<ActivityProvider>
 								<AppShell>{children}</AppShell>
 							</ActivityProvider>

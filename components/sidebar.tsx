@@ -18,7 +18,7 @@ import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { buildSessionTree, flattenSessionTree, folderDeletionScope, placementOf, type FolderDeletionScope, type SessionTreeNode } from "@/src/core";
+import { buildSessionTree, flattenSessionTree, folderDeletionScope, placementOf, type FolderDeletionScope, type SessionTreeNode, type SourceOrganization } from "@/src/core";
 import { useSourceDirectory } from "@/components/source-directory";
 import { NewFolderRow, SidebarFolderRow, SidebarFolderRule, SIDEBAR_COMPACT_ROW, sidebarNameFont, sidebarRail, sidebarRowBox, useOpenFolders, useSidebarDrop } from "@/components/sidebar-folders";
 import { useAppearance } from "@/components/settings/appearance";
@@ -115,7 +115,7 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; toggle: () => void; overlay: boolean; openOverlay: () => void; close: () => void }>({
+const SidebarContext = createContext<{ open: boolean; toggle: () => void; overlay: boolean; openOverlay: () => void; close: () => void; initialOrganization?: SourceOrganization }>({
  overlay: false, openOverlay: () => {}, close: () => {},
 	open: false,
 	toggle: () => {},
@@ -151,7 +151,7 @@ export function useSidebar() {
 	return useContext(SidebarContext);
 }
 
-export function SidebarProvider({ children }: { children: React.ReactNode }) {
+export function SidebarProvider({ children, initialOrganization }: { children: React.ReactNode; initialOrganization?: SourceOrganization }) {
 	useEffect(() => {
 		const bridge = window.lh?.chatgpt;
 		if (!bridge) return;
@@ -254,7 +254,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: narrow ? (!IS_ELECTRON && drawerOpen) : open, toggle, overlay: narrow && !IS_ELECTRON, openOverlay: () => setDrawerOpen(true), close: () => setDrawerOpen(false) }}>
+		<SidebarContext.Provider value={{ open: narrow ? (!IS_ELECTRON && drawerOpen) : open, toggle, overlay: narrow && !IS_ELECTRON, openOverlay: () => setDrawerOpen(true), close: () => setDrawerOpen(false), initialOrganization }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("lh-app-root flex h-[var(--vvh,var(--lh-app-height,100dvh))]", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform,translate]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -524,10 +524,23 @@ function setChats(value: ChatListItem[] | ((previous: ChatListItem[] | null) => 
 	if (next && next !== previous) setSwrData(SWR_KEYS.chats, next);
 }
 
+/** Pure guard: never flash a flat unfoldered session list while the initial
+ *  folder hierarchy is still loading. Once an organization is known (SSR seed,
+ *  SWR cache, or live fetch) — or the initial read settles on failure — render
+ *  the session tree immediately. */
+export function canRenderSessionTree(opts: {
+	chats: readonly ChatListItem[] | null | undefined;
+	organization: SourceOrganization | undefined;
+	foldersSettled: boolean;
+}): boolean {
+	if (!opts.chats) return false;
+	return Boolean(opts.organization) || opts.foldersSettled;
+}
+
 function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem) => void }) {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, toggle, overlay, close } = useSidebar();
+	const { open, toggle, overlay, close, initialOrganization } = useSidebar();
 	const chats = useCachedChatList() ?? null;
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -558,8 +571,8 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 	 * titles only, and each tree level ranks by match while searching.
 	 * Outside search every level orders by recent activity. Any active
 	 * filter or search hides folders without matches. */
-	const { directory, failure: folderFailure, clearFailure: clearFolderFailure, reportFailure: reportFolderFailure, change: changeFolders } = useSourceDirectory(open);
-	const organization = directory?.organization;
+	const { directory, settled: foldersSettled, failure: folderFailure, clearFailure: clearFolderFailure, reportFailure: reportFolderFailure, change: changeFolders } = useSourceDirectory(open);
+	const organization = directory?.organization ?? initialOrganization;
 	const { openFolders, setOpen: setFolderOpen } = useOpenFolders();
 	const searching = query.trim() !== "";
 	// Search shows every folder open; collapsing one there affects only that
@@ -579,10 +592,10 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 		setFolderOpen(id, !openFolders.has(id));
 	}, [searching, query, openFolders, setFolderOpen]);
 	const tree = useMemo(() => {
-		if (!chats) return null;
+		if (!canRenderSessionTree({ chats, organization, foldersSettled })) return null;
 		const include = kindFilter === "all" ? undefined : (c: ChatListItem) => (c.kind ?? "teach") === kindFilter;
-		return buildSessionTree(chats, organization, { query, include });
-	}, [chats, kindFilter, organization, query]);
+		return buildSessionTree(chats!, organization, { query, include });
+	}, [chats, foldersSettled, kindFilter, organization, query]);
 	const rows = useMemo(() => tree && flattenSessionTree(tree, isFolderOpen), [tree, isFolderOpen]);
 	// The keyboard walk follows the visible session rows in tree order.
 	const shown = useMemo(() => rows?.flatMap((r) => r.type === "session" ? [r.session] : []) ?? null, [rows]);
