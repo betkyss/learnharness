@@ -22,7 +22,10 @@ const validStamp = (s: Stamp) => s && [s.epoch, s.authorityRevision, s.revision]
 function desktopIPCConnected(): boolean {
  return process.env.LH_DESKTOP_SERVER === "1" && (process.env.LH_DESKTOP_API_SECRET?.length ?? 0) >= 64 && typeof process.send === "function" && process.connected === true;
 }
-function runtimeConnected(): boolean { return desktopIPCConnected() || webSubscriptionsEnabled(); }
+export function subscriptionTransportMode(): "desktop" | "web" | "none" {
+ return desktopIPCConnected() ? "desktop" : webSubscriptionsEnabled() ? "web" : "none";
+}
+function runtimeConnected(): boolean { return subscriptionTransportMode() !== "none"; }
 function bridge(): BridgeState {
  const global = globalThis as typeof globalThis & { [key]?: BridgeState };
  if (!global[key]) {

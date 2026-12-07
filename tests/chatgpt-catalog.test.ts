@@ -101,23 +101,41 @@ test("PERF-4: refreshConnectionCatalog serves fresh TTL hits without IPC, revali
  assert.equal(pending.length, beforeCount + 1, "within TTL must return immediately without new IPC");
 
  // Stale-while-revalidate window: returns immediately AND kicks off one background refresh
+ // Background SWR revalidation must notify catalog readers even when the caller passed notifyCatalogReaders: false.
  clock += 60_000; // age = 75s (>60s, <300s)
- await refreshConnectionCatalog("chatgpt", { now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000 });
+ await refreshConnectionCatalog("chatgpt", { now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000, notifyCatalogReaders: false });
  assert.equal(pending.length, beforeCount + 2, "stale window must trigger background refresh");
  const bgReq = pending.at(-1);
+ assert.equal(bgReq.notifyCatalogReaders, true, "background SWR revalidation must notify catalog readers");
  // Concurrent call while background refresh is in flight coalesces instead of duplicating IPC
- await refreshConnectionCatalog("chatgpt", { now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000 });
+ await refreshConnectionCatalog("chatgpt", { now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000, notifyCatalogReaders: false });
  assert.equal(pending.length, beforeCount + 2);
  reply(bgReq, { ...value("B", 11, "B", 3), models: [{ id: model.id, name: "Revalidated Model" }] });
  await new Promise((r) => setTimeout(r, 10));
  assert.equal(chatGPTModels()[0]?.name, "Revalidated Model");
 
  // Explicit force (?refresh=1) bypasses fresh TTL
- const forced = refreshConnectionCatalog("chatgpt", { force: true, now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000 });
+ const forced = refreshConnectionCatalog("chatgpt", { force: true, now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000, notifyCatalogReaders: false });
  assert.equal(pending.length, beforeCount + 3, "force refresh must bypass cache");
+ assert.equal(pending.at(-1).notifyCatalogReaders, false, "synchronous force refresh preserves caller notifyCatalogReaders");
  reply(pending.at(-1), { ...value("B", 12, "B", 3), models: [{ id: model.id, name: "Forced Model" }] });
  await forced;
  assert.equal(chatGPTModels()[0]?.name, "Forced Model");
+
+ // Disconnected-but-available desktop state still serves within TTL (no repeated IPC for API-key-only users)
+ invalidateConnectionCatalogCache();
+ const disconnectedBefore = pending.length;
+ const disconnected = refreshConnectionCatalog("chatgpt", { now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000 });
+ assert.equal(pending.length, disconnectedBefore + 1);
+ reply(pending.at(-1), {
+  epoch: 2, authorityRevision: 3, revision: 13,
+  status: { available: true, pending: false, allowBackgroundUse: true, activeId: null, accounts: [], error: null },
+  accountId: null, models: [],
+ });
+ await disconnected;
+ clock += 15_000;
+ await refreshConnectionCatalog("chatgpt", { now: () => clock, freshTtlMs: 60_000, staleTtlMs: 300_000 });
+ assert.equal(pending.length, disconnectedBefore + 1, "disconnected desktop state must stay cached within TTL");
 });
 
 test("bundled GPT-6.2 Sol and Astra are selectable only when the ChatGPT account offers them", async () => {

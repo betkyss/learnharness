@@ -507,7 +507,9 @@ test("compaction, side-chat, and background plugin inference succeed on Antigrav
 test("extraction reports a clear Antigravity stage-unavailable message and warms a cold Antigravity catalog in prepareStages", async () => {
 	const { ExtractionStageUnavailableError, formatExtractionError } = await import("../src/agent/subagents/extraction.ts");
 	const err = new ExtractionStageUnavailableError("extractor", "antigravity");
-	assert.match(formatExtractionError(err), /Antigravity.*Settings → Providers/);
+	const formatted = formatExtractionError(err);
+	assert.match(formatted, /Antigravity.*Providers/);
+	assert.match(formatted, /No API-key fallback was used\./);
 
 	// Simulate a cold process with Antigravity enabled on disk before the first catalog discovery.
 	await connectFixture(true);

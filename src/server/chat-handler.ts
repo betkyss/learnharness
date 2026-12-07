@@ -48,7 +48,6 @@ import {
 } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, ProviderKeyMissingError, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
-import { initialAntigravityDiscovery, refreshAntigravityConnection } from "./antigravity-connection.ts";
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
@@ -146,10 +145,10 @@ export const extraction = createExtractionPipeline({
 		const antigravity = providers.includes(ANTIGRAVITY_PROVIDER);
 		const native = providers.find((provider) => provider !== "chatgpt" && provider !== ANTIGRAVITY_PROVIDER && isSubscriptionProvider(provider));
 		if (!chatGPT && !antigravity && !native) return undefined;
-		// Refresh each needed transport once, through its existing catalog owner.
+		// Refresh each needed transport once, through the existing catalog owner.
 		const tasks: Promise<void>[] = [];
 		if (chatGPT) tasks.push(refreshConnectionCatalog("chatgpt"));
-		if (antigravity) tasks.push(initialAntigravityDiscovery() ?? refreshAntigravityConnection());
+		if (antigravity) tasks.push(refreshConnectionCatalog(ANTIGRAVITY_PROVIDER));
 		if (native) tasks.push(refreshConnectionCatalog(native));
 		return Promise.all(tasks).then(() => undefined);
 	},

@@ -13,7 +13,6 @@ import {
 	type ProviderKeyMissing,
 } from "../../core/settings.ts";
 import type { PiEngine } from "../models.ts";
-import { ANTIGRAVITY_PROVIDER } from "../../core/contracts/antigravity.ts";
 import { isSubscriptionProvider } from "../subscription-connections.ts";
 import { chatGPTStreamError } from "../chatgpt-stream.ts";
 import { nativeSubscriptionError } from "../subscription-stream.ts";
@@ -735,9 +734,6 @@ export class ExtractionStageUnavailableError extends Error {
 
 function unavailableStageMessage(provider: string | undefined): string {
 	if (provider === "chatgpt") return chatGPTStreamError("model catalog");
-	if (provider === ANTIGRAVITY_PROVIDER) {
-		return "The selected Antigravity model or connection is unavailable. Check Antigravity in Settings → Providers and choose an available model.";
-	}
 	if (isSubscriptionProvider(provider)) return nativeSubscriptionError(provider!, "model catalog");
 	return "The selected extraction model is unavailable. Check your model settings.";
 }

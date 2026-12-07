@@ -905,9 +905,6 @@ export class SessionModel {
 						this.errorValue = null;
 					}
 				} else this.incompleteUsageIds.add(id);
-				// Set the active slot before notifying the view, including at the
-				// message_end boundary (the application turn may still be running).
-				if (agent.type === "message_end") this.streamingMessageId = null;
 				if (agent.type === "message_start") {
 					this.streamingMessageId = id;
 					this.streamingIds.add(id);

@@ -221,6 +221,8 @@ export function SettingsDialogBody({
 	initialRow?: string | null;
 }) {
 	const { onAppearanceChange, phone, delta: phoneAppearance } = useAppearance();
+	const phoneBaselineRef = useRef(phoneAppearance);
+	phoneBaselineRef.current = phoneAppearance;
 	const inheritedWriteOrder = useContext(WriteOrderContext);
 	const standaloneWriteOrder = useRef(newWriteOrder());
 	const writeOrder = inheritedWriteOrder ?? standaloneWriteOrder;
@@ -302,6 +304,7 @@ export function SettingsDialogBody({
 	useEffect(() => {
 		const authority = writeOrder.current;
 		const apply = (record: UserSettings, fileAccessError: string | null) => {
+			phoneBaselineRef.current = record.appearance;
 			setRecord(record);
 			setFileAccessError(fileAccessError);
 		};
@@ -384,6 +387,7 @@ export function SettingsDialogBody({
 					for (const apply of writeOrder.current.listeners) apply(stored, writeOrder.current.fileAccessError);
 					// Every accepted response is a full canonical record, including
 					// appearance saved by an earlier, still-pending section request.
+					phoneBaselineRef.current = stored.appearance;
 					onAppearanceChange(stored.appearance);
 				}
 				notifySettingsSaved(section);
@@ -446,8 +450,9 @@ export function SettingsDialogBody({
 	// Settings host so closing and reopening the dialog cannot reorder saves.
 	function toggleDisclosure(kind: DisclosureKind) {
 		const authority = writeOrder.current;
+		const fallback = record?.appearance;
 		const save = async () => {
-			const appearance = authority.record?.appearance;
+			const appearance = phone ? phoneBaselineRef.current : (authority.record ? authority.record.appearance : fallback);
 			const open = resolveExpandByDefault(appearance?.expandByDefault)[kind];
 			const next: AppearanceSettings = { ...appearance, expandByDefault: { ...appearance?.expandByDefault, [kind]: !open } };
 			await write("appearance", phone ? { previous: appearance ?? {}, next } : next);

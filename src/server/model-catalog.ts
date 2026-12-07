@@ -27,9 +27,9 @@ import { antigravityConnected } from "../agent/antigravity-admission.ts";
 import { isSubscriptionProvider, subscriptionModel } from "../agent/subscription-connections.ts";
 import { antigravityModels, refreshAntigravityConnection } from "./antigravity-connection.ts";
 import { customProviderAvailable } from "./custom-provider.ts";
-import { chatGPTConnected, chatGPTModels, chatGPTStatus, onChatGPTChange, refreshChatGPTModels } from "../agent/chatgpt-bridge.ts";
+import { chatGPTConnected, chatGPTModels, chatGPTStatus, onChatGPTChange, refreshChatGPTModels, subscriptionTransportMode } from "../agent/chatgpt-bridge.ts";
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
-import { nativeSubscriptionId, nativeSubscriptionConnected, nativeSubscriptionModels, onNativeSubscriptionChange, refreshSubscriptionModels } from "../agent/subscription-bridge.ts";
+import { nativeSubscriptionId, nativeSubscriptionConnected, nativeSubscriptionModels, nativeSubscriptionStatus, onNativeSubscriptionChange, refreshSubscriptionModels } from "../agent/subscription-bridge.ts";
 
 export const CONNECTION_CATALOG_FRESH_TTL_MS = 60_000;
 export const CONNECTION_CATALOG_STALE_TTL_MS = 5 * 60_000;
@@ -37,7 +37,8 @@ export const CONNECTION_CATALOG_STALE_TTL_MS = 5 * 60_000;
 interface ConnectionCacheSlot {
 	refreshedAt: number;
 	generation: number;
-	inflight: Promise<void> | null;
+	transport: "desktop" | "web" | "none";
+	inflight: { promise: Promise<void>; transport: "desktop" | "web" | "none" } | null;
 }
 
 interface ConnectionCatalogCacheState {
@@ -52,8 +53,8 @@ function connectionCache(): ConnectionCatalogCacheState {
 	const g = globalThis as typeof globalThis & { [CONNECTION_CACHE_KEY]?: ConnectionCatalogCacheState };
 	if (!g[CONNECTION_CACHE_KEY]) {
 		g[CONNECTION_CACHE_KEY] = {
-			chatgpt: { refreshedAt: 0, generation: 0, inflight: null },
-			native: { refreshedAt: 0, generation: 0, inflight: null },
+			chatgpt: { refreshedAt: 0, generation: 0, transport: "none", inflight: null },
+			native: { refreshedAt: 0, generation: 0, transport: "none", inflight: null },
 			subscribed: false,
 		};
 	}
@@ -71,10 +72,14 @@ export function invalidateConnectionCatalogCache(scope?: "chatgpt" | "native"): 
 	const state = connectionCache();
 	if (!scope || scope === "chatgpt") {
 		state.chatgpt.refreshedAt = 0;
+		state.chatgpt.transport = "none";
+		state.chatgpt.inflight = null;
 		state.chatgpt.generation++;
 	}
 	if (!scope || scope === "native") {
 		state.native.refreshedAt = 0;
+		state.native.transport = "none";
+		state.native.inflight = null;
 		state.native.generation++;
 	}
 }
@@ -82,47 +87,53 @@ export function invalidateConnectionCatalogCache(scope?: "chatgpt" | "native"): 
 async function refreshCachedSlot(
 	slot: ConnectionCacheSlot,
 	canServeCache: () => boolean,
-	run: () => Promise<void>,
+	run: (background: boolean) => Promise<void>,
 	options?: { force?: boolean; now?: () => number; freshTtlMs?: number; staleTtlMs?: number },
 ): Promise<void> {
 	const now = options?.now ?? Date.now;
 	const freshTtlMs = options?.freshTtlMs ?? CONNECTION_CATALOG_FRESH_TTL_MS;
 	const staleTtlMs = options?.staleTtlMs ?? CONNECTION_CATALOG_STALE_TTL_MS;
 	const force = options?.force === true;
+	const transport = subscriptionTransportMode();
 
-	const start = (): Promise<void> => {
+	const start = (background: boolean): Promise<void> => {
 		const gen = ++slot.generation;
-		const promise = run()
+		const entry: { promise: Promise<void>; transport: "desktop" | "web" | "none" } = { promise: Promise.resolve(), transport };
+		const promise = run(background)
 			.then(() => {
-				if (slot.generation === gen) slot.refreshedAt = now();
+				if (slot.generation === gen) {
+					slot.transport = transport;
+					slot.refreshedAt = transport === "none" ? 0 : now();
+				}
 			})
 			.finally(() => {
-				if (slot.inflight === promise) slot.inflight = null;
+				if (slot.inflight === entry) slot.inflight = null;
 			});
-		slot.inflight = promise;
+		entry.promise = promise;
+		slot.inflight = entry;
 		return promise;
 	};
 
 	if (force) {
 		slot.refreshedAt = 0;
-		await start();
+		await start(false);
 		return;
 	}
 
 	const age = slot.refreshedAt > 0 ? now() - slot.refreshedAt : Infinity;
-	if (slot.refreshedAt > 0 && canServeCache()) {
+	if (transport !== "none" && slot.transport === transport && slot.refreshedAt > 0 && canServeCache()) {
 		if (age < freshTtlMs) return;
 		if (age < staleTtlMs) {
-			if (!slot.inflight) void start().catch(() => {});
+			if (!slot.inflight || slot.inflight.transport !== transport) void start(true).catch(() => {});
 			return;
 		}
 	}
 
-	if (slot.inflight) {
-		await slot.inflight;
+	if (slot.inflight && slot.inflight.transport === transport) {
+		await slot.inflight.promise;
 		return;
 	}
-	await start();
+	await start(false);
 }
 
 export async function refreshConnectionCatalog(
@@ -137,15 +148,22 @@ export async function refreshConnectionCatalog(
 		!provider || provider === "chatgpt"
 			? refreshCachedSlot(
 					cache.chatgpt,
-					() => chatGPTConnected() && chatGPTModels().length > 0 && !chatGPTStatus().catalogError,
-					() => refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses"), notifyCatalogReaders),
+					() => (!chatGPTConnected() && chatGPTStatus().available) || (chatGPTConnected() && chatGPTModels().length > 0 && !chatGPTStatus().catalogError),
+					(background) => refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses"), background || notifyCatalogReaders),
 					options,
 				)
 			: Promise.resolve(),
 		!provider || nativeSubscriptionId(provider)
 			? refreshCachedSlot(
 					cache.native,
-					() => NATIVE_SUBSCRIPTIONS.some((p) => nativeSubscriptionConnected(p.providerId)) && nativeSubscriptionModels().length > 0,
+					() => {
+						const connected = NATIVE_SUBSCRIPTIONS.filter((p) => nativeSubscriptionConnected(p.providerId));
+						if (connected.length > 0) {
+							const models = nativeSubscriptionModels();
+							return connected.every((p) => models.some((m) => m.provider === p.logicalId));
+						}
+						return NATIVE_SUBSCRIPTIONS.some((p) => nativeSubscriptionStatus(p.providerId)?.available === true);
+					},
 					() => refreshSubscriptionModels(),
 					options,
 				)

@@ -22,7 +22,7 @@ export function groupWorkParts(
 	parts: readonly LhViewPart[],
 	phaseBoundary = -1,
 	activeMessageId: string | null = null,
-	activeMarkdownPartId: string | null = null,
+	activeMarkdownPartId?: string | null,
 ): WorkEntry[] {
 	const entries: WorkEntry[] = [];
 	let work: Extract<WorkEntry, { type: "work" }> | undefined;
@@ -31,7 +31,9 @@ export function groupWorkParts(
 	let boundary = "start";
 	let separator: IndexedPart | undefined;
 	const flush = () => { if (work) entries.push(work); work = undefined; };
-	const lastActivePart = parts.filter(p => p.sourceMessageId === activeMessageId && p.type !== "step-start").at(-1);
+	const lastActivePart = activeMarkdownPartId === undefined
+		? parts.filter(p => p.sourceMessageId === activeMessageId && p.type !== "step-start").at(-1)
+		: undefined;
 
 	for (const [index, part] of parts.entries()) {
 		if (part.type === "step-start") {
@@ -65,7 +67,9 @@ export function groupWorkParts(
 				work.activity = toolActivityLabel(part.type.slice(5));
 			} else if (
 				part.type === "reasoning" &&
-				(activeMarkdownPartId !== null ? part.id === activeMarkdownPartId : part === lastActivePart)
+				(activeMarkdownPartId !== undefined
+					? part.id !== undefined && part.id === activeMarkdownPartId
+					: part === lastActivePart)
 			) {
 				work.activity = part.text ? "Thinking…" : "Working…";
 			}

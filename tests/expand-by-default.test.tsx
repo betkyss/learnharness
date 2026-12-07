@@ -5,6 +5,7 @@ import { parseHTML } from "linkedom";
 import { DEFAULT_THEME, FACTORY_SETTINGS, resolveSettings, sanitizeUserSettings, type AppearanceSettings, type QuestionAnswerData } from "../src/core/index.ts";
 import { parseAppearanceSettingsBody } from "../src/server/settings-body.ts";
 import { AppearanceProvider, resolveAppearance } from "../components/settings/appearance.tsx";
+import { invalidateSwr, setSwrData, SWR_KEYS, type SettingsApiPayload } from "../components/client-swr.ts";
 import { SettingsDialogBody } from "../components/settings/settings-dialog.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { AnsweredCard } from "../components/answered-card.tsx";
@@ -109,6 +110,84 @@ it("Start expanded: three switches that write the appearance section and apply l
 		assert.ok(document.body.textContent?.includes("Innermost orbit."), "the other kind is untouched");
 	} finally {
 		await act(async () => root.unmount());
+		for (const [key, descriptor] of previous) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else delete globals[key];
+		}
+	}
+});
+
+it("Start expanded preserves warm-SWR appearance fields before GET settles and uses live phoneAppearance on iPhone", async () => {
+	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	const writes: unknown[] = [];
+	let settleDesktopGet!: (res: Response) => void;
+	const globals = globalThis as Record<string, unknown>;
+	const previous = new Map<string, PropertyDescriptor | undefined>();
+	let currentPhone = false;
+	for (const [key, value] of Object.entries({
+		window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
+		fetch: async (url: string, init?: RequestInit) => {
+			if (init?.method === "PUT") {
+				const body = JSON.parse(String(init.body));
+				writes.push(body);
+				const appearance = currentPhone ? body.next : body;
+				return Response.json({ settings: { version: 1, appearance } });
+			}
+			if (url === "/api/settings") {
+				if (!currentPhone) return new Promise<Response>((resolve) => { settleDesktopGet = resolve; });
+				return Response.json({ settings: { version: 1, appearance: { proseFontSize: 20, expandByDefault: { why: false } } } });
+			}
+			return Response.json({ themes: [DEFAULT_THEME] });
+		},
+	})) {
+		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	}
+	const { createRoot } = await import("react-dom/client");
+	const root = createRoot(document.getElementById("root")!);
+	const toggle = (label: string) => document.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+	try {
+		// 1. Desktop warm-SWR hydration: click before /api/settings GET resolves must not wipe theme/chatWidth/proseFontSize.
+		setSwrData<SettingsApiPayload>(SWR_KEYS.settings, {
+			settings: { version: 1, appearance: { theme: "catppuccin-mocha", proseFontSize: 20, chatWidth: "wide" } },
+			fileAccessError: null,
+		});
+		await act(async () => root.render(
+			<InteractionLayersProvider><AppearanceProvider initialAppearance={{ theme: "catppuccin-mocha", proseFontSize: 20, chatWidth: "wide" }} initialTheme={DEFAULT_THEME}>
+				<SettingsDialogBody initialSection="appearance" onClose={() => {}} />
+			</AppearanceProvider></InteractionLayersProvider>,
+		));
+		await act(async () => toggle("Why explanations").click());
+		assert.deepEqual(writes.at(-1), {
+			theme: "catppuccin-mocha",
+			proseFontSize: 20,
+			chatWidth: "wide",
+			expandByDefault: { why: true },
+		});
+		settleDesktopGet(Response.json({ settings: { version: 1, appearance: { theme: "catppuccin-mocha", proseFontSize: 20, chatWidth: "wide" } } }));
+		await act(async () => root.unmount());
+
+		// 2. iPhone: live synced phoneAppearance (Mac turned Why ON) wins over stale GET baseline (Why OFF).
+		currentPhone = true;
+		invalidateSwr(SWR_KEYS.settings);
+		const phoneRoot = createRoot(document.getElementById("root")!);
+		try {
+			await act(async () => phoneRoot.render(
+				<InteractionLayersProvider><AppearanceProvider phone initialAppearance={{ proseFontSize: 20, expandByDefault: { why: true } }} initialTheme={DEFAULT_THEME}>
+					<SettingsDialogBody initialSection="appearance" onClose={() => {}} />
+				</AppearanceProvider></InteractionLayersProvider>,
+			));
+			assert.equal(toggle("Why explanations").getAttribute("aria-checked"), "true");
+			await act(async () => toggle("Why explanations").click());
+			assert.deepEqual(writes.at(-1), {
+				previous: { proseFontSize: 20, expandByDefault: { why: true } },
+				next: { proseFontSize: 20, expandByDefault: { why: false } },
+			});
+		} finally {
+			await act(async () => phoneRoot.unmount());
+		}
+	} finally {
+		invalidateSwr(SWR_KEYS.settings);
 		for (const [key, descriptor] of previous) {
 			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 			else delete globals[key];

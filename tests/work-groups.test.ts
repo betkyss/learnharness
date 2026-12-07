@@ -87,10 +87,17 @@ describe("Worked groups", () => {
 	});
 
 	it("shows activity only from a live tool or the currently streaming native message", () => {
-		const parts = [step("old"), { type: "reasoning", sourceMessageId: "old", text: "Old" }, { type: "text", text: "Update" }, step("new"), { type: "reasoning", sourceMessageId: "new", text: "New" }];
+		const parts = [step("old"), { type: "reasoning", id: "old-r0", sourceMessageId: "old", text: "Old" }, { type: "text", id: "old-t0", text: "Update" }, step("new"), { type: "reasoning", id: "new-r0", sourceMessageId: "new", text: "New" }];
 		const groups = groupWorkParts(parts, -1, "new").filter(e => e.type === "work");
 		assert.equal(groups[0]!.activity, null);
 		assert.equal(groups[1]!.activity, "Thinking…");
+		// Explicit null activeMarkdownPartId (e.g. live turn streaming non-markdown tool / stripped quiz draft) must not fall back to labeling settled reasoning as Thinking.
+		const noActiveMarkdown = groupWorkParts(parts, -1, "new", null).filter(e => e.type === "work");
+		assert.equal(noActiveMarkdown[0]!.activity, null);
+		assert.equal(noActiveMarkdown[1]!.activity, null);
+		// Explicit matching activeMarkdownPartId labels the exact reasoning part even when reordered before prose.
+		const explicitActive = groupWorkParts(parts, -1, "new", "new-r0").filter(e => e.type === "work");
+		assert.equal(explicitActive[1]!.activity, "Thinking…");
 		assert.ok(groupWorkParts(parts).filter(e => e.type === "work").every(e => e.activity === null));
 		const live = groupWorkParts([{ type: "tool-read", state: "input-streaming" }])[0]!;
 		assert.equal(live.type === "work" && live.activity, "Reading a file…");
