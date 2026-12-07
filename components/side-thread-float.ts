@@ -92,6 +92,18 @@ export function placeSideThread({ kind, rect, viewport, contentHeight }: {
 export const SIDE_THREAD_MIN_HEIGHT = 160;
 
 export type SideThreadFrame = { x: number; y: number; width: number; height: number };
+export const SIDE_THREAD_FRAME_KEY = "lh:side-thread-frame";
+
+export function parseSideThreadFrame(value: string | null): SideThreadFrame | null {
+	try {
+		if (value === null) return null;
+		const { x, y, width, height } = JSON.parse(value) as Partial<SideThreadFrame>;
+		if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number" ||
+			![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+		return { x, y, width, height };
+	} catch { return null; }
+}
+
 export type SideThreadResizeEdge = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 
 /** Viewport bounds win over the preferred minimum in small windows. */

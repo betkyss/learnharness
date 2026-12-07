@@ -1,6 +1,7 @@
 "use client";
 
-import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, dockFieldRow, dockSubmitButton } from "./dock-input-controls";
+import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, DockFieldRow, dockSubmitButton } from "./dock-input-controls";
+import { composerSendAccent } from "./mobile-composer-layout";
 
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ViewReaderRef } from "./session-view-readers";
@@ -211,7 +212,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 							YOUR THINKING
 						</div>
 						{dictation && <MobileDictationError dictation={dictation} />}
-						<div className={dockFieldRow}>
+						<DockFieldRow value={thinking} recording={dictationActive}>
 							{dictationActive && dictation && (
 								<div className="flex min-w-0 flex-1 items-center">
 									<InlineDictationIndicator dictation={dictation} testId="practice-dictation-indicator" />
@@ -223,6 +224,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 									thinkingRef.current = value; editRevision.current++;
 									setThinking(value);
 								}}
+								data-composer-editor=""
 								data-mobile-placeholder="Your thinking…"
 								onKeyDown={(e) => {
 									if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
@@ -248,7 +250,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 									dictationActive && "hidden",
 								)}
 							/>
-							<div className={dockFieldActions}>
+							<div data-composer-trailing="" className={dockFieldActions}>
 								{expanded && <DockInputSettings />}
 								{dictation && (
 									<MobileDictationButton
@@ -271,7 +273,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 										className={cn(
 											"flex size-9 items-center justify-center rounded-full transition-colors",
 											canSubmitPractice
-												? "bg-primary text-primary-foreground"
+												? composerSendAccent
 												: "bg-secondary text-muted-foreground/70",
 										)}
 									>
@@ -279,7 +281,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 									</span>
 								</Button>
 							</div>
-						</div>
+						</DockFieldRow>
 					</div>
 				);
 			})()}

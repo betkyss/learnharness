@@ -294,17 +294,19 @@ export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
 	);
 }
 
-function SideEntryButton({ sourceMessageId, hasHistory = false, onOpen }: {
+function SideEntryButton({ sourceMessageId, hasHistory = false, expanded, onToggle }: {
 	sourceMessageId: string;
 	hasHistory?: boolean;
-	onOpen?: (element: HTMLButtonElement) => void;
+	expanded?: boolean;
+	onToggle?: (element: HTMLButtonElement) => void;
 }) {
+	const label = expanded ? "Hide side conversation" : hasHistory ? "Open side conversation" : "Ask a side question";
 	return <div className="mt-1 flex justify-end">
 		<Button type="button" variant="ghost" size="icon-xs" data-testid="side-conversation-button" data-side-segment-id={sourceMessageId}
-			data-has-history={hasHistory} aria-label={hasHistory ? "Open side conversation" : "Ask a side question"}
-			title={hasHistory ? "Open side conversation" : "Ask a side question"}
+			data-has-history={hasHistory} aria-label={label} aria-expanded={expanded}
+			title={label}
 			className={cn("max-md:size-9 text-muted-foreground hover:text-foreground", hasHistory && "border border-border")}
-			disabled={!onOpen} onClick={event => onOpen?.(event.currentTarget)}>
+			disabled={!onToggle} onClick={event => onToggle?.(event.currentTarget)}>
 			<MessageCircleQuestionIcon aria-hidden className="size-4" fill="currentColor" fillOpacity={hasHistory ? 0.12 : 0} />
 		</Button>
 	</div>;
@@ -1698,12 +1700,24 @@ export function Chat({
 			clearError: recording.clearError };
 	};
 	const mobileViewport = useMobileViewport();
-	const renderSideEntry = (sourceMessageId?: string) => {
-		if (!sourceMessageId) return null;
-		const hasHistory = sideThread.threads.some((thread) => thread.anchor.messageId === sourceMessageId && thread.messages.length > 0);
-		return <SideEntryButton sourceMessageId={sourceMessageId} hasHistory={hasHistory}
-			onOpen={element => openSideThread({ sourceMessageId, anchor: { kind: "element", element } })} />;
+	const sideThreadComposer = useCallback(() => composerInputRef.current, []);
+	const expandedSideSegment = mobileViewport ? undefined : sideThread.state?.segmentId;
+	const sideEntryToggle = (sourceMessageId: string, element: HTMLButtonElement) => {
+		if (expandedSideSegment === sourceMessageId) closeSideThread();
+		else openSideThread({ sourceMessageId, anchor: { kind: "element", element } });
 	};
+	const sideEntryToggleRef = useRef(sideEntryToggle);
+	sideEntryToggleRef.current = sideEntryToggle;
+	const { threads: sideThreads } = sideThread;
+	// Refresh the memoized rows only when the entry buttons' visible state
+	// changes, not for each streamed token or recording-state update.
+	const renderSideEntry = useCallback((sourceMessageId?: string) => {
+		if (!sourceMessageId) return null;
+		const hasHistory = sideThreads.some((thread) => thread.anchor.messageId === sourceMessageId && thread.messages.length > 0);
+		return <SideEntryButton sourceMessageId={sourceMessageId} hasHistory={hasHistory}
+			expanded={mobileViewport ? undefined : expandedSideSegment === sourceMessageId}
+			onToggle={element => sideEntryToggleRef.current(sourceMessageId, element)} />;
+	}, [expandedSideSegment, mobileViewport, sideThreads]);
 	const sideThreadOpenRef = useRef(false);
 	sideThreadOpenRef.current = sideThread.state !== null;
 	const closeSideThreadRef = useRef(closeSideThread);
@@ -2291,12 +2305,6 @@ export function Chat({
 		draftRef.current = null;
 		void send({ type: "retry-question", messageId: malformed.messageId, contentIndex: malformed.contentIndex, toolCallId: malformed.toolCallId });
 	}, [send]);
-	const renderSideEntryStable = useCallback(
-		(sourceMessageId?: string) => renderSideEntryRef.current(sourceMessageId),
-		[],
-	);
-	const renderSideEntryRef = useRef(renderSideEntry);
-	renderSideEntryRef.current = renderSideEntry;
 	const emptyMalformedRef = useRef<ReturnType<typeof malformedQuestionsOf>>([]);
 	const showEarlierControl = visibleStart > 0 || hasEarlierMessages;
 	const hiddenMessagesLabel = formatEarlierMessagesCount({
@@ -2516,7 +2524,7 @@ export function Chat({
 											activeMarkdownPartId={rowActiveMarkdownPartId}
 											sourceTextParts={sourceTextParts}
 											sideEntryMap={m === dockSideRow && dockSideSource ? undefined : sideEntries.get(m.id)}
-											renderSideEntry={renderSideEntryStable}
+											renderSideEntry={renderSideEntry}
 											problemSnapshot={problemSnapshot}
 											busy={busy}
 											compacting={compacting}
@@ -2741,7 +2749,7 @@ export function Chat({
 						return <SideThreadPanel><SideThreadBody key={threadId} {...sharedSideProps} /></SideThreadPanel>;
 					}
 					if (sideThread.state.mode === "popover") {
-						return <SideThreadPopover {...sharedSideProps} composer={() => composerInputRef.current} />;
+						return <SideThreadPopover {...sharedSideProps} composer={sideThreadComposer} />;
 					}
 					return null;
 				})()}
