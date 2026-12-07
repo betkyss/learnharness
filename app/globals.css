@@ -371,6 +371,69 @@ body {
 	border-radius: 20px;
 }
 
+/* Desktop / MacBook stacked composer: full-width input immediately on top
+   (up to 8 lines before vertical scroll), with attach bottom-left and model,
+   microphone, and send controls bottom-right. Scoped to >=768px or Electron so
+   portrait phones never flash stacked prior to hydration. */
+@media (min-width: 768px) {
+	[data-desktop-composer-layout] {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-areas: "full full full" "leading . trailing";
+		align-items: end;
+		row-gap: 2px;
+	}
+	[data-desktop-composer-layout] > [data-composer-leading] {
+		grid-area: leading;
+		position: relative;
+		z-index: 1;
+	}
+	[data-desktop-composer-layout] > [data-composer-trailing] {
+		grid-area: trailing;
+		position: relative;
+		z-index: 1;
+	}
+	[data-desktop-composer-layout] > [data-composer-editor] {
+		grid-area: full;
+		width: 100%;
+		min-width: 0;
+		padding: 10px 14px 4px;
+		line-height: max(24px, 1.25em);
+		min-height: calc(14px + 1lh);
+		max-height: calc(14px + 8lh);
+		overflow-x: hidden;
+		overflow-y: auto;
+	}
+}
+.lh-electron [data-desktop-composer-layout] {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	grid-template-areas: "full full full" "leading . trailing";
+	align-items: end;
+	row-gap: 2px;
+}
+.lh-electron [data-desktop-composer-layout] > [data-composer-leading] {
+	grid-area: leading;
+	position: relative;
+	z-index: 1;
+}
+.lh-electron [data-desktop-composer-layout] > [data-composer-trailing] {
+	grid-area: trailing;
+	position: relative;
+	z-index: 1;
+}
+.lh-electron [data-desktop-composer-layout] > [data-composer-editor] {
+	grid-area: full;
+	width: 100%;
+	min-width: 0;
+	padding: 10px 14px 4px;
+	line-height: max(24px, 1.25em);
+	min-height: calc(14px + 1lh);
+	max-height: calc(14px + 8lh);
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
 /* Thin dark native scrollbar (app-wide): dark thumb, transparent track. */
 * {
 	scrollbar-width: thin;
@@ -1476,4 +1539,12 @@ html:not(.lh-electron) .lh-floating-header {
 	html:not(.lh-electron) [data-home-dock] {
 		padding-bottom: var(--mobile-safe-bottom, calc(8px + env(safe-area-inset-bottom, 0px)));
 	}
+}
+
+/* Disable browser CSS scroll-anchoring inside JS-managed chat and side-thread
+   scrollers so dock spacer updates and composer resizes stay in exact 1:1
+   lockstep with scrollTop without native scroll-anchor fighting JS updates. */
+[role="log"] > div,
+[data-side-scroll] {
+	overflow-anchor: none;
 }

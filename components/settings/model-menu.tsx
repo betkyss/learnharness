@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fuzzyScore } from "@/src/core";
 export { MODEL_MENU_CLASS, ModelMenuList, ThinkingMenuList, type ModelMenuProps } from "./model-menu-list";
+import { LoadingIndicator } from "@/components/braille-spinner";
 
 /** The provider-picker dropdown body (keys wave-5 polish, 2026-09-21:
  *  the owner wanted the Add-provider control to match the app's dropdown
@@ -199,7 +200,7 @@ export function FontMenuList({
 				placeholder="Search fonts…"
 				className="lh-input mb-1.5 w-full rounded-lg border border-control-edge bg-control px-2 py-1.5 text-foreground outline-none focus:ring-1 focus:ring-ring"
 			/>
-			{!families && <div className="px-2 py-3 text-center text-muted-foreground">Loading fonts…</div>}
+			{!families && <LoadingIndicator size="compact" label="Loading fonts…" />}
 			<ul ref={listRef} data-testid="font-list" className="flex max-h-72 flex-col overflow-y-auto px-1">
 				{families &&
 					results.map((family, i) => {

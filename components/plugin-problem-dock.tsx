@@ -1,6 +1,7 @@
 "use client";
 
 import { chatTextDraftKey, clearTextDraft } from "./text-draft-storage";
+import { LoadingIndicator } from "./braille-spinner";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { clonePluginQuestionJson, freezePluginQuestionValue, pluginQuestionOccurrenceKey,
   type ChatInput, type PluginProblemSnapshot, type PluginProblemMountContext, type PluginSubmissionOccurrence } from "@/src/core";
@@ -124,7 +125,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
       onSubmit={() => {}} preparing={props.preparing || submitting || !ready} compactionRunning={props.compactionRunning} onEscape={props.onEscape}
       customInput={{ thinking: draft.thinking, onThinkingChange(value) { draft.thinking = value; thinkingRevision.current++; render(); }, ready: canSubmit,
         editor: <div className="px-4 py-2">
-          {reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">Preparing problem…</p>}
+          {reconciliation === "syncing" && <LoadingIndicator size="compact" label="Preparing problem…" />}
           {unavailable && <p role="status" className="text-sm text-muted-foreground">Problem unavailable</p>}
           <div ref={editor} hidden={unavailable || failed} />
         </div>,

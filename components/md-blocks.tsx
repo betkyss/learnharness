@@ -43,6 +43,7 @@ import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { chartSize, useChartFont, useSessionMermaid } from "@/components/session-overlay";
 import { Hint } from "@/components/ui/hint";
 import { BUILTIN_MERMAID_LANGUAGE, PluginCodeBlock } from "@/components/plugin-renderers";
+import { LoadingIndicator } from "@/components/braille-spinner";
 
 /** Local rendering profile for host-mounted, display-only Markdown. Ordinary
  * transcript rendering (including SSR/static Streamdown) stays interactive. */
@@ -167,8 +168,8 @@ function MermaidInline({ chart }: { chart: string }) {
 
 	if (incomplete) {
 		return (
-			<div data-testid="md-mermaid" className="my-4 flex justify-center p-4" aria-busy="true">
-				<span className="inline-block size-4 animate-spin rounded-full border border-current border-b-2 text-muted-foreground" />
+			<div data-testid="md-mermaid" className="my-4" aria-busy="true">
+				<LoadingIndicator size="compact" label="Rendering diagram…" />
 			</div>
 		);
 	}

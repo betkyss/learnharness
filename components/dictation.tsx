@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2Icon, MicIcon } from "lucide-react";
+import { MicIcon } from "lucide-react";
+import { BrailleSpinner } from "@/components/braille-spinner";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
 import { createPcmResampler, deepgramListenUrl, type DictationLanguage, type PcmResampler } from "@/src/core";
@@ -1176,7 +1177,7 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 					data-testid="dictation-toggle"
 					className="flex h-7 max-md:h-9 shrink-0 items-center gap-1.5 rounded-md bg-destructive/10 px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20"
 				>
-					{phase === "stopping" ? <Loader2Icon className="size-3.5 animate-spin" /> : <MicIcon className="size-3.5" />}
+					{phase === "stopping" ? <BrailleSpinner label="Stopping dictation" className="h-3.5 text-current" /> : <MicIcon className="size-3.5" />}
 					Stop
 				</button>
 			</Hint>
@@ -1318,7 +1319,7 @@ export function MobileDictationButton({
 			>
 				<span className="flex size-8 items-center justify-center rounded-full bg-destructive/15">
 					{phase === "stopping" ? (
-						<Loader2Icon className="size-4 animate-spin" />
+						<BrailleSpinner label="Stopping dictation" className="h-4 text-current" />
 					) : (
 						<span className="size-2.5 rounded-[2px] bg-destructive" />
 					)}

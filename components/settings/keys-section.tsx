@@ -36,6 +36,7 @@ import {
 	type CustomModelOverride,
 } from "@/src/core";
 import { SettingsGroup } from "./controls.tsx";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
 import { AntigravityConnection } from "./antigravity-connection.tsx";
@@ -508,7 +509,7 @@ export function KeysSection({
 
 	if (loadError && statuses === null) return <div role="alert" className="text-sm text-muted-foreground">Providers could not be loaded. <button type="button" className="underline text-foreground" onClick={() => void reload()}>Retry</button></div>;
 	if (loading || statuses === null) {
-		return <p className="px-6 py-5 text-xs text-muted-foreground/70">Loading keys…</p>;
+		return <LoadingIndicator size="section" label="Loading keys…" />;
 	}
 
 	const { providerRows, toolRows, unknownRows, addable } = classifyKeys(statuses, providers);
@@ -730,7 +731,8 @@ export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise
 		catch { setError(true); }
 	}
 	useEffect(() => { void reload(); }, []);
-	if (!status || error) return <div className="text-xs">{error ? "Unable to load custom configuration." : "Loading custom configuration…"}{error && <button onClick={() => void reload()}>Retry</button>}</div>;
+	if (error) return <div className="text-xs">Unable to load custom configuration.<button onClick={() => void reload()}>Retry</button></div>;
+	if (!status) return <LoadingIndicator size="compact" label="Loading custom configuration…" />;
 	return <CustomEndpointEditor key={status.revision} setup revision0={status.revision} authMode0={status.authMode} keySource0={status.keySource} keyReuseRequired0={status.keyReuseRequired} baseUrl0={status.baseUrl} keyPresent={status.keyPresent} models={status.models} overrides={status.overrides} manualModels0={status.manualModels} onSaved={onSaved} onPinsSaved={reload} onReload={reload} onCancel={reload} />;
 }
 

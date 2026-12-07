@@ -30,7 +30,7 @@ import { PathText } from "@/components/file-path-chip";
 import { WorkGroup } from "@/components/work-group";
 import { groupWorkParts } from "@/components/work-groups";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { BrailleSpinner } from "@/components/braille-spinner";
+import { BrailleSpinner, LoadingIndicator } from "@/components/braille-spinner";
 import { ToolPartRenderer } from "@/components/plugin-renderers";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
@@ -43,6 +43,7 @@ import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING
 import { chatTextDraftKey, clearTextDraft, readTextDraft, writeTextDraft } from "@/components/text-draft-storage";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
+import { applyDockSpacerLockstep, isPinnedToBottom } from "@/components/chat-scroll-lockstep";
 import { CHAT_WIDTH_REM, useAppearance } from "@/components/settings/appearance";
 import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type QuestionLayout } from "@/components/question-layout";
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
@@ -1953,6 +1954,7 @@ export function Chat({
 	// guess so the static paint has a sane tail. The first layout effect
 	// replaces it with the measured truth before paint.
 	const [dockReserve, setDockReserve] = useState(136);
+	const dockSpacerRef = useRef<HTMLDivElement | null>(null);
 	const statsRequest = useRef<AbortController | null>(null);
 	const syncTurns = useCallback(async () => {
 		statsRequest.current?.abort();
@@ -2483,7 +2485,7 @@ export function Chat({
 										onClick={loadEarlierMessages}
 										className="cursor-pointer rounded-full border border-border/70 bg-card/60 px-3 py-1 max-md:min-h-10 max-md:px-4 font-ui text-xs text-muted-foreground transition-colors hover:border-border hover:bg-row-hover hover:text-foreground disabled:opacity-60"
 									>
-										{loadingEarlier ? "Loading earlier messages…" : `Show earlier messages (${hiddenMessagesLabel})`}
+										{loadingEarlier ? <LoadingIndicator size="inline" label="Loading earlier messages…" /> : `Show earlier messages (${hiddenMessagesLabel})`}
 									</button>
 								</div>
 							)}
@@ -2587,7 +2589,7 @@ export function Chat({
 						    the overlay — the flow-space replacement for the old
 						    sticky dock. Zero only pre-measurement (the first layout
 						    effect reports before paint). */}
-						<div aria-hidden data-testid="dock-spacer" style={{ height: dockReserve }} />
+						<div ref={dockSpacerRef} aria-hidden data-testid="dock-spacer" style={{ height: dockReserve }} />
 				</ConversationContent>
 				{/* The dock: an overlay sibling of the scroller (the
 				    use-stick-to-bottom pattern). The scroll-down button lives
@@ -2651,6 +2653,7 @@ export function Chat({
 					pricing={pricing}
 					onOpenStatsDetail={syncTurns}
 					onReserve={recordDockReserve}
+					spacerRef={dockSpacerRef}
 					dictation={dictation}
 					dictationDisabled={pluginOwnsDock && !pluginMicAvailable}
 					dictationCancel={dictation.cancel}
@@ -3018,6 +3021,7 @@ export function DockOverlay({
 	chatId,
 	onModelChange,
 	onReserve,
+	spacerRef,
 	plan,
 	onOpenPlan,
 	dictation,
@@ -3086,6 +3090,7 @@ export function DockOverlay({
 	/** Reports the dock's settled height (block + gradient) — ChatView's
 	 *  dockReserve state feeds the transcript's spacer from it. */
 	onReserve: (height: number, openingHeight?: number) => void;
+	spacerRef?: React.RefObject<HTMLDivElement | null>;
 	/** The plan marginalia's content (the bare diagram) — rendered only
 	 *  while a question owns the band. Null until a plan exists. */
 	plan?: React.ReactNode;
@@ -3308,7 +3313,111 @@ export function DockOverlay({
 	// Mobile predictions preserve the reading position on Hide. A teaching
 	// Check instead releases its entire extra spacer, as it does on desktop.
 	const collapsedTailRef = useRef<{ contentHeight: number; dockHeight: number } | null>(null);
-	const offer = useCallback((blockH: number) => {
+
+	// 1:1 scroll lockstep: keeps the dock spacer and transcript scrollTop in
+	// exact lockstep on every layout/animation frame so composer line growth,
+	// mobile pill expand/collapse, and question dock open/hide never overlap
+	// the newest message, trigger trailing spring lag, or falsely trip
+	// scroll-up detection (flashing the scroll-down button).
+	const lockstepRef = useRef<{
+		raf: number | null;
+		animating: boolean;
+		pinned: boolean;
+		pendingTarget: number | null;
+		pendingOpeningHeight: number | undefined;
+		settleTimer: ReturnType<typeof setTimeout> | null;
+	}>({ raf: null, animating: false, pinned: false, pendingTarget: null, pendingOpeningHeight: undefined, settleTimer: null });
+
+	const preserveBottomPinAfterShrink = useCallback(() => {
+		const ls = lockstepRef.current;
+		if (ls.settleTimer !== null) clearTimeout(ls.settleTimer);
+		ls.settleTimer = setTimeout(() => {
+			ls.settleTimer = null;
+			const scroller = scrollRef.current;
+			if (!scroller) return;
+			const gap = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+			if (gap <= 4) {
+				void scrollToBottom({ animation: "instant", ignoreEscapes: true });
+			}
+		}, 24);
+	}, [scrollRef, scrollToBottom]);
+
+	const startAnimationLockstep = useCallback((anim: Animation, targetReserve?: number, openingHeight?: number) => {
+		const ls = lockstepRef.current;
+		const scroller = scrollRef.current;
+		const spacer = spacerRef?.current;
+		const block = blockRef.current;
+		if (!scroller || !spacer || !block) return;
+
+		if (ls.raf !== null) {
+			cancelAnimationFrame(ls.raf);
+			ls.raf = null;
+		}
+		if (!ls.animating) {
+			ls.pinned = isPinnedToBottom({
+				isAtBottom: atBottomRef.current,
+				scrollTop: scroller.scrollTop,
+				scrollHeight: scroller.scrollHeight,
+				clientHeight: scroller.clientHeight,
+			});
+		}
+		ls.animating = true;
+		if (targetReserve !== undefined) {
+			ls.pendingTarget = targetReserve;
+			ls.pendingOpeningHeight = openingHeight;
+		}
+
+		const syncFrame = () => {
+			const liveH = block.getBoundingClientRect().height + GRADIENT_H;
+			const { shrunk } = applyDockSpacerLockstep({ scroller, spacer, height: liveH, pinned: ls.pinned });
+			if (shrunk && ls.pinned) preserveBottomPinAfterShrink();
+		};
+		// Frame 0 synchronously before paint so closing/opening morphs never snap on frame 0.
+		syncFrame();
+
+		const tick = () => {
+			if (anim.playState === "running") {
+				syncFrame();
+				ls.raf = requestAnimationFrame(tick);
+				return;
+			}
+			ls.raf = null;
+			ls.animating = false;
+			const finalReserve = ls.pendingTarget ?? Math.round(block.getBoundingClientRect().height + GRADIENT_H);
+			const finalOpening = ls.pendingOpeningHeight;
+			ls.pendingTarget = null;
+			ls.pendingOpeningHeight = undefined;
+			const { shrunk } = applyDockSpacerLockstep({ scroller, spacer, height: finalReserve, pinned: ls.pinned });
+			reserveRef.current = finalReserve;
+			onReserve(finalReserve, finalOpening);
+			if (ls.pinned) {
+				void scrollToBottom({ animation: "instant", ignoreEscapes: true });
+				if (shrunk) preserveBottomPinAfterShrink();
+			}
+		};
+		ls.raf = requestAnimationFrame(tick);
+	}, [scrollRef, spacerRef, atBottomRef, onReserve, scrollToBottom, preserveBottomPinAfterShrink]);
+
+	useEffect(() => {
+		const block = blockRef.current;
+		if (!block) return;
+		const onDockAnimate = (event: Event) => {
+			const anim = (event as CustomEvent<{ animation?: Animation }>).detail?.animation;
+			if (anim) startAnimationLockstep(anim);
+		};
+		block.addEventListener("lh:dock-animate", onDockAnimate);
+		return () => {
+			block.removeEventListener("lh:dock-animate", onDockAnimate);
+			const ls = lockstepRef.current;
+			if (ls.raf !== null) cancelAnimationFrame(ls.raf);
+			if (ls.settleTimer !== null) clearTimeout(ls.settleTimer);
+			ls.raf = null;
+			ls.settleTimer = null;
+			ls.animating = false;
+		};
+	}, [startAnimationLockstep]);
+
+	const computeOffer = useCallback((blockH: number) => {
 		let next = blockH + GRADIENT_H;
 		const tail = collapsedTailRef.current;
 		const scroller = scrollRef.current;
@@ -3326,15 +3435,42 @@ export function DockOverlay({
 		const opensInThisLayout = requiresRevealRef.current ? !expandedRef.current && !revealedRef.current : expandedRef.current;
 		const openingHeight = opensInThisLayout ? blockH + GRADIENT_H : undefined;
 		if (next <= reserveRef.current + 0.5 && pendingRef.current && !manualCollapsedRef.current) {
-			if (openingHeight !== undefined) onReserve(reserveRef.current, openingHeight);
+			return { keepCurrent: true as const, next: reserveRef.current, openingHeight };
+		}
+		return { keepCurrent: false as const, next, openingHeight };
+	}, [scrollRef]);
+
+	const offer = useCallback((blockH: number) => {
+		const res = computeOffer(blockH);
+		if (res.keepCurrent) {
+			if (res.openingHeight !== undefined) onReserve(res.next, res.openingHeight);
 			return;
 		}
+		const { next, openingHeight } = res;
 		// Stamp growth at the source, including child-only field resizes, so
 		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
 		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
 		reserveRef.current = next;
+		const ls = lockstepRef.current;
+		if (ls.animating) {
+			// A WAAPI dock/composer animation owns spacer.style.height frame-by-frame;
+			// defer the React state commit until the animation finishes so React
+			// cannot snap the spacer mid-flight.
+			ls.pendingTarget = next;
+			ls.pendingOpeningHeight = openingHeight;
+			return;
+		}
+		const scroller = scrollRef.current;
+		const pinned = scroller ? isPinnedToBottom({
+			isAtBottom: atBottomRef.current,
+			scrollTop: scroller.scrollTop,
+			scrollHeight: scroller.scrollHeight,
+			clientHeight: scroller.clientHeight,
+		}) : false;
+		const { shrunk } = applyDockSpacerLockstep({ scroller, spacer: spacerRef?.current, height: next, pinned });
 		onReserve(next, openingHeight);
-	}, [onReserve, scrollRef]);
+		if (pinned && shrunk) preserveBottomPinAfterShrink();
+	}, [computeOffer, onReserve, scrollRef, spacerRef, atBottomRef, preserveBottomPinAfterShrink]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:
@@ -3419,7 +3555,14 @@ export function DockOverlay({
 		intentTimerRef.current = setTimeout(() => {
 			expandIntentRef.current = false;
 		}, 2000);
-		return Promise.resolve(scrollToBottom()).finally(() => {
+		const scroller = scrollRef.current;
+		const alreadyAtBottom = scroller ? isPinnedToBottom({
+			isAtBottom: atBottomRef.current,
+			scrollTop: scroller.scrollTop,
+			scrollHeight: scroller.scrollHeight,
+			clientHeight: scroller.clientHeight,
+		}) : false;
+		return Promise.resolve(alreadyAtBottom ? scrollToBottom({ animation: "instant" }) : scrollToBottom()).finally(() => {
 			clearTimeout(intentTimerRef.current);
 			expandIntentRef.current = false;
 		});
@@ -3644,10 +3787,27 @@ export function DockOverlay({
 	useIsoLayoutEffect(() => {
 		const el = shellRef.current;
 		if (!el) return;
-		// The private controller owns only this shell's height animation. Late
-		// child layout can retarget an opening over its remaining original time;
-		// closing and ordinary typing retain their existing behavior.
-		heightMorphRef.current?.layout(el, stateKey, ownsDock && expanded, measureBlock);
+		// Capture the natural post-morph height inside layout() BEFORE shell.animate()
+		// runs; if a height morph animation actually starts, hand spacer + scrollTop
+		// over to frame-by-frame 1:1 lockstep instead of snapping the spacer on frame 0.
+		let morphMeasure: { blockH: number } | null = null;
+		heightMorphRef.current?.layout(el, stateKey, ownsDock && expanded, () => {
+			const b = blockRef.current;
+			if (b) morphMeasure = { blockH: b.getBoundingClientRect().height };
+		});
+		const anim = heightMorphRef.current?.activeAnimation() ?? null;
+		if (anim) {
+			const natural = morphMeasure ? computeOffer((morphMeasure as { blockH: number }).blockH) : null;
+			if (natural && !natural.keepCurrent) {
+				if (shouldStampGeometryMute(natural.next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
+				reserveRef.current = natural.next;
+				startAnimationLockstep(anim, natural.next, natural.openingHeight);
+			} else {
+				startAnimationLockstep(anim);
+			}
+		} else if (morphMeasure) {
+			offer((morphMeasure as { blockH: number }).blockH);
+		}
 	});
 	// The width morph (adaptive question layout): AFTER the height morph has
 	// measured its natural target at the final width; same duration/easing.
@@ -3715,7 +3875,7 @@ export function DockOverlay({
 								<PluginQuestionDock viewReader={customViewReader} snapshot={pluginQuestion} chatId={chatId} draft={pluginDraft} expanded={expanded} reveal={revealPending} onExpand={expandAndReveal} onCollapse={collapseDock} dictation={questionDictation} dictationDisabled={dictationDisabled} ready={pluginReady} available={pluginAvailable} reconciliation={reconciliation} readingRef={readingInputRef} onMicAvailable={onPluginMicAvailable} send={onPluginSend} dismiss={onPluginDismiss} prepareSubmission={onPreparePluginQuestion} />
 							) : unreadablePlugin ? (
 								<div className="px-4 py-3">
-									{reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">Preparing question…</p>}
+									{reconciliation === "syncing" && <LoadingIndicator size="compact" label="Preparing question…" />}
 									{reconciliation === "ready" && <><p role="status" className="text-sm text-muted-foreground">Question unavailable</p><Button type="button" variant="ghost" disabled={!pluginReady} onClick={() => { void finishDictation().then(onPluginDismiss); }}>Dismiss question</Button></>}
 								</div>
 							) : pending ? (

@@ -78,6 +78,10 @@ export function createDockMorph() {
 			active.target = target;
 			if (previous?.key === key) previous.height = target;
 		},
+		/** Currently running WAAPI height animation, if any (for 1:1 scroll lockstep). */
+		activeAnimation(): Animation | null {
+			return owned && live(owned.animation) ? owned.animation : null;
+		},
 		/** Layout-effect cleanup also runs for Activity hide. Reconnection starts
 		 * from the preserved DOM without replaying a stale transition. */
 		dispose() {
