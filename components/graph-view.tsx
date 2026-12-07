@@ -932,25 +932,24 @@ export function GraphChromeRow({
 					)}
 				</div>
 			)}
-			{/* The chain table (chains overlay, owner plan 2026-09-29). Own
-			    container (36px band), between the search and Import. */}
-			<div className="graph-chrome-fade-in shrink-0 rounded-xl border border-control-edge bg-control px-1 py-[3px] shadow-lg">
+			{/* The chain table (chains overlay, owner plan 2026-09-29). Unified
+			    floating pill control matching Extract files and Home actions. */}
+			<div className="graph-chrome-fade-in shrink-0">
 					<Hint label="Saved sources and reasoning chains" side="bottom">
 						<button
 							type="button"
 							onClick={onOpenChains}
 							data-testid="open-chain-table"
-							className="flex h-7 max-md:h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-row-hover"
+							className="flex h-8 max-md:h-9 items-center gap-1.5 rounded-full border border-control-edge bg-control px-3 text-xs font-medium text-muted-foreground lh-float-shadow transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
 						>
-							<ListTreeIcon className="size-3" />
+							<ListTreeIcon className="size-3.5" />
 							Sources
 						</button>
 					</Hint>
 				</div>
-			{/* Import notes — its own container (36px, header band); ALWAYS
-			    rendered (the empty-graph ruling above — the entry point). */}
+			{/* Import notes — unified floating pill control; ALWAYS rendered. */}
 			<NotesImportControl importing={importing} onImportFiles={onImportFiles} />
- { !isEmpty && <button type="button" onClick={onFit} aria-label="Fit graph" className="h-9 min-w-9 shrink-0 rounded-lg border bg-card px-2.5 text-xs text-muted-foreground hover:text-foreground">Fit</button> }
+ { !isEmpty && <button type="button" onClick={onFit} aria-label="Fit graph" className="flex h-8 max-md:h-9 min-w-9 shrink-0 items-center justify-center rounded-full border border-control-edge bg-control px-3 text-xs font-medium text-muted-foreground lh-float-shadow transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed">Fit</button> }
 			{!isEmpty && (
 				// Rendering settings — own component; the gear toggles it. The
 				// gear sits at the far right (owner, round 3) so its panel drops

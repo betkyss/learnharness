@@ -1165,7 +1165,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 				    hatch on the right, mirroring the create-buttons above.
 				    Persisted client-side. */}
 				<div data-testid="session-kind-filter-band" className="pb-2">
-				<div className="mx-3 flex items-center gap-0.5 rounded-md border border-control-edge bg-control p-0.5" data-testid="session-kind-filter">
+				<div className="mx-3 flex items-center gap-0.5 rounded-xl md:rounded-md border border-control-edge bg-control p-0.5" data-testid="session-kind-filter">
 					{(["teach", "practice", "all"] as const).map((f) => (
 						<button
 							key={f}
@@ -1174,7 +1174,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							aria-pressed={kindFilter === f}
 							onClick={() => setFilter(f)}
 							className={cn(
-								"flex-1 rounded-sm px-2 py-1 max-md:min-h-9 text-xs font-medium transition-colors",
+								"flex-1 rounded-lg md:rounded-sm px-2 py-1 max-md:min-h-9 text-xs font-medium transition-colors",
 								kindFilter === f
 									? "bg-row-selected text-foreground"
 									: "text-muted-foreground hover:text-foreground",

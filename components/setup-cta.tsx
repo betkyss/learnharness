@@ -83,7 +83,7 @@ export function ZeroKeysPill({ onOpen, inline = false }: { onOpen: () => void; i
 			type="button"
 			data-testid="setup-cta-keys"
 			onClick={onOpen}
-			className="rounded-md bg-action px-3 py-1.5 font-ui text-sm font-medium text-action-foreground transition-colors hover:bg-action/90 cursor-pointer"
+			className="flex min-h-8 items-center rounded-full bg-action px-3.5 font-ui text-xs font-medium text-action-foreground lh-float-shadow transition-colors hover:bg-action/90 cursor-pointer"
 		>
 			Connect a provider to send messages
 		</button>

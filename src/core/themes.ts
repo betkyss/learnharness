@@ -284,6 +284,7 @@ export function themeVars(c: ThemeColors, mode: ThemeMode): Record<string, strin
 		"--accent": shiftHex(c.surface, mode === "dark" ? HOVER_STEP : -HOVER_STEP),
 		"--accent-foreground": c.text,
 		"--destructive": c.error,
+		"--destructive-foreground": contrastingText(c.error),
 		"--border": c.border,
 		"--input": c.border,
 		"--ring": mode === "dark" ? "#a1a1a1" : "#666666",

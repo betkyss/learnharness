@@ -22,7 +22,7 @@ export function SessionTitle({ title, onRename, loading }: { title: string; onRe
 					onClick={onRename}
 					title={title}
 					data-plugin-chrome-title
-					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-base leading-5 md:text-sm transition-colors enabled:cursor-text enabled:hover:bg-row-hover"
+					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-sm leading-5 transition-colors enabled:cursor-text enabled:hover:bg-row-hover"
 				>
 					{title}
 				</button>

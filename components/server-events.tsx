@@ -470,7 +470,7 @@ export function ConnectionStatusPill({ className }: { className?: string }) {
 			data-testid="connection-status-pill"
 			className={className ?? "inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card/90 px-2 py-0.5 text-xs text-muted-foreground"}
 		>
-			<span className="size-1.5 animate-pulse rounded-full bg-amber-500" aria-hidden />
+			<span className="size-1.5 animate-pulse rounded-full bg-warning" aria-hidden />
 			<span>Syncing…</span>
 		</span>
 	);

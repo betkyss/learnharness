@@ -101,7 +101,7 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 				onChange={(e) => setDraft(Number(e.target.value))}
 				className="h-1.5 w-40 accent-primary"
 			/>
-			<span data-testid="transcript-width-value" className="min-w-12 whitespace-nowrap text-right text-[11px] tabular-nums text-muted-foreground">{transcriptWidthLabel(draftRem)}</span>
+			<span data-testid="transcript-width-value" className="min-w-12 whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">{transcriptWidthLabel(draftRem)}</span>
 		</span>
 	);
 }
