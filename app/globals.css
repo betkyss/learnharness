@@ -1535,3 +1535,11 @@ html:not(.lh-electron) .lh-floating-header {
 		padding-bottom: var(--mobile-safe-bottom, calc(8px + env(safe-area-inset-bottom, 0px)));
 	}
 }
+
+/* Disable browser CSS scroll-anchoring inside JS-managed chat and side-thread
+   scrollers so dock spacer updates and composer resizes stay in exact 1:1
+   lockstep with scrollTop without native scroll-anchor fighting JS updates. */
+[role="log"] > div,
+[data-side-scroll] {
+	overflow-anchor: none;
+}

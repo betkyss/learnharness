@@ -21,6 +21,7 @@ import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./us
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { composerSendAccent, useMobileComposerLayout } from "./mobile-composer-layout";
+import { shouldKeepSideThreadPinned } from "./chat-scroll-lockstep";
 
 /** Ask always opens the selected teaching segment's ONE conversation. Cite
  * is an independent action that inserts a chip into the main/thinking field. */
@@ -181,15 +182,32 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 			},
 		});
 		let prevW = scroll.clientWidth;
+		let prevH = scroll.clientHeight;
 		let observer: ResizeObserver | undefined;
 		if (typeof ResizeObserver !== "undefined") {
 			observer = new ResizeObserver(() => {
-				const widthChanged = Math.abs(scroll.clientWidth - prevW) > 12;
-				prevW = scroll.clientWidth;
-				// Keyboard open/close (height-only resize) keeps at-bottom pinned; width changes are handled by guard.
-				if (!widthChanged && scroll.dataset.orientationRestoring !== "true" && (mobileSheet || isMobileSheetViewport(window)) && followAnswer.current) {
+				const nextW = scroll.clientWidth;
+				const nextH = scroll.clientHeight;
+				const widthChanged = Math.abs(nextW - prevW) > 12;
+				const heightChanged = Math.abs(nextH - prevH) >= 0.5;
+				// Composer growth/shrink or keyboard open/close (height-only resize) keeps
+				// at-bottom pinned on BOTH desktop and mobile; width changes are handled by guard.
+				if (
+					!widthChanged &&
+					heightChanged &&
+					scroll.dataset.orientationRestoring !== "true" &&
+					shouldKeepSideThreadPinned({
+						followAnswer: followAnswer.current,
+						prevClientHeight: prevH,
+						scrollHeight: scroll.scrollHeight,
+						scrollTop: scroll.scrollTop,
+					})
+				) {
 					scroll.scrollTop = scroll.scrollHeight;
+					followAnswer.current = true;
 				}
+				prevW = nextW;
+				prevH = nextH;
 			});
 			observer.observe(scroll);
 		}

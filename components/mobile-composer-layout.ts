@@ -200,6 +200,7 @@ function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boo
 		anims.rowAnim = rowAnim;
 		rowAnim.onfinish = () => { if (anims.rowAnim === rowAnim) anims.rowAnim = null; };
 		rowAnim.oncancel = () => { if (anims.rowAnim === rowAnim) anims.rowAnim = null; };
+		row.dispatchEvent(new CustomEvent("lh:dock-animate", { bubbles: true, detail: { animation: rowAnim } }));
 	}
 
 	if (plan.editor) {
