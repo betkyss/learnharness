@@ -6,15 +6,42 @@ import { syncBuiltinESMExports } from "node:module";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { imageCreateTool } from "../harness_engineering/images/tools/image-create.ts";
 import { imageEditTool } from "../harness_engineering/images/tools/image-edit.ts";
+import { checkKanbanGuard } from "../harness_engineering/kanban/guard.ts";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { settingsTool } from "../harness_engineering/tsf/tools/settings.ts";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { DEFAULT_STACK, TsfClient, TsfError, type AuthLoginState, type AuthLoginStatus, type AuthState, type CronStatus, type CustomTheme, type FactoryState, type PromptInfo, type SendResult, type UploadResult, type Folder, type Page, type PageTree, type Settings, type Snippet, type TracesPage } from "@tsf/shared";
+import {
+  DEFAULT_STACK,
+  DEPLOY_PENDING_JOB_ID,
+  WORK_BOARD_JOB_ID,
+  TsfClient,
+  TsfError,
+  type AuthLoginState,
+  type AuthLoginStatus,
+  type AuthState,
+  type CronStatus,
+  type CustomTheme,
+  type DeployTargetStatus,
+  type FactoryState,
+  type PromptInfo,
+  type SendResult,
+  type Ticket,
+  type TicketMeta,
+  type UploadResult,
+  type Folder,
+  type Page,
+  type PageTree,
+  type Settings,
+  type Snippet,
+  type TracesPage,
+} from "@tsf/shared";
 import { loadConfig } from "../src/config.ts";
+import type { DeployExecutor } from "../src/factory/deploy.ts";
 import { openFactory, type Factory } from "../src/factory/factory.ts";
+import { TicketError } from "../src/factory/tickets.ts";
 import { createHttpApp } from "../src/http/app.ts";
 import { FileCredentialStore, FileModelsStore, call, say, installScriptedFaux, createModelCatalog, loadPrompt, MAX_OUTPUT_TOKENS, nestHeadings, silentLogger } from "#durable";
 
@@ -23,7 +50,7 @@ const SETTINGS = join(import.meta.dirname, "../../../settings.json");
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-async function boot(dir?: string, provider = "faux") {
+async function boot(dir?: string, provider = "faux", deployExecutor?: DeployExecutor) {
   const data = dir ?? mkdtempSync(join(tmpdir(), "tsf-test-"));
   if (!dir) {
     dirs.push(data);
@@ -37,7 +64,7 @@ async function boot(dir?: string, provider = "faux") {
     TSF_ENV_FILE: "none",
     TSF_CLIENT_DIR: join(data, "no-client"),
   });
-  const factory = await openFactory(cfg, silentLogger, { cron: false });
+  const factory = await openFactory(cfg, silentLogger, { cron: false, deployMonitor: false, deployExecutor });
   const { http, hub } = createHttpApp(factory);
   const server = http.listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
@@ -197,6 +224,8 @@ test("cron: the agent schedules a job, a due tick sends its prompt once, and the
 test("cron: a gate's skips are counted on the job until a run fires, and Show Cron Runs is a setting", async () => {
   const f = await boot();
   try {
+    // Isolate from the live factory's own cron jobs copied from settings.json.
+    for (const existing of await f.api.call<CronStatus[]>("cronList")) await f.api.call("cronDelete", { params: { id: existing.id } });
     await f.api.call("cronCreate", { body: { id: "gated", name: "Gated", schedule: "* * * * *", prompt: "Say that the check ran." } });
     let open = false;
     f.factory.cron.setGate((job) => (job.id === "gated" && !open ? "nothing to do" : undefined));
@@ -256,7 +285,11 @@ test("settings: invalid values are refused, model and thinking reach the agent, 
     assert.equal((await f.api.call<Settings>("settingsPatch", { body: { animations: { barPulse: "sweep" } } })).animations.barPulse, "sweep");
     await assert.rejects(f.api.call("settingsPatch", { body: { animations: { barPulse: "explode" } } }), (e: TsfError) => e.status === 400);
     const navBars = async () => (await f.api.call<Settings>("settingsGet")).navBars;
-    assert.deepEqual((await navBars()).pages.map((n) => n.id), ["spacer", "unselect", "newFolder"], "the list's buttons by default");
+    assert.deepEqual(
+      (await navBars()).pages.map((n) => n.id),
+      ["modeSwitch", "spacer", "boardView", "unselect", "newTicket", "newFolder"],
+      "the board's buttons by default",
+    );
     await f.api.call("settingsPatch", { body: { navBars: { center: [{ id: "spend", width: "half" }] } } });
     let bars = await navBars();
     assert.deepEqual(bars.center, [{ id: "spend", width: "half", visible: true }], "an item placed in a bar leaves the bar it was in");
@@ -314,7 +347,7 @@ test("the system prompt renders every section and only takes known variables", a
     // The test copies the live settings.json: start without the engineer's snippets.
     for (const s of (await f.api.call<Settings>("settingsGet")).snippets) await f.api.call("snippetDelete", { params: { id: s.id } });
     const info = await f.api.call<PromptInfo>("promptGet");
-    assert.deepEqual(info.sections.map((s) => s.key), ["factory", "pages", "images", "tsf"]);
+    assert.deepEqual(info.sections.map((s) => s.key), ["factory", "pages", "images", "tsf", "kanban"]);
     assert.match(info.rendered, /a Tiny Software Factory/);
     assert.ok(!info.rendered.includes("{{"), "variables are filled in");
     await assert.rejects(f.api.call("promptSet", { body: { template: "Hello {{nope}}" } }), (e: TsfError) => e.status === 400);
@@ -323,7 +356,7 @@ test("the system prompt renders every section and only takes known variables", a
     const snippet = await f.api.call<Snippet>("snippetCreate", { body: { title: "Release rules", text: "Never tag a release on a Friday in {{time_zone}}." } });
     assert.equal(snippet.id, "release-rules");
     let info2 = await f.api.call<PromptInfo>("promptGet");
-    assert.deepEqual(info2.sections.map((s) => s.key), ["factory", "snippet:release-rules", "pages", "images", "tsf"]);
+    assert.deepEqual(info2.sections.map((s) => s.key), ["factory", "snippet:release-rules", "pages", "images", "tsf", "kanban"]);
     assert.deepEqual(info2.sections.slice(0, 3).map((s) => [s.kind, s.source]), [["custom", "System prompt"], ["custom", "Snippet: Release rules"], ["extension", "Pages"]]);
     assert.equal(info2.sections[2].origin, "apps/tsf-server/harness_engineering/pages/prompt.md");
     assert.match(info2.rendered, /Never tag a release on a Friday in [A-Za-z_/]+\./);
@@ -817,6 +850,154 @@ test("concurrent settings PATCH during a slow catalog refresh is never overwritt
     assert.equal(durableAgent.thinkingLevel, "low");
   } finally {
     release.resolve();
+    await f.close();
+  }
+});
+
+test("kanban guard blocks mutations outside .worktrees and git push while allowing read-only commands and worktree edits", () => {
+  const root = "/repo";
+  assert.equal(checkKanbanGuard("write", { path: ".worktrees/fix-scroll/app/page.tsx" }, root), undefined);
+  assert.equal(checkKanbanGuard("edit", { path: "/repo/.worktrees/fix-scroll/src/a.ts" }, root), undefined);
+  assert.match(checkKanbanGuard("write", { path: "app/page.tsx" }, root) ?? "", /inside \.worktrees/);
+  assert.match(checkKanbanGuard("write", { path: ".worktrees/fix-scroll/.env" }, root) ?? "", /\.env/);
+  assert.match(checkKanbanGuard("edit", { path: ".tsf/settings.json" }, root) ?? "", /\.tsf/);
+  assert.equal(checkKanbanGuard("bash", { command: "cat package.json 2>&1 | head -20" }, root), undefined);
+  assert.equal(checkKanbanGuard("bash", { command: "git status -sb && git log -n 5 --oneline" }, root), undefined);
+  assert.equal(checkKanbanGuard("bash", { command: "cd .worktrees/fix-scroll && npm run typecheck && git add -A && git commit -m 'fix'" }, root), undefined);
+  assert.match(checkKanbanGuard("bash", { command: "cd .worktrees/fix-scroll && git push origin tsf/fix-scroll" }, root) ?? "", /git push is blocked/);
+  assert.match(checkKanbanGuard("bash", { command: "git merge tsf/fix-scroll" }, root) ?? "", /main checkout/);
+  assert.match(checkKanbanGuard("bash", { command: "npm install left-pad" }, root) ?? "", /installing packages/);
+  assert.match(checkKanbanGuard("bash", { command: "echo hi > app/page.tsx" }, root) ?? "", /mutating files/);
+  assert.match(checkKanbanGuard("bash", { command: "pkill -f next" }, root) ?? "", /pkill/);
+});
+
+test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing, offline pending_deploy and cron gates", async () => {
+  let macbookOnline = false;
+  let headSha = "1111111111111111111111111111111111111111";
+  let buildCalls = 0;
+  let deployCalls = 0;
+  const executor: DeployExecutor = {
+    async probe() {
+      return macbookOnline;
+    },
+    async gitHead() {
+      return headSha;
+    },
+    async merge(_root, opts) {
+      if (opts.expectedCommit === "deadbeef0000") {
+        throw new TicketError("Branch moved from approved commit deadbeef0.");
+      }
+      headSha = "2222222222222222222222222222222222222222";
+      return { mergedCommit: headSha, pushed: true };
+    },
+    async build() {
+      buildCalls++;
+    },
+    async deploy() {
+      deployCalls++;
+      if (!macbookOnline) return { status: "offline", error: "MacBook (macbook) is offline or unreachable over SSH." };
+      return { status: "ok", output: "Deployed LearnHarness.app cleanly." };
+    },
+  };
+
+  const f = await boot(undefined, "faux", executor);
+  try {
+    // 1. CRUD + validation (TicketError -> 400) + subtasks + note + proof
+    await assert.rejects(f.api.call("ticketCreate", { body: { title: "" } }), (e: TsfError) => e.status === 400);
+    const created = await f.api.call<Ticket>("ticketCreate", {
+      body: { title: "Fix mobile scroll", description: "Keep scroll anchored on iOS.", priority: "high" },
+    });
+    assert.equal(created.id, "fix-mobile-scroll");
+    assert.equal(created.status, "queue");
+    const planned = await f.api.call<Ticket>("ticketUpdate", {
+      params: { id: created.id },
+      body: { status: "in_progress", plan: [{ text: "Fix anchor hook", done: true }, { text: "Add regression test", done: false }] },
+    });
+    assert.equal(planned.planDone, 1);
+    assert.equal(planned.planTotal, 2);
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const withProof = await f.api.call<Ticket>("ticketProof", {
+      params: { id: created.id },
+      body: { data: `data:image/png;base64,${png}`, caption: "Mobile viewport proof" },
+    });
+    assert.equal(withProof.proofCount, 1);
+    assert.match(withProof.proofs[0].url, /^\/images\/proof-/);
+
+    // 2. Ask human gate -> review, then approve -> tsf.answer trace + transcript attribution
+    const asked = f.factory.tickets.askGate(created.id, { question: "Ready to merge & deploy?", commit: "aaaa11112222" });
+    assert.equal(asked.status, "review");
+    assert.equal(asked.gate?.status, "pending");
+
+    // Work-the-board gate skips while only pending-review ticket exists
+    f.factory.cron.start(async (j, at, requestId) => f.factory.agent().sendCron(j, at, requestId));
+    f.factory.cron.stop();
+    const cursor = f.factory.cron as unknown as { cursor: number };
+    const now = Date.now();
+    await f.api.call("cronUpdate", { params: { id: WORK_BOARD_JOB_ID }, body: { schedule: "* * * * *", enabled: true } });
+    await f.api.call("cronUpdate", { params: { id: DEPLOY_PENDING_JOB_ID }, body: { schedule: "* * * * *", enabled: true } });
+    cursor.cursor = now - 61_000;
+    await f.factory.cron.tick(now);
+    let jobs = await f.api.call<CronStatus[]>("cronList");
+    assert.match(jobs.find((j) => j.id === WORK_BOARD_JOB_ID)?.skipped?.reason ?? "", /no actionable tickets/);
+    assert.match(jobs.find((j) => j.id === DEPLOY_PENDING_JOB_ID)?.skipped?.reason ?? "", /no tickets awaiting deploy/);
+
+    // Engineer approves via human-only endpoint
+    const answered = await f.api.call<{ ticket: Ticket }>("ticketAnswer", {
+      params: { id: created.id },
+      body: { decision: "approved", note: "Ship it" },
+    });
+    assert.equal(answered.ticket.gate?.status, "approved");
+    await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
+    const answerTraces = await f.api.call<TracesPage>("traces", { query: { source: "answer" } });
+    assert.equal(answerTraces.runs.length, 1);
+    assert.equal(answerTraces.runs[0].label, "Fix mobile scroll");
+    const transcript = await (await fetch(`${f.url}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
+    assert.match(transcript, /### Answer: Fix mobile scroll/);
+
+    // 3. Merge + build when MacBook is offline -> ticket moves to pending_deploy without losing merge/build
+    const offlineOutcome = await f.factory.deploy.mergeAndDeploy(created.id);
+    assert.equal(offlineOutcome.status, "pending_deploy");
+    assert.equal(buildCalls, 1);
+    assert.equal(deployCalls, 1);
+    const pendingTicket = await f.api.call<Ticket>("ticketGet", { params: { id: created.id } });
+    assert.equal(pendingTicket.status, "pending_deploy");
+    assert.equal(pendingTicket.mergedCommit, headSha);
+
+    // 4. deploy-pending cron gate skips while MacBook is offline (0 tokens)
+    cursor.cursor = now + 59_000;
+    await f.factory.cron.tick(now + 120_000);
+    jobs = await f.api.call<CronStatus[]>("cronList");
+    assert.match(jobs.find((j) => j.id === DEPLOY_PENDING_JOB_ID)?.skipped?.reason ?? "", /offline/);
+
+    // 5. Add a second pending_deploy ticket, bring MacBook online -> probe updates state, cron gate opens, deployRun closes BOTH
+    const t2 = await f.api.call<Ticket>("ticketCreate", { body: { title: "Second fix" } });
+    f.factory.tickets.markMergedPendingDeploy(t2.id, headSha, "MacBook offline");
+    macbookOnline = true;
+    const probed = await f.api.call<DeployTargetStatus>("deployStatus", { query: { probe: "1" } });
+    assert.equal(probed.reachable, true);
+    assert.equal(probed.pendingCount, 2);
+
+    const deployRes = await f.api.call<{ status: string; deployedTicketIds: string[] }>("deployRun", { body: {} });
+    assert.equal(deployRes.status, "deployed");
+    assert.deepEqual(deployRes.deployedTicketIds.sort(), ["fix-mobile-scroll", "second-fix"]);
+    assert.equal(buildCalls, 1, "reuses fresh build when HEAD already matches dist/mac-arm64/LearnHarness.app");
+    await f.api.call("deployRun", { body: { forceRebuild: true } });
+    assert.equal(buildCalls, 2, "forceRebuild triggers a fresh build");
+    const list = await f.api.call<TicketMeta[]>("ticketList");
+    assert.ok(list.every((t) => t.status === "done" && t.deployedCommit === headSha));
+
+    // 6. Commit-pinned merge refuses when branch moved since approval
+    const t3 = await f.api.call<Ticket>("ticketCreate", { body: { title: "Pinned test" } });
+    f.factory.tickets.askGate(t3.id, { question: "Merge?", commit: "deadbeef0000" });
+    f.factory.tickets.answerGate(t3.id, "approved");
+    await assert.rejects(f.factory.deploy.mergeAndDeploy(t3.id), (e: Error) => e.name === "TicketError" && /Branch moved/.test(e.message));
+
+    // 7. Kanban settings validation + hand-edit preservation
+    const updatedCfg = await f.api.call<Settings>("settingsPatch", { body: { kanban: { probeIntervalSec: 30, pushOnMerge: false } } });
+    assert.equal(updatedCfg.kanban.probeIntervalSec, 30);
+    assert.equal(updatedCfg.kanban.pushOnMerge, false);
+    await assert.rejects(f.api.call("settingsPatch", { body: { kanban: { probeIntervalSec: 5 } } }), (e: TsfError) => e.status === 400);
+  } finally {
     await f.close();
   }
 });

@@ -3,7 +3,7 @@
 // the cron scheduler. close() shuts it all down.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { tierLabel, toPolicy, type FactoryState } from "@tsf/shared";
+import { DEPLOY_PENDING_JOB_ID, WORK_BOARD_JOB_ID, tierLabel, toPolicy, type FactoryState } from "@tsf/shared";
 import { createModelCatalog, FileCredentialStore, FileModelsStore, openHarness, type DurableHarness } from "#durable";
 import { createExtensions, FAUX_RULES } from "../../harness_engineering/index.ts";
 import type { Config } from "../config.ts";
@@ -13,10 +13,12 @@ import { AuthService } from "./auth.ts";
 import { Bus } from "./bus.ts";
 import { CronService } from "./cron.ts";
 import { openDb } from "./db.ts";
+import { DeployService, type DeployExecutor } from "./deploy.ts";
 import type { FactoryDeps } from "./deps.ts";
 import { SettingsStore } from "./settings.ts";
 import { SnippetService } from "./snippets.ts";
 import { ThemeService } from "./themes.ts";
+import { TicketStore } from "./tickets.ts";
 import { TraceStore } from "./traces.ts";
 import { PageStore } from "./pages.ts";
 
@@ -25,13 +27,22 @@ export interface Factory extends FactoryDeps {
   close(): Promise<void>;
 }
 
-export async function openFactory(config: Config, log: Logger, options: { cron?: boolean } = {}): Promise<Factory> {
+export async function openFactory(
+  config: Config,
+  log: Logger,
+  options: { cron?: boolean; deployMonitor?: boolean; deployExecutor?: DeployExecutor } = {},
+): Promise<Factory> {
   const { dataDir } = config.paths;
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const bus = new Bus();
   const db = openDb(join(dataDir, "tsf.sqlite"));
   const settings = new SettingsStore(config.paths.settingsFile, log);
   const pages = new PageStore(db, bus);
+  const tickets = new TicketStore(db, bus);
+  const deploy = new DeployService(
+    { rootDir: config.paths.rootDir, tsfDir: config.paths.tsfDir, dataDir, settings, tickets, bus, log },
+    options.deployExecutor,
+  );
   const cron = new CronService(settings, db, bus, log);
   const snippets = new SnippetService(settings, () => promptVars({ config, settings }));
   const themes = new ThemeService(settings);
@@ -80,6 +91,8 @@ export async function openFactory(config: Config, log: Logger, options: { cron?:
       return next;
     },
     pages,
+    tickets,
+    deploy,
     cron,
     snippets,
     themes,
@@ -120,6 +133,21 @@ export async function openFactory(config: Config, log: Logger, options: { cron?:
     });
   }
   settings.watch();
+  cron.setGate((job) => {
+    if (job.id === WORK_BOARD_JOB_ID) {
+      if (agent && agent.info().status !== "idle") return "the agent is busy";
+      return tickets.actionable().length ? undefined : "the board has no actionable tickets";
+    }
+    if (job.id === DEPLOY_PENDING_JOB_ID) {
+      if (agent && agent.info().status !== "idle") return "the agent is busy";
+      if (!tickets.pendingDeploy().length) return "no tickets awaiting deploy";
+      const st = deploy.status();
+      if (st.deploying) return "a deploy is already running";
+      return st.reachable ? undefined : `MacBook (${st.host}) is offline`;
+    }
+    return undefined;
+  });
+  if (options.deployMonitor !== false) deploy.start();
   if (options.cron !== false) cron.start((job, at, requestId) => agent!.sendCron(job, at, requestId));
 
   function state(): FactoryState {
@@ -154,6 +182,8 @@ export async function openFactory(config: Config, log: Logger, options: { cron?:
       tools: a.tools(s),
       extensions: a.extensions(s),
       ...pages.tree(),
+      tickets: tickets.list(),
+      deployTarget: deploy.status(),
       cron: cron.list(),
       spend: traces.spend(),
       today: traces.today(),
@@ -184,6 +214,7 @@ export async function openFactory(config: Config, log: Logger, options: { cron?:
     async close() {
       lifecycle.abort();
       cron.stop();
+      deploy.stop();
       settings.close();
       unsubscribe();
       await auth.close();

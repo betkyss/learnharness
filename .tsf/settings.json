@@ -1,1 +1,122 @@
-{}
+{
+  "name": "LearnHarness Factory",
+  "workspace": "root",
+  "theme": "factory",
+  "agent": {
+    "model": "S-",
+    "thinking": "max",
+    "whenBusy": "steer",
+    "disabledTools": [],
+    "disabledExtensions": [],
+    "compaction": {
+      "enabled": true,
+      "background": 200000,
+      "force": 250000
+    }
+  },
+  "models": {
+    "showAsTiers": false,
+    "thinkingDisplay": "entry",
+    "stack": [
+      { "grade": "S+", "provider": "antigravity", "model": "gemini-4-neon", "thinking": "xhigh" },
+      { "grade": "S", "provider": "openai-codex", "model": "gpt-6.2-astra", "thinking": "xhigh" },
+      { "grade": "S-", "provider": "openai-codex", "model": "gpt-6.2-sol", "thinking": "xhigh" },
+      { "grade": "A+", "provider": "antigravity", "model": "claude-opus-5-5", "thinking": "high" },
+      { "grade": "A", "provider": "antigravity", "model": "gemini-4-hydrogen", "thinking": "xhigh" },
+      { "grade": "A-", "provider": "openai-codex", "model": "gpt-6.1-terra", "thinking": "max" },
+      { "grade": "B+", "provider": "antigravity", "model": "claude-sonnet-5-5", "thinking": "high" },
+      { "grade": "B", "model": "anthropic/claude-haiku-5.5", "thinking": "high" },
+      { "grade": "B-", "model": "deepseek/deepseek-v4.1-flash-1017", "thinking": "high" },
+      { "grade": "C+", "provider": "openai-codex", "model": "gpt-6-luna", "thinking": "high" },
+      { "grade": "C", "model": "z-ai/glm-5.3-flash", "thinking": "high" }
+    ]
+  },
+  "cron": [
+    {
+      "id": "work-the-board",
+      "name": "Work the board",
+      "schedule": "*/5 * * * *",
+      "prompt": "## Purpose\n\nAdvance the highest-priority actionable LearnHarness ticket on the Kanban board through planning, worktree implementation, verification and approval request.\n\n## Variables\n\n- `BASE`: main-fork\n\n## Instructions\n\n- Pick one ticket in priority order: `needs_work` feedback first, then `in_progress`, then `plan`, then highest-priority `queue` ticket.\n- All file edits and builds stay inside `.worktrees/<ticket-id>`. Never merge, push or deploy without engineer Approve.\n- Always run `npm run typecheck`, `npm run lint`, and `npm test` inside the worktree before requesting approval. For UI changes, also capture and attach a Playwright proof via `kanban_screenshot`.\n- Call `kanban_ask_approval` when ready and return immediately without waiting.\n\n## Workflow\n\n1. Call `kanban_tickets` (`action: \"list\"`) and inspect the chosen ticket with `action: \"get\"`.\n2. Focus the ticket with `tsf_ui`.\n3. If in `queue` or missing a plan, move to `plan`, read the relevant files, and save concrete subtasks with `set_plan`.\n4. Create or inspect the worktree via `kanban_worktree`, move to `in_progress`, implement the subtasks, check them off, and run all required checks (plus `kanban_screenshot` for UI changes).\n5. Commit cleanly inside the worktree, add a concise verification note, and call `kanban_ask_approval`.\n\n## Definition Of Done\n\n- The chosen ticket's plan, notes, proofs and status accurately reflect what was done.\n- If complete and verified, the ticket is in `review` with a pending commit-pinned approval request.\n- Reply in one or two sentences stating which ticket moved and where it stands.",
+      "enabled": true
+    },
+    {
+      "id": "deploy-pending",
+      "name": "Deploy pending to MacBook",
+      "schedule": "*/2 * * * *",
+      "prompt": "## Purpose\n\nDeploy the latest merged `LearnHarness.app` build to MacBook now that it is reachable, and mark all `pending_deploy` tickets as `done`.\n\n## Variables\n\n- `HOST`: macbook\n\n## Instructions\n\n- Only run `kanban_deploy_pending`; do not edit repository code or touch worktrees.\n- If multiple merged tickets are queued in `pending_deploy`, deploy the latest build once to close them all together.\n\n## Workflow\n\n1. Call `kanban_deploy_pending` (`action: \"deploy\"`).\n2. Check the result and ensure every deployed ticket moved to `done` (or stayed in `pending_deploy` with the exact error if deployment failed).\n\n## Definition Of Done\n\n- `kanban_deploy_pending` ran and updated ticket states accurately.\n- Reply in one sentence summarizing what deployed to `HOST` and which tickets closed.",
+      "enabled": true
+    }
+  ],
+  "showCronRuns": false,
+  "snippets": [],
+  "customThemes": [],
+  "hotkeys": {},
+  "animations": {
+    "sliding": true,
+    "caret": true,
+    "thinking": true,
+    "press": true,
+    "toolPop": true,
+    "unread": true,
+    "countUp": true,
+    "barPulse": "waterDrop"
+  },
+  "navBars": {
+    "global": [
+      { "id": "status", "width": "small", "visible": true },
+      { "id": "macbookStatus", "width": "small", "visible": true },
+      { "id": "spacer", "width": "small", "visible": true },
+      { "id": "spend", "width": "small", "visible": true },
+      { "id": "panels", "width": "small", "visible": true },
+      { "id": "settings", "width": "small", "visible": true },
+      { "id": "spendTotal", "width": "small", "visible": false },
+      { "id": "runsToday", "width": "small", "visible": false },
+      { "id": "toolCallsToday", "width": "small", "visible": false },
+      { "id": "tokensIn", "width": "small", "visible": false },
+      { "id": "tokensOut", "width": "small", "visible": false },
+      { "id": "tokensTotal", "width": "small", "visible": false },
+      { "id": "avgRun", "width": "small", "visible": false },
+      { "id": "openAgent", "width": "small", "visible": false },
+      { "id": "openKanban", "width": "small", "visible": false },
+      { "id": "openContext", "width": "small", "visible": false },
+      { "id": "openModels", "width": "small", "visible": false },
+      { "id": "openPrompt", "width": "small", "visible": false },
+      { "id": "openTools", "width": "small", "visible": false },
+      { "id": "openCron", "width": "small", "visible": false },
+      { "id": "openTraces", "width": "small", "visible": false },
+      { "id": "openHarness", "width": "small", "visible": false },
+      { "id": "openTheme", "width": "small", "visible": false },
+      { "id": "openAnimations", "width": "small", "visible": false },
+      { "id": "openNavBars", "width": "small", "visible": false },
+      { "id": "openHotkeys", "width": "small", "visible": false }
+    ],
+    "pages": [
+      { "id": "modeSwitch", "width": "small", "visible": true },
+      { "id": "spacer", "width": "small", "visible": true },
+      { "id": "boardView", "width": "small", "visible": true },
+      { "id": "unselect", "width": "small", "visible": true },
+      { "id": "newTicket", "width": "small", "visible": true },
+      { "id": "newFolder", "width": "small", "visible": true }
+    ],
+    "center": [],
+    "agent": [
+      { "id": "spacer", "width": "small", "visible": true },
+      { "id": "model", "width": "small", "visible": false },
+      { "id": "context", "width": "small", "visible": false },
+      { "id": "contextBar", "width": "full", "visible": false },
+      { "id": "compact", "width": "small", "visible": false },
+      { "id": "newSession", "width": "small", "visible": false }
+    ]
+  },
+  "kanban": {
+    "baseBranch": "main-fork",
+    "remote": "origin",
+    "pushOnMerge": true,
+    "sshHost": "macbook",
+    "remoteAppPath": "/Applications/LearnHarness.app",
+    "remoteBackupDir": "/Users/q/Library/Application Support/LearnHarness/backups",
+    "remoteServiceLabel": "local.learnharness.web",
+    "remoteHealthUrl": "http://127.0.0.1:17839/api/health",
+    "probeIntervalSec": 60
+  }
+}

@@ -23,6 +23,7 @@ import {
   type AgentInfo,
   type CronJob,
   type ExtensionInfo,
+  type GateDecision,
   type ModelView,
   type PromptInfo,
   type PromptSection,
@@ -30,6 +31,7 @@ import {
   type SendResult,
   type Settings,
   type Thinking,
+  type Ticket,
   type ToolInfo,
   type WireMessage,
 } from "@tsf/shared";
@@ -214,7 +216,9 @@ export class AgentService {
           ? `Cron: ${latest.label}`
           : latest.source === "page"
             ? `Page: ${latest.label}`
-            : "Answering you"
+            : latest.source === "answer"
+              ? `Answer: ${latest.label}`
+              : "Answering you"
         : this.running
           ? "Working"
           : undefined;
@@ -287,6 +291,35 @@ export class AgentService {
       this.ctx,
     );
     const status = await submission.status(this.ctx);
+    return { submissionId: submission.id as number, queued: status.status === "queued" };
+  }
+
+  /** Human gate decision on a ticket: written as a tsf.answer entry so the transcript and traces label it Answer. */
+  async sendAnswer(ticket: Ticket, decision: GateDecision, note?: string): Promise<{ submissionId: number; queued: boolean }> {
+    const commit = ticket.gate?.commit ?? "unknown";
+    const summary =
+      decision === "approved"
+        ? `Approved commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`
+        : `Needs work on commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`;
+    const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_answer.md", {
+      ticket_id: ticket.id,
+      title: ticket.title,
+      decision,
+      commit,
+      text: summary,
+    });
+    const submission = await this.conversation.submit(
+      {
+        type: "input",
+        content,
+        whenBusy: "followUp",
+        requestId: `answer:${ticket.id}:${Date.now()}`,
+        entry: { kind: "tsf.answer", data: { ticketId: ticket.id, title: ticket.title, decision, commit, text: summary } },
+      },
+      this.ctx,
+    );
+    const status = await submission.status(this.ctx);
+    this.deps.log.info("agent.answer", { ticketId: ticket.id, decision, submissionId: submission.id });
     return { submissionId: submission.id as number, queued: status.status === "queued" };
   }
 

@@ -9,6 +9,7 @@ import ContextTab from "./settings/ContextTab.vue";
 import CronTab from "./settings/CronTab.vue";
 import HarnessTab from "./settings/HarnessTab.vue";
 import HotkeysTab from "./settings/HotkeysTab.vue";
+import KanbanTab from "./settings/KanbanTab.vue";
 import ModelsTab from "./settings/ModelsTab.vue";
 import NavBarsTab from "./settings/NavBarsTab.vue";
 import PromptTab from "./settings/PromptTab.vue";
@@ -21,6 +22,7 @@ import { factory, ui, type SettingsTab } from "../lib/store";
 
 const VIEWS: Record<SettingsTab, Component> = {
   agent: AgentTab,
+  kanban: KanbanTab,
   context: ContextTab,
   models: ModelsTab,
   prompt: PromptTab,

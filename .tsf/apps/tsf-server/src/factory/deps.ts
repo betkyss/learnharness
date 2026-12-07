@@ -9,9 +9,11 @@ import type { AgentService } from "./agent.ts";
 import type { AuthService } from "./auth.ts";
 import type { Bus } from "./bus.ts";
 import type { CronService } from "./cron.ts";
+import type { DeployService } from "./deploy.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { SnippetService } from "./snippets.ts";
 import type { ThemeService } from "./themes.ts";
+import type { TicketStore } from "./tickets.ts";
 import type { TraceStore } from "./traces.ts";
 import type { PageStore } from "./pages.ts";
 
@@ -24,6 +26,8 @@ export interface FactoryDeps {
   settings: SettingsStore;
   patchSettings(patch: SettingsPatch): Promise<Settings>;
   pages: PageStore;
+  tickets: TicketStore;
+  deploy: DeployService;
   cron: CronService;
   snippets: SnippetService;
   themes: ThemeService;

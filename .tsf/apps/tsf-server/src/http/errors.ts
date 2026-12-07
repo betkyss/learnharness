@@ -19,7 +19,7 @@ export class ApiFault extends Error {
 export const invalid = (message: string) => new ApiFault("invalid", message);
 export const notFound = (message: string) => new ApiFault("not_found", message);
 
-const CALLER_ERRORS = new Set(["SettingsError", "PageError", "PromptError", "AuthError", "ConversationBusy"]);
+const CALLER_ERRORS = new Set(["SettingsError", "PageError", "TicketError", "PromptError", "AuthError", "ConversationBusy"]);
 
 export function errorMiddleware(log: Logger): ErrorRequestHandler {
   return (error, req, res, _next) => {

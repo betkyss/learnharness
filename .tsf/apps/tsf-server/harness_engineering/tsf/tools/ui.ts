@@ -3,35 +3,41 @@ import { StringEnum, Type } from "@earendil-works/pi-ai";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 
-const ACTIONS = ["focus", "unfocus", "layout", "toast", "settings"] as const;
+const ACTIONS = ["focus", "unfocus", "mode", "layout", "toast", "settings"] as const;
 const PANELS = ["list", "page", "agent"] as const;
-const TABS = ["agent", "context", "cron", "traces", "models", "tools", "prompt", "extensions", "theme", "animations", "navBars", "hotkeys"] as const;
+const TABS = ["agent", "kanban", "context", "cron", "traces", "models", "tools", "prompt", "extensions", "theme", "animations", "navBars", "hotkeys"] as const;
 
 export function uiTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "tsf_ui",
     description:
-      "Control the factory's interface on every open screen. focus opens a page, or a folder in the list, by id; unfocus closes the open page; layout picks which panels show: the list, the page and the agent; toast shows a short notice; settings opens a settings tab.",
+      "Control the factory's interface on every open screen. focus opens a ticket (in Board mode) or a page/folder (in Pages mode) by id; unfocus closes the open ticket or page; mode switches between board and pages; layout picks which panels show; toast shows a short notice; settings opens a settings tab.",
     parameters: Type.Object({
-      action: StringEnum(ACTIONS, { description: "focus, unfocus, layout, toast or settings." }),
-      id: Type.Optional(Type.String({ description: "focus: a page id or a folder id." })),
+      action: StringEnum(ACTIONS, { description: "focus, unfocus, mode, layout, toast or settings." }),
+      id: Type.Optional(Type.String({ description: "focus: a ticket id, page id or folder id." })),
+      mode: Type.Optional(StringEnum(["board", "pages"] as const, { description: "mode: board or pages." })),
       panels: Type.Optional(Type.Array(StringEnum(PANELS), { description: "layout: the panels to show, one or more. The list alone fills the screen." })),
       text: Type.Optional(Type.String({ description: "toast: one short sentence." })),
       tone: Type.Optional(StringEnum(["info", "ok", "warn", "bad"] as const)),
       tab: Type.Optional(StringEnum(TABS)),
     }),
     enums: { action: ACTIONS },
-    example: { action: "toast", text: "Nightly audit finished: 2 issues", tone: "warn" },
+    example: { action: "toast", text: "Review ready: fix-mobile-scroll", tone: "info" },
     execute: async (args) => {
       if (args.action === "focus") {
-        if (!args.id || !(deps.pages.get(args.id) || deps.pages.folder(args.id)))
-          return toolError(`No page or folder "${args.id ?? ""}".`, ["pages_read lists them."]);
+        if (!args.id || !(deps.tickets.get(args.id) || deps.pages.get(args.id) || deps.pages.folder(args.id)))
+          return toolError(`No ticket, page or folder "${args.id ?? ""}".`, ["kanban_tickets list or pages_read lists them."]);
         deps.ui({ action: "focus", id: args.id });
         return toolText(`Opened ${args.id}.`);
       }
       if (args.action === "unfocus") {
         deps.ui({ action: "unfocus" });
-        return toolText("Closed the open page.");
+        return toolText("Closed the open item.");
+      }
+      if (args.action === "mode") {
+        if (args.mode !== "board" && args.mode !== "pages") return toolError('mode needs "board" or "pages".');
+        deps.ui({ action: "mode", mode: args.mode });
+        return toolText(`Switched to ${args.mode} view.`);
       }
       if (args.action === "layout") {
         if (!args.panels?.length) return toolError('layout needs panels: one or more of "list", "page" and "agent".');

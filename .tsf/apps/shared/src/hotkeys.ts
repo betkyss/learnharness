@@ -6,15 +6,16 @@
 export const HOTKEY_GROUPS = ["Panels", "Agent", "Settings", "General"] as const;
 
 export const HOTKEY_ACTIONS = [
-  { id: "list", group: "Panels", label: "Open or close the list", key: "[" },
-  { id: "page", group: "Panels", label: "Open or close the page", key: "\\" },
-  { id: "unfocus", group: "Panels", label: "Unfocus: close the open page", key: "`" },
+  { id: "list", group: "Panels", label: "Open or close the board", key: "[" },
+  { id: "page", group: "Panels", label: "Open or close the ticket", key: "\\" },
+  { id: "unfocus", group: "Panels", label: "Unfocus: close the open ticket or page", key: "`" },
   { id: "agent", group: "Panels", label: "Open or close the agent", key: "]" },
   { id: "message", group: "Agent", label: "Message the agent", key: "/" },
   { id: "stop", group: "Agent", label: "Stop the agent", key: "mod+." },
   { id: "whenBusy", group: "Agent", label: "When busy: queue or steer", key: "b" },
   { id: "settings", group: "Settings", label: "Settings", key: "," },
   { id: "agentSettings", group: "Settings", label: "Agent settings", key: "s" },
+  { id: "kanban", group: "Settings", label: "Kanban and Deploy", key: "k" },
   { id: "context", group: "Settings", label: "Context", key: "c" },
   { id: "models", group: "Settings", label: "Model", key: "m" },
   { id: "prompt", group: "Settings", label: "Prompt", key: "p" },
@@ -32,8 +33,8 @@ export type HotkeyId = (typeof HOTKEY_ACTIONS)[number]["id"];
 
 /** Keys that cannot change: digits open pages, Esc closes things. */
 export const FIXED_HOTKEYS = [
-  { keys: ["1", "9"], group: "Panels", label: "Open page 1 to 9 in the list" },
-  { keys: ["Esc"], group: "General", label: "Close a dialog, leave the message box, or close the open page" },
+  { keys: ["1", "9"], group: "Panels", label: "Open ticket or page 1 to 9 in the list" },
+  { keys: ["Esc"], group: "General", label: "Close a dialog, leave the message box, or close the open item" },
   { keys: ["↑ ↓"], group: "Agent", label: "Earlier and later prompts, in the message box" },
 ] as const;
 

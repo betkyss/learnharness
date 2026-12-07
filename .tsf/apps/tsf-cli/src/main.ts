@@ -24,8 +24,10 @@ import {
   type CronStatus,
   type AuthLoginState,
   type AuthState,
+  type DeployTargetStatus,
   type ModelProvider,
   type FactoryState,
+  type KanbanSettings,
   type PromptInfo,
   type SendResult,
   type UploadResult,
@@ -33,6 +35,10 @@ import {
   type SettingsPatch,
   type CustomTheme,
   type Snippet,
+  type Ticket,
+  type TicketMeta,
+  type TicketPriority,
+  type TicketStatus,
   type TraceDetail,
   type TracesPage,
   type Folder,
@@ -59,6 +65,16 @@ const HELP = `tsf: operate this Tiny Software Factory
   cron add --name <n> --schedule "<cron>" --prompt "<text>" [--id <id>] [--off]
   cron update <id> [--name] [--schedule] [--prompt] [--on|--off]
   cron run <id> [--wait 120] | cron rm <id>
+
+  tickets                                list Kanban tickets
+  tickets show <id> | tickets rm <id>
+  tickets add --title <t> [--file spec.md | --description "<md>"] [--status queue] [--priority normal]
+  tickets update <id> [--title <t>] [--status <s>] [--priority <p>] [--file spec.md | --description "<md>"]
+  tickets move <id> <status> | tickets note <id> "<text>"
+  tickets approve <id> [--note "<text>"] | tickets reject <id> --note "<text>"
+
+  deploy [status [--probe] | run [--rebuild]]
+                                         MacBook deploy status or deploy pending tickets
 
   pages                                  the list: folders and pages as a tree
   pages show <id> | pages rm <id>
@@ -89,8 +105,8 @@ const HELP = `tsf: operate this Tiny Software Factory
   tools | tools on <name> | tools off <name>
   extensions | extensions on <name> | extensions off <name>
   prompt | prompt --rendered | prompt set --file SYSTEM_PROMPT.md
-  traces [--hours 24] [--source chat|cron|page] [--q text] | traces <run id>
-  ui toast "<text>" | ui focus <page or folder id> | ui unfocus | ui layout list,page,agent
+  traces [--hours 24] [--source chat|cron|answer|page] [--q text] | traces <run id>
+  ui toast "<text>" | ui focus <ticket, page or folder id> | ui unfocus | ui mode <board|pages> | ui layout list,page,agent
 
   --json prints the raw API response. TSF_URL and TSF_TOKEN reach a remote factory.`;
 
@@ -125,6 +141,12 @@ const { values: flags, positionals } = parseArgs({
     source: { type: "string" },
     q: { type: "string" },
     device: { type: "boolean" },
+    status: { type: "string" },
+    priority: { type: "string" },
+    description: { type: "string" },
+    note: { type: "string" },
+    probe: { type: "boolean" },
+    rebuild: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -152,6 +174,8 @@ function stateLine(s: FactoryState): string {
     `model      ${model}, thinking ${a.thinking}, context ${tokens(a.context.tokens)} of ${tokens(a.context.window)}`,
     `workspace  ${a.cwd}`,
     `spend      ${usd(s.spend.today)} today, ${usd(s.spend.total)} all time`,
+    `tickets    ${s.tickets.length ? s.tickets.map((t) => `${t.id} [${t.status}]`).join(", ") : "none"}`,
+    `macbook    ${s.deployTarget.host} (${s.deployTarget.reachable ? "online" : "offline"}, ${s.deployTarget.pendingCount} pending${s.deployTarget.lastDeployedCommit ? `, deployed ${s.deployTarget.lastDeployedCommit.slice(0, 7)}` : ""})`,
     `pages      ${s.pages.map((p) => p.id).join(", ") || "none"}${s.folders.length ? ` in ${s.folders.length} ${s.folders.length === 1 ? "folder" : "folders"}` : ""}`,
     `cron       ${s.cron.map((j) => `${j.id} (${j.enabled ? `next ${until(j.nextRun)}` : "off"})`).join(", ") || "none"}`,
     `tools      ${s.tools.filter((t) => t.enabled).length} on, ${s.tools.filter((t) => !t.enabled).length} off`,
@@ -217,7 +241,12 @@ function settingsPatch(pairs: string[]): SettingsPatch {
       patch.animations = { ...patch.animations, [id]: v !== "off" && v !== "false" };
     }
     else if (key === "animations.bar-pulse") patch.animations = { ...patch.animations, barPulse: v as Settings["animations"]["barPulse"] };
-    else fail(`Unknown setting ${key}. Use theme, name, workspace, model, thinking, when-busy, tiers, thinking-display, compaction, hotkey.<action>, animations.<name> or animations.bar-pulse.`);
+    else if (key.startsWith("kanban.")) {
+      const k = key.slice(7).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()) as keyof KanbanSettings;
+      const val = k === "pushOnMerge" ? v !== "off" && v !== "false" : k === "probeIntervalSec" ? Number(v) : v;
+      patch.kanban = { ...patch.kanban, [k]: val };
+    }
+    else fail(`Unknown setting ${key}. Use theme, name, workspace, model, thinking, when-busy, tiers, thinking-display, compaction, hotkey.<action>, animations.<name>, animations.bar-pulse or kanban.<field>.`);
   }
   return patch;
 }
@@ -638,6 +667,114 @@ async function main() {
         ].join("\n"),
       );
     }
+    case "tickets": {
+      if (!sub || sub === "list") {
+        const list = await api.call<TicketMeta[]>("ticketList");
+        return out(list, () =>
+          list.length
+            ? list
+                .map(
+                  (t) =>
+                    `${t.id.padEnd(28)} ${t.status.padEnd(15)} ${t.priority.padEnd(7)} ${t.planDone}/${t.planTotal}  ${t.title}${t.gateStatus ? `  [gate:${t.gateStatus}]` : ""}`,
+                )
+                .join("\n")
+            : "No tickets.",
+        );
+      }
+      if (sub === "show" || sub === "get") {
+        const id = rest[0] ?? fail("Usage: tsf tickets show <id>");
+        const t = await api.call<Ticket>("ticketGet", { params: { id } });
+        return out(t, () =>
+          [
+            `${t.id}  [${t.status}]  priority:${t.priority}  ${t.title}`,
+            ...(t.branch ? [`branch: ${t.branch}  worktree: ${t.worktree ?? "-"}`] : []),
+            ...(t.mergedCommit ? [`merged: ${t.mergedCommit}`] : []),
+            ...(t.deployedCommit ? [`deployed: ${t.deployedCommit}`] : []),
+            ...(t.deployError ? [`deployError: ${t.deployError}`] : []),
+            ...(t.gate ? [`gate: ${t.gate.status} (${t.gate.commit.slice(0, 9)}) ${t.gate.question}${t.gate.note ? ` — ${t.gate.note}` : ""}`] : []),
+            ...(t.description ? ["", t.description] : []),
+            ...(t.plan.length ? ["", "Plan:", ...t.plan.map((s) => `  [${s.done ? "x" : " "}] ${s.text}`)] : []),
+            ...(t.proofs.length ? ["", "Proofs:", ...t.proofs.map((p) => `  ${p.url}  ${p.caption}`)] : []),
+            ...(t.notes.length ? ["", "Notes:", ...t.notes.slice(-10).map((n) => `  [${n.by}] ${n.text}`)] : []),
+          ].join("\n"),
+        );
+      }
+      if (sub === "add") {
+        const title = str(flags.title) ?? fail("Usage: tsf tickets add --title <t> [--file spec.md | --description <md>] [--status queue] [--priority normal]");
+        const description = flags.file ? readFileSync(String(flags.file), "utf8") : str(flags.description);
+        const t = await api.call<Ticket>("ticketCreate", {
+          body: {
+            id: str(flags.id),
+            title,
+            description,
+            status: str(flags.status) as TicketStatus | undefined,
+            priority: str(flags.priority) as TicketPriority | undefined,
+          },
+        });
+        return out(t, () => `Created ticket ${t.id} (${t.status}).`);
+      }
+      if (sub === "update") {
+        const id = rest[0] ?? fail("Usage: tsf tickets update <id> [--title] [--status] [--priority] [--file | --description]");
+        const description = flags.file ? readFileSync(String(flags.file), "utf8") : str(flags.description);
+        const t = await api.call<Ticket>("ticketUpdate", {
+          params: { id },
+          body: {
+            title: str(flags.title),
+            description,
+            status: str(flags.status) as TicketStatus | undefined,
+            priority: str(flags.priority) as TicketPriority | undefined,
+          },
+        });
+        return out(t, () => `Updated ticket ${t.id} (${t.status}, ${t.priority}).`);
+      }
+      if (sub === "move") {
+        const [id, status] = rest;
+        if (!id || !status) fail("Usage: tsf tickets move <id> <status>");
+        const t = await api.call<Ticket>("ticketUpdate", { params: { id }, body: { status } });
+        return out(t, () => `Moved ${t.id} to ${t.status}.`);
+      }
+      if (sub === "note") {
+        const id = rest[0] ?? fail('Usage: tsf tickets note <id> "<text>"');
+        const text = rest.slice(1).join(" ") || str(flags.note) || fail('Usage: tsf tickets note <id> "<text>"');
+        const t = await api.call<Ticket>("ticketNote", { params: { id }, body: { text } });
+        return out(t, () => `Added note to ${t.id}.`);
+      }
+      if (sub === "approve" || sub === "reject") {
+        const id = rest[0] ?? fail(`Usage: tsf tickets ${sub} <id> [--note "<text>"]`);
+        const decision = sub === "approve" ? "approved" : "needs_work";
+        const note = str(flags.note) ?? (rest.slice(1).join(" ") || undefined);
+        const res = await api.call<{ ticket: Ticket }>("ticketAnswer", { params: { id }, body: { decision, note } });
+        return out(res, () => `${sub === "approve" ? "Approved" : "Sent back"} ${res.ticket.id}.`);
+      }
+      if (sub === "rm" || sub === "delete") {
+        const id = rest[0] ?? fail("Usage: tsf tickets rm <id>");
+        await api.call("ticketDelete", { params: { id } });
+        return console.log(`Deleted ticket ${id}.`);
+      }
+      return fail(`Unknown tickets command ${sub}.`);
+    }
+    case "deploy": {
+      if (!sub || sub === "status") {
+        const st = await api.call<DeployTargetStatus>("deployStatus", { query: flags.probe ? { probe: "1" } : {} });
+        return out(st, () =>
+          [
+            `host       ${st.host} (${st.reachable ? "online" : "offline"}${st.deploying ? ", deploying" : ""})`,
+            `pending    ${st.pendingCount} ticket(s)`,
+            `deployed   ${st.lastDeployedCommit ? `${st.lastDeployedCommit.slice(0, 9)} (${st.lastDeployedAt ? ago(st.lastDeployedAt) : ""})` : "none"}`,
+            ...(st.checkedAt ? [`checked    ${ago(st.checkedAt)}`] : []),
+            ...(st.lastError ? [`lastError  ${st.lastError}`] : []),
+          ].join("\n"),
+        );
+      }
+      if (sub === "run") {
+        const res = await api.call<{ status: string; message: string }>("deployRun", {
+          body: { forceRebuild: !!flags.rebuild },
+          timeoutMs: 600_000,
+        });
+        return out(res, () => res.message);
+      }
+      return fail("Usage: tsf deploy [status [--probe] | run [--rebuild]]");
+    }
     case "ui": {
       const command =
         sub === "toast"
@@ -646,9 +783,11 @@ async function main() {
             ? { action: "focus", id: rest[0] }
             : sub === "unfocus"
               ? { action: "unfocus" }
-              : sub === "layout"
-                ? { action: "layout", panels: (rest[0] ?? "list,page,agent").split(",") }
-                : fail("Usage: tsf ui toast <text> | focus <page or folder id> | unfocus | layout list,page,agent");
+              : sub === "mode"
+                ? { action: "mode", mode: rest[0] }
+                : sub === "layout"
+                  ? { action: "layout", panels: (rest[0] ?? "list,page,agent").split(",") }
+                  : fail("Usage: tsf ui toast <text> | focus <ticket, page or folder id> | unfocus | mode <board|pages> | layout list,page,agent");
       await api.call("ui", { body: command });
       return console.log("Done.");
     }

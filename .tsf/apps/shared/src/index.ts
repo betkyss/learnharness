@@ -13,3 +13,4 @@ export * from "./page-kit.ts";
 export * from "./transcript.ts";
 export * from "./agent-model.ts";
 export * from "./client.ts";
+export * from "./kanban.ts";

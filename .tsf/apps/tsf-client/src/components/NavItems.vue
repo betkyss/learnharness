@@ -2,7 +2,23 @@
 // One nav bar's items, after its title: the visible items of `bar` in settings.json `navBars`, in order and at their
 // width. Settings > Nav Bars arranges them; the agent does the same with tsf_settings.
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { Clock, Columns3, FolderPlus, LoaderCircle, MessageSquarePlus, Minimize2, PanelLeft, PanelRight, Settings, SquareDashed, WifiOff } from "@lucide/vue";
+import {
+  Clock,
+  Columns2,
+  Columns3,
+  FolderPlus,
+  Laptop,
+  List,
+  LoaderCircle,
+  MessageSquarePlus,
+  Minimize2,
+  PanelLeft,
+  PanelRight,
+  Plus,
+  Settings,
+  SquareDashed,
+  WifiOff,
+} from "@lucide/vue";
 import { DEFAULT_NAV_BARS, duration, navItemInfo, navItemTab, tokens, until, usd, type NavBarId, type NavItemId } from "@tsf/shared";
 import ContextBar from "./ContextBar.vue";
 import CountUp from "./CountUp.vue";
@@ -10,7 +26,21 @@ import CoreFourIcon from "./CoreFourIcon.vue";
 import ModelPicker from "./ModelPicker.vue";
 import { keyLabel } from "../lib/hotkeys";
 import { settingsTab } from "../lib/settings-tabs";
-import { ask, closePage, compact, factory, openSettings, requestNewFolder, resetContext, toast, togglePanel, ui } from "../lib/store";
+import {
+  ask,
+  closePage,
+  compact,
+  factory,
+  openSettings,
+  requestNewFolder,
+  requestNewTicket,
+  resetContext,
+  setViewMode,
+  toast,
+  toggleBoardView,
+  togglePanel,
+  ui,
+} from "../lib/store";
 
 const props = defineProps<{ bar: NavBarId }>();
 const items = computed(() => (factory.value?.settings.navBars ?? DEFAULT_NAV_BARS)[props.bar].filter((n) => n.visible));
@@ -26,6 +56,8 @@ onMounted(() => (timer = setInterval(() => (now.value = Date.now()), 15_000)));
 onUnmounted(() => clearInterval(timer));
 
 const agent = computed(() => factory.value?.agent);
+const deploy = computed(() => factory.value?.deployTarget);
+const hasActiveItem = computed(() => (ui.viewMode === "board" ? !!ui.activeTicket : !!ui.activePage));
 const next = computed(() => (factory.value?.cron ?? []).filter((j) => j.nextRun).sort((a, b) => a.nextRun! - b.nextRun!)[0]);
 const working = computed(() => ui.connection === "live" && agent.value && agent.value.status !== "idle");
 const used = computed(() => {
@@ -90,6 +122,48 @@ async function newSession() {
         </template>
       </div>
 
+      <button
+        v-else-if="item.id === 'macbookStatus' && deploy"
+        class="bar-chip chip"
+        :class="deploy.deploying ? 'accent' : deploy.pendingCount ? (deploy.reachable ? 'ok' : 'warn') : ''"
+        :title="`MacBook (${deploy.host}) deploy status (${keyLabel('kanban')})`"
+        @click="openSettings('kanban')"
+      >
+        <LoaderCircle v-if="deploy.deploying" :size="13" class="spin" />
+        <Laptop v-else :size="13" />
+        <span v-if="deploy.deploying">Deploying</span>
+        <span v-else-if="deploy.pendingCount">{{ deploy.pendingCount }} pending</span>
+        <span v-else>{{ deploy.host }}</span>
+      </button>
+
+      <div v-else-if="item.id === 'modeSwitch'" class="segmented bar-mode-switch" role="tablist" aria-label="Workspace view">
+        <button role="tab" :aria-selected="ui.viewMode === 'board'" :class="{ on: ui.viewMode === 'board' }" @click="setViewMode('board')">Board</button>
+        <button role="tab" :aria-selected="ui.viewMode === 'pages'" :class="{ on: ui.viewMode === 'pages' }" @click="setViewMode('pages')">Pages</button>
+      </div>
+
+      <button
+        v-else-if="item.id === 'boardView' && ui.viewMode === 'board'"
+        class="icon-btn"
+        :class="{ small }"
+        :title="ui.boardView === 'list' ? 'Switch to columns view' : 'Switch to compact list view'"
+        aria-label="Toggle board view"
+        @click="toggleBoardView()"
+      >
+        <Columns2 v-if="ui.boardView === 'list'" :size="size" />
+        <List v-else :size="size" />
+      </button>
+
+      <button
+        v-else-if="item.id === 'newTicket' && ui.viewMode === 'board'"
+        class="icon-btn"
+        :class="{ small, labeled }"
+        title="New ticket"
+        aria-label="New ticket"
+        @click="requestNewTicket()"
+      >
+        <Plus :size="size" /><span v-if="labeled" class="btn-label">New</span>
+      </button>
+
       <span v-else-if="item.id === 'spend' && factory" class="spend" title="Spend today, from traces">
         <strong><CountUp :value="factory.spend.today" :format="usd" /></strong><span class="faint">today</span>
       </span>
@@ -113,16 +187,16 @@ async function newSession() {
       <button
         v-else-if="item.id === 'unselect'"
         class="icon-btn"
-        :class="{ small, labeled }"
+        :class="{ small }"
         :title="`Unselect (${keyLabel('unfocus')})`"
-        aria-label="Unselect the open page"
-        :disabled="!ui.activePage"
+        aria-label="Unselect the open item"
+        :disabled="!hasActiveItem"
         @click="closePage()"
       >
-        <SquareDashed :size="size" /><span v-if="labeled" class="btn-label">Unselect</span>
+        <SquareDashed :size="size" />
       </button>
 
-      <button v-else-if="item.id === 'newFolder'" class="icon-btn" :class="{ small, labeled }" title="New folder" aria-label="New folder" @click="requestNewFolder()">
+      <button v-else-if="item.id === 'newFolder' && ui.viewMode === 'pages'" class="icon-btn" :class="{ small, labeled }" title="New folder" aria-label="New folder" @click="requestNewFolder()">
         <FolderPlus :size="size" /><span v-if="labeled" class="btn-label">New folder</span>
       </button>
 

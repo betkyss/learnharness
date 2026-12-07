@@ -2,7 +2,7 @@
 // Hotkeys changes them. Combos without Mod work when no text field has focus; combos with Mod (Cmd or Ctrl) work
 // everywhere.
 import { comboKeys, hotkeyMap, type HotkeyId } from "@tsf/shared";
-import { abort, closePage, factory, openPage, openSettings, pagesInOrder, patchSettings, toast, togglePanel, ui } from "./store";
+import { abort, closePage, factory, openPage, openSettings, openTicket, pagesInOrder, patchSettings, ticketsInOrder, toast, togglePanel, ui } from "./store";
 
 export const isMac = navigator.platform.toLowerCase().includes("mac");
 
@@ -46,6 +46,7 @@ const ACTIONS: Record<HotkeyId, () => void> = {
   },
   stop: () => void abort().then((r) => r && toast("Stopped the agent")),
   agentSettings: () => openSettings("agent"),
+  kanban: () => openSettings("kanban"),
   whenBusy: toggleBusy,
   settings: () => openSettings(),
   context: () => openSettings("context"),
@@ -69,7 +70,7 @@ export function installHotkeys(): () => void {
       if (e.defaultPrevented) return;
       if (ui.settings.open) ui.settings.open = false;
       else if (typing(e.target)) (e.target as HTMLElement).blur();
-      else if (ui.activePage) closePage();
+      else if (ui.viewMode === "board" ? ui.activeTicket : ui.activePage) closePage();
       return;
     }
     const combo = comboOf(e);
@@ -78,8 +79,14 @@ export function installHotkeys(): () => void {
     const action = (Object.entries(hotkeys()) as [HotkeyId, string][]).find(([, c]) => c === combo)?.[0];
     if (action) ACTIONS[action]();
     else if (/^[1-9]$/.test(combo)) {
-      const page = pagesInOrder(factory.value)[Number(combo) - 1];
-      if (page) openPage(page);
+      const idx = Number(combo) - 1;
+      if (ui.viewMode === "board") {
+        const ticket = ticketsInOrder(factory.value)[idx];
+        if (ticket) openTicket(ticket);
+      } else {
+        const page = pagesInOrder(factory.value)[idx];
+        if (page) openPage(page);
+      }
     } else return;
     e.preventDefault();
   };

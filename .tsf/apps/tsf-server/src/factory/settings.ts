@@ -8,6 +8,7 @@ import {
   ANIMATION_SWITCHES,
   BAR_PULSES,
   DEFAULT_GRADE,
+  DEFAULT_KANBAN_SETTINGS,
   DEFAULT_MODEL_PROVIDER,
   DEFAULT_NAV_BARS,
   DEFAULT_POINTS,
@@ -37,6 +38,7 @@ import {
   navItemInfo,
   type CronJob,
   type CustomTheme,
+  type KanbanSettings,
   type NavBarId,
   type NavBars,
   type NavWidth,
@@ -77,6 +79,7 @@ export const DEFAULT_SETTINGS: Settings = {
   hotkeys: {},
   animations: { ...(Object.fromEntries(ANIMATION_SWITCHES.map((a) => [a.id, true])) as Record<AnimationSwitch, boolean>), barPulse: "waterDrop" },
   navBars: structuredClone(DEFAULT_NAV_BARS),
+  kanban: { ...DEFAULT_KANBAN_SETTINGS },
 };
 
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -193,6 +196,33 @@ function validateNavBars(current: NavBars, change: unknown): NavBars {
   return completeNavBars(next);
 }
 
+function validateKanban(current: KanbanSettings, change: unknown): KanbanSettings {
+  if (!isObject(change)) throw new SettingsError("kanban must be an object.");
+  const next: KanbanSettings = { ...current };
+  const textField = (key: "baseBranch" | "remote" | "sshHost" | "remoteAppPath" | "remoteBackupDir" | "remoteServiceLabel" | "remoteHealthUrl") => {
+    if (change[key] === undefined) return;
+    if (typeof change[key] !== "string" || !change[key].trim()) throw new SettingsError(`kanban.${key} must be a non-empty string.`);
+    next[key] = change[key].trim().slice(0, 240);
+  };
+  textField("baseBranch");
+  textField("remote");
+  textField("sshHost");
+  textField("remoteAppPath");
+  textField("remoteBackupDir");
+  textField("remoteServiceLabel");
+  textField("remoteHealthUrl");
+  if (change.pushOnMerge !== undefined) {
+    if (typeof change.pushOnMerge !== "boolean") throw new SettingsError("kanban.pushOnMerge must be true or false.");
+    next.pushOnMerge = change.pushOnMerge;
+  }
+  if (change.probeIntervalSec !== undefined) {
+    const sec = Number(change.probeIntervalSec);
+    if (!Number.isInteger(sec) || sec < 15 || sec > 3600) throw new SettingsError("kanban.probeIntervalSec must be an integer between 15 and 3600.");
+    next.probeIntervalSec = sec;
+  }
+  return next;
+}
+
 /** Strict: every given field must be valid. Used for patches from the UI, the agent and the CLI. */
 export function applyPatch(current: Settings, patch: SettingsPatch): Settings {
   const next: Settings = structuredClone(current);
@@ -246,6 +276,7 @@ export function applyPatch(current: Settings, patch: SettingsPatch): Settings {
   }
   if (patch.hotkeys !== undefined) next.hotkeys = validateHotkeys(next.hotkeys, patch.hotkeys);
   if (patch.navBars !== undefined) next.navBars = validateNavBars(next.navBars, patch.navBars);
+  if (patch.kanban !== undefined) next.kanban = validateKanban(next.kanban, patch.kanban);
   if (patch.animations !== undefined) {
     if (!isObject(patch.animations)) throw new SettingsError(`animations is an object: { ${ANIMATION_SWITCHES.map((a) => a.id).join(", ")}, barPulse }.`);
     for (const { id } of ANIMATION_SWITCHES) {
@@ -306,6 +337,21 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
     attempt("animations", { animations: { ...switches, barPulse: barPulse as BarPulse | undefined } });
   }
   if (raw.navBars !== undefined) attempt("navBars", { navBars: raw.navBars as SettingsPatch["navBars"] });
+  if (isObject(raw.kanban)) {
+    for (const k of [
+      "baseBranch",
+      "remote",
+      "pushOnMerge",
+      "sshHost",
+      "remoteAppPath",
+      "remoteBackupDir",
+      "remoteServiceLabel",
+      "remoteHealthUrl",
+      "probeIntervalSec",
+    ] as const) {
+      if (raw.kanban[k] !== undefined) attempt(`kanban.${k}`, { kanban: { [k]: raw.kanban[k] } as Partial<KanbanSettings> });
+    }
+  }
   const agent = isObject(raw.agent) ? raw.agent : {};
   for (const k of ["model", "thinking", "whenBusy", "disabledTools", "disabledExtensions", "compaction"] as const)
     if (agent[k] !== undefined) attempt(`agent.${k}`, { agent: { [k]: agent[k] } as SettingsPatch["agent"] });

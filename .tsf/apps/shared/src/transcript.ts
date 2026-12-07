@@ -31,8 +31,8 @@ export type AssistantBlockView =
 
 /** Where a user turn came from when it was not typed in the chat. */
 export interface InputSource {
-  type: "cron" | "page";
-  /** The cron job's name or the page's title. */
+  type: "cron" | "page" | "answer";
+  /** The cron job's name, the page's title, or the ticket's title. */
   label: string;
   id: string;
 }
@@ -75,11 +75,12 @@ export function assistantError(message: WireAssistantMessage): string | undefine
   return undefined;
 }
 
-/** Input entries TSF writes with their own kind: a cron run or a button in a page. */
+/** Input entries TSF writes with their own kind: a cron run, a button in a page, or a human gate answer. */
 export function inputSource(entry: WireEntry): InputSource | undefined {
-  const content = (entry.data ?? {}) as { jobId?: string; name?: string; pageId?: string; title?: string };
+  const content = (entry.data ?? {}) as { jobId?: string; name?: string; pageId?: string; ticketId?: string; title?: string };
   if (entry.kind === "tsf.cron") return { type: "cron", label: content.name ?? content.jobId ?? "cron", id: content.jobId ?? "" };
   if (entry.kind === "tsf.page") return { type: "page", label: content.title ?? content.pageId ?? "page", id: content.pageId ?? "" };
+  if (entry.kind === "tsf.answer") return { type: "answer", label: content.title ?? content.ticketId ?? "answer", id: content.ticketId ?? "" };
   return undefined;
 }
 
@@ -183,12 +184,15 @@ export function toTranscript(
 export function toMarkdown(items: readonly TranscriptItem[]): string {
   const out: string[] = [];
   for (const item of items) {
-    if (item.kind === "user")
+    if (item.kind === "user") {
+      const srcLabel = item.source
+        ? `${item.source.type === "cron" ? "Cron" : item.source.type === "answer" ? "Answer" : "Page"}: ${item.source.label}`
+        : "You";
       out.push(
-        `### ${item.source ? `${item.source.type === "cron" ? "Cron" : "Page"}: ${item.source.label}` : "You"} (#${item.id})\n\n${item.text}` +
+        `### ${srcLabel} (#${item.id})\n\n${item.text}` +
           (item.images ?? []).map((url) => `\n\n![image](${url})`).join(""),
       );
-    else if (item.kind === "assistant") {
+    } else if (item.kind === "assistant") {
       const chunks = item.blocks.map((block) =>
         block.type === "text"
           ? block.text

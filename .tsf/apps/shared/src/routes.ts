@@ -40,6 +40,19 @@ export const ROUTES = {
   folderUpdate: { method: "PATCH", path: "/v1/folders/:id" },
   folderDelete: { method: "DELETE", path: "/v1/folders/:id" },
 
+  ticketList: { method: "GET", path: "/v1/tickets" },
+  ticketGet: { method: "GET", path: "/v1/tickets/:id" },
+  ticketCreate: { method: "POST", path: "/v1/tickets" },
+  ticketUpdate: { method: "PATCH", path: "/v1/tickets/:id" },
+  ticketDelete: { method: "DELETE", path: "/v1/tickets/:id" },
+  ticketNote: { method: "POST", path: "/v1/tickets/:id/notes" },
+  ticketProof: { method: "POST", path: "/v1/tickets/:id/proofs" },
+  ticketProofDelete: { method: "DELETE", path: "/v1/tickets/:id/proofs/:proofId" },
+  ticketAnswer: { method: "POST", path: "/v1/tickets/:id/answer" },
+
+  deployStatus: { method: "GET", path: "/v1/deploy/status" },
+  deployRun: { method: "POST", path: "/v1/deploy/run" },
+
   snippetList: { method: "GET", path: "/v1/snippets" },
   snippetCreate: { method: "POST", path: "/v1/snippets" },
   snippetUpdate: { method: "PATCH", path: "/v1/snippets/:id" },

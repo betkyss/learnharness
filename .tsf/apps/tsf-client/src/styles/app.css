@@ -1068,3 +1068,175 @@ kbd {
   color: var(--text); background: color-mix(in srgb, var(--bg) 80%, transparent); border: 0; border-radius: 50%; cursor: pointer;
 }
 .attached-image.pending { color: var(--muted); }
+
+/* ---------------------------------------------------------------- Kanban board and ticket stage */
+
+.bar-mode-switch { padding: 2px; }
+.bar-mode-switch button { height: 22px; padding: 0 8px; font-size: calc(11.5px * var(--text-scale)); }
+
+.board-deploy-strip {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px var(--s2);
+  font-size: calc(12px * var(--text-scale));
+  background: color-mix(in srgb, var(--warn) 8%, var(--bg));
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.board-deploy-strip .spacer { flex: 1; }
+
+.ticket-creator {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px var(--s2);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.creator-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.creator-row .spacer { flex: 1; }
+.small-select { width: auto; height: 28px; padding: 0 28px 0 8px; font-size: calc(12px * var(--text-scale)); }
+
+.board-empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 32px 16px; text-align: center; color: var(--muted);
+}
+.board-empty p { margin: 0; font-size: calc(13px * var(--text-scale)); }
+
+.kanban-list { flex: 1; overflow-y: auto; padding: 10px 10px 24px; display: flex; flex-direction: column; gap: 14px; }
+.kanban-group { display: flex; flex-direction: column; gap: 4px; }
+.kanban-group-head, .kanban-col-head {
+  display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+}
+.kanban-group-head .count, .kanban-col-head .count {
+  font-size: calc(11px * var(--text-scale)); color: var(--faint); font-variant-numeric: tabular-nums;
+}
+
+.status-dot, .priority-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
+.status-dot.st-queue { background: var(--faint); }
+.status-dot.st-plan { background: var(--accent); }
+.status-dot.st-in_progress { background: var(--accent); }
+.status-dot.st-review { background: var(--warn); }
+.status-dot.st-pending_deploy { background: var(--warn); }
+.status-dot.st-done { background: var(--ok); }
+
+.priority-dot.pr-low { background: var(--faint); }
+.priority-dot.pr-normal { background: var(--muted); }
+.priority-dot.pr-high { background: var(--warn); }
+.priority-dot.pr-urgent { background: var(--bad); }
+
+.ticket-row {
+  display: flex; align-items: flex-start; gap: 9px; width: 100%;
+  padding: 9px 10px; text-align: left;
+  background: transparent; border: 1px solid transparent; border-radius: var(--radius);
+  transition: background 0.15s, border-color 0.15s;
+}
+.ticket-row:hover { background: var(--raised); }
+.ticket-row.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.ticket-row .priority-dot { margin-top: 6px; }
+.ticket-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.ticket-row-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ticket-title { font-size: calc(13px * var(--text-scale)); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ticket-key { flex: none; min-width: 20px; height: 20px; font-size: calc(10.5px * var(--text-scale)); }
+
+.kanban-columns {
+  flex: 1; overflow-x: auto; overflow-y: hidden;
+  display: flex; gap: 10px; padding: 12px;
+}
+.kanban-col {
+  flex: 0 0 220px; min-height: 0; display: flex; flex-direction: column; gap: 8px;
+  padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.kanban-col-body { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.ticket-card {
+  display: flex; flex-direction: column; gap: 7px; width: 100%;
+  padding: 10px; text-align: left;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  transition: border-color 0.15s, background 0.15s;
+}
+.ticket-card:hover { border-color: var(--accent); }
+.ticket-card.on { border-color: var(--accent); background: var(--accent-soft); }
+.ticket-card-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ticket-card-top .ticket-title { flex: 1; }
+.ticket-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.meta-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: calc(11.5px * var(--text-scale)); color: var(--muted);
+}
+.chip.mini { padding: 1px 7px; font-size: calc(11px * var(--text-scale)); line-height: 18px; }
+
+.ticket-stage { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.ticket-detail { max-width: 860px; width: 100%; margin: 0 auto; padding: 24px 28px 48px; display: flex; flex-direction: column; gap: 22px; }
+.ticket-header { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.ticket-title-row { display: flex; align-items: center; gap: 8px; }
+.ticket-h1 { flex: 1; margin: 0; font-size: calc(21px * var(--text-scale)); font-weight: 600; letter-spacing: -0.02em; cursor: text; }
+.ticket-title-input { flex: 1; font-size: calc(18px * var(--text-scale)); font-weight: 600; }
+.ticket-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.control-select { width: auto; height: 30px; padding: 0 30px 0 10px; font-size: calc(12.5px * var(--text-scale)); }
+.updated-at { margin-left: auto; font-size: calc(12px * var(--text-scale)); }
+
+.ticket-banner {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 16px 18px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: var(--panel);
+}
+.ticket-banner.gate-pending {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+  background: color-mix(in srgb, var(--warn) 8%, var(--bg));
+}
+.ticket-banner.gate-approved {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: color-mix(in srgb, var(--ok) 7%, var(--bg));
+}
+.ticket-banner.gate-rejected {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
+  background: color-mix(in srgb, var(--bad) 7%, var(--bg));
+}
+.ticket-banner.deploy-pending {
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--line));
+  background: color-mix(in srgb, var(--warn) 7%, var(--bg));
+}
+.banner-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.banner-head .spacer { flex: 1; }
+.gate-question { margin: 0; font-size: calc(13.5px * var(--text-scale)); white-space: pre-wrap; }
+.gate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.ticket-section { display: flex; flex-direction: column; gap: 10px; }
+.section-head { display: flex; align-items: center; gap: 8px; }
+.section-head .spacer { flex: 1; }
+.spec-body { padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+
+.subtask-list { display: flex; flex-direction: column; gap: 6px; }
+.subtask-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.subtask-item.done .subtask-text { color: var(--muted); text-decoration: line-through; }
+.subtask-check {
+  display: inline-grid; place-items: center; flex: none;
+  width: 18px; height: 18px; padding: 0;
+  border-radius: 4px; border: 1.5px solid var(--line); background: var(--bg); color: var(--on-accent);
+}
+.subtask-item.done .subtask-check { background: var(--accent); border-color: var(--accent); }
+.subtask-text { flex: 1; font-size: calc(13.5px * var(--text-scale)); }
+.subtask-del { opacity: 0.4; }
+.subtask-item:hover .subtask-del { opacity: 1; }
+
+.inline-add { display: flex; gap: 8px; }
+.inline-add .input { flex: 1; padding: 6px 10px; font-size: calc(13px * var(--text-scale)); }
+
+.proof-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.proof-card {
+  margin: 0; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.proof-card img { width: 100%; height: 160px; object-fit: cover; cursor: zoom-in; border-bottom: 1px solid var(--line); }
+.proof-card figcaption { display: flex; align-items: center; gap: 6px; padding: 6px 8px; font-size: calc(12px * var(--text-scale)); }
+.proof-caption { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lightbox-img { max-width: 92vw; max-height: 90vh; border-radius: var(--radius); border: 1px solid var(--line); box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45); }
+
+.notes-list { display: flex; flex-direction: column; gap: 8px; }
+.note-item { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.note-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: calc(12px * var(--text-scale)); }
+.note-text { margin: 0; font-size: calc(13px * var(--text-scale)); white-space: pre-wrap; }
+
+.deploy-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: calc(13px * var(--text-scale)); margin-top: 8px; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+

@@ -20,7 +20,8 @@
     "@tsf/shared": "file:../shared",
     "croner": "10.0.1",
     "express": "5.3.0",
-    "pi-antigravity": "0.16.0"
+    "pi-antigravity": "0.16.0",
+    "playwright-core": "^1.65.2"
   },
   "devDependencies": {
     "@types/express": "5.0.6",

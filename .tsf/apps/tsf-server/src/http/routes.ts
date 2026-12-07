@@ -8,9 +8,12 @@ import {
   toMarkdown,
   toTranscript,
   type AuthLoginMethod,
+  type GateDecision,
   type RouteId,
   type SendBody,
   type SettingsPatch,
+  type TicketPriority,
+  type TicketStatus,
   type TraceSource,
   type TraceStatus,
   type WireEntry,
@@ -242,6 +245,92 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
     },
     folderDelete: (req, res) => res.json(factory.pages.deleteFolder(param(req.params.id))),
 
+    ticketList: (_req, res) => res.json(factory.tickets.list()),
+    ticketGet: (req, res) => {
+      const ticket = factory.tickets.get(param(req.params.id));
+      if (!ticket) throw notFound(`No ticket ${req.params.id}`);
+      res.json(ticket);
+    },
+    ticketCreate: (req, res) => {
+      const b = body(req);
+      res.status(201).json(
+        factory.tickets.create({
+          id: str(b, "id", 48),
+          title: str(b, "title", 120) ?? "",
+          description: str(b, "description", 40_000),
+          status: str(b, "status", 32) as TicketStatus | undefined,
+          priority: str(b, "priority", 16) as TicketPriority | undefined,
+          plan: Array.isArray(b.plan) ? (b.plan as { id?: string; text: string; done?: boolean }[]) : undefined,
+        }),
+      );
+    },
+    ticketUpdate: (req, res) => {
+      const b = body(req);
+      res.json(
+        factory.tickets.update(param(req.params.id), {
+          title: str(b, "title", 120),
+          description: str(b, "description", 40_000),
+          status: str(b, "status", 32) as TicketStatus | undefined,
+          priority: str(b, "priority", 16) as TicketPriority | undefined,
+          position: int(b.position, "position"),
+          plan: Array.isArray(b.plan) ? (b.plan as { id?: string; text: string; done?: boolean }[]) : undefined,
+        }),
+      );
+    },
+    ticketDelete: (req, res) => {
+      factory.tickets.delete(param(req.params.id));
+      res.json({ ok: true });
+    },
+    ticketNote: (req, res) => {
+      const b = body(req);
+      res.status(201).json(factory.tickets.addNote(param(req.params.id), str(b, "text", 8000) ?? "", "user"));
+    },
+    ticketProof: (req, res) => {
+      const b = body(req);
+      const caption = str(b, "caption", 240) ?? "";
+      let file = str(b, "file", 128);
+      if (!file) {
+        const data = str(b, "data", 12_000_000) ?? "";
+        if (!data) throw invalid("Provide file or data for a proof screenshot");
+        const bytes = Buffer.from(data.replace(/^data:[^;,]+;base64,/, ""), "base64");
+        try {
+          file = saveUpload(imagesDir(factory.config.paths.dataDir), bytes, "proof").file;
+        } catch (error) {
+          if (error instanceof ImageError) throw invalid(error.message);
+          throw error;
+        }
+      } else if (!IMAGE_FILE.test(file) || !existsSync(join(imagesDir(factory.config.paths.dataDir), file))) {
+        throw invalid(`No uploaded image ${file}. Upload it first.`);
+      }
+      res.status(201).json(factory.tickets.addProof(param(req.params.id), { file, caption }, "user"));
+    },
+    ticketProofDelete: (req, res) => {
+      res.json(factory.tickets.deleteProof(param(req.params.id), param(req.params.proofId)));
+    },
+    ticketAnswer: async (req, res) => {
+      const b = body(req);
+      const decision = str(b, "decision", 32);
+      if (decision !== "approved" && decision !== "needs_work") {
+        throw invalid('decision must be "approved" or "needs_work"');
+      }
+      const note = str(b, "note", 4000);
+      const ticket = factory.tickets.answerGate(param(req.params.id), decision as GateDecision, note);
+      const submission = await agent().sendAnswer(ticket, decision as GateDecision, note);
+      res.json({ ticket, submission });
+    },
+
+    deployStatus: async (req, res) => {
+      if (req.query.probe === "1" || req.query.probe === "true") {
+        res.json(await factory.deploy.probe());
+        return;
+      }
+      res.json(factory.deploy.status());
+    },
+    deployRun: async (req, res) => {
+      const b = body(req);
+      res.json(await factory.deploy.deployPending({ forceRebuild: b.forceRebuild === true }));
+    },
+
     snippetList: (_req, res) => res.json(factory.snippets.list()),
     snippetCreate: (req, res) => {
       const b = body(req);
@@ -299,8 +388,8 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
 
     ui: (req, res) => {
       const command = body(req);
-      if (!["focus", "unfocus", "layout", "toast", "settings"].includes(String(command.action)))
-        throw invalid('action must be "focus", "unfocus", "layout", "toast" or "settings"');
+      if (!["focus", "unfocus", "mode", "layout", "toast", "settings"].includes(String(command.action)))
+        throw invalid('action must be "focus", "unfocus", "mode", "layout", "toast" or "settings"');
       factory.ui(command as never);
       res.json({ ok: true });
     },

@@ -1,7 +1,7 @@
 // The Settings tabs in menu order, shared by the Settings menu and the nav bars' settings shortcuts. A tab with `part` is
 // one of the core four and shows the core four mark with its circle lit.
 import type { Component } from "vue";
-import { Blocks, Bot, CalendarClock, Keyboard, Palette, PanelTop, Sparkles, WandSparkles } from "@lucide/vue";
+import { Blocks, Bot, CalendarClock, KanbanSquare, Keyboard, Palette, PanelTop, Sparkles, WandSparkles } from "@lucide/vue";
 import type { HotkeyId } from "@tsf/shared";
 import type { CorePart } from "../components/CoreFourIcon.vue";
 import type { SettingsTab } from "./store";
@@ -19,6 +19,7 @@ export interface SettingsTabInfo {
 
 export const SETTINGS_TABS: SettingsTabInfo[] = [
   { id: "agent", group: "Essentials", label: "Agent settings", icon: Bot, hotkey: "agentSettings" },
+  { id: "kanban", group: "Essentials", label: "Kanban & Deploy", icon: KanbanSquare, hotkey: "kanban" },
   { id: "context", group: "Core four", label: "Context", part: "context", hotkey: "context" },
   { id: "models", group: "Core four", label: "Model", part: "model", hotkey: "models" },
   { id: "prompt", group: "Core four", label: "Prompt", part: "prompt", hotkey: "prompt" },

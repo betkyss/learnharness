@@ -1,0 +1,21 @@
+# Human Gate Answer: {{title}}
+
+## Purpose
+
+The engineer answered your approval request on ticket `{{ticket_id}}`. Act on their decision now.
+
+## Variables
+
+- `TICKET`: {{ticket_id}} ({{title}})
+- `DECISION`: {{decision}}
+- `COMMIT`: {{commit}}
+
+## Engineer's Decision
+
+{{text}}
+
+## Definition Of Done
+
+- If `DECISION` is `approved`, run `kanban_merge_deploy` for `{{ticket_id}}` immediately to merge commit `{{commit}}` into the base branch, push, build `LearnHarness.app` and deploy to MacBook (or leave it in `pending_deploy` if MacBook is offline).
+- If `DECISION` is `needs_work`, address every point in the engineer's note inside the ticket's worktree, re-run verification, attach updated proof if UI changed, and call `kanban_ask_approval` again on the new commit.
+- Reply in one or two sentences stating the concrete result.

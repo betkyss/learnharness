@@ -37,7 +37,7 @@ function suggest(text: string) {
     <Transition name="fade" mode="out-in">
       <PageFrame v-if="active" :key="active.id" :page="active" />
       <div v-else-if="metas.length && !ui.activePage" class="empty">
-        <div class="empty-label">EMPTY FACTORY</div>
+        <div class="empty-label">LEARNHARNESS FACTORY</div>
         <span class="glyph"><FileText :size="30" /></span>
         <h2>No page open</h2>
         <p>Open one from the list, or press 1 to 9.</p>
@@ -46,10 +46,10 @@ function suggest(text: string) {
         </div>
       </div>
       <div v-else-if="!metas.length" class="empty">
-        <div class="empty-label">EMPTY FACTORY</div>
+        <div class="empty-label">LEARNHARNESS FACTORY</div>
         <span class="glyph"><LayoutDashboard :size="30" /></span>
         <h2>No pages yet</h2>
-        <p>This is an empty software factory, so pages live here. Chat with your near-loop agent to CRUD pages.</p>
+        <p>Generative HTML dashboards and reports live here when you ask the agent to build one. Switch back to Board for Kanban tickets.</p>
         <div class="suggestions">
           <button v-for="s in SUGGESTIONS" :key="s" class="suggestion" @click="suggest(s)">{{ s }}</button>
         </div>

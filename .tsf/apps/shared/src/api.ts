@@ -1,6 +1,7 @@
 // The TSF API contract: settings, factory state, pages, cron, traces and stream frames. The server, the browser and
 // the CLI all import these, so a change here is a change everywhere.
 import type { CompactionPoints } from "./compaction.ts";
+import type { DeployTargetStatus, KanbanSettings, Ticket, TicketMeta } from "./kanban.ts";
 import type { Grade, ModelProvider, ModelView, StackModel, Thinking } from "./models.ts";
 import type { NavBarId, NavBars, NavItemId, NavWidth } from "./nav-bars.ts";
 import type { CustomTheme } from "./themes.ts";
@@ -71,6 +72,8 @@ export interface Settings {
   animations: Animations;
   /** What sits in each nav bar after its title (see nav-bars.ts). */
   navBars: NavBars;
+  /** Kanban SDLC git worktree and MacBook deploy settings. */
+  kanban: KanbanSettings;
 }
 
 export const THINKING_DISPLAYS = ["full", "entry", "hide"] as const;
@@ -121,6 +124,7 @@ export interface SettingsPatch {
   /** Replaces the bars given, in order. An item in a given bar leaves the bars not given; an item in no bar goes back
    * to its home bar, hidden. Width defaults to small and visible to true. */
   navBars?: Partial<Record<NavBarId, { id: NavItemId; width?: NavWidth; visible?: boolean }[]>>;
+  kanban?: Partial<KanbanSettings>;
 }
 
 // ------------------------------------------------------------------ factory state
@@ -269,6 +273,8 @@ export interface FactoryState {
   extensions: ExtensionInfo[];
   folders: Folder[];
   pages: PageMeta[];
+  tickets: TicketMeta[];
+  deployTarget: DeployTargetStatus;
   cron: CronStatus[];
   spend: { today: number; total: number };
   /** Usage since midnight, from traces: for the nav bars' usage items. */
@@ -335,7 +341,7 @@ export interface PromptInfo {
 
 // ------------------------------------------------------------------ traces
 
-export type TraceSource = "chat" | "cron" | "page";
+export type TraceSource = "chat" | "cron" | "page" | "answer";
 export type TraceStatus = "running" | "done" | "error" | "aborted";
 
 /** Usage since midnight. Thinking tokens count inside output: traces do not record them apart. */
@@ -431,10 +437,12 @@ export type Panel = "list" | "page" | "agent";
 
 /** Commands the agent sends to the interface with tsf_ui, and the hotkeys send locally. */
 export type UiCommand =
-  /** A page id opens the page; a folder id opens the folder in the list. */
+  /** A ticket id opens the ticket in Board mode; a page or folder id opens it in Pages mode. */
   | { action: "focus"; id: string }
-  /** Close the open page: no page shows until one is opened again. */
+  /** Close the open ticket or page. */
   | { action: "unfocus" }
+  /** Switch the left and center panels between Kanban Board and generative Pages. */
+  | { action: "mode"; mode: "board" | "pages" }
   | { action: "layout"; panels: Panel[] }
   | { action: "toast"; text: string; tone?: "info" | "ok" | "warn" | "bad" }
   | { action: "settings"; tab?: string };
@@ -446,6 +454,8 @@ export type Frame =
   | { type: "state"; state: FactoryState }
   | { type: "page"; page: Page }
   | { type: "page.deleted"; id: string }
+  | { type: "ticket"; ticket: Ticket }
+  | { type: "ticket.deleted"; id: string }
   | { type: "ui"; command: UiCommand };
 
 export interface ApiErrorBody {

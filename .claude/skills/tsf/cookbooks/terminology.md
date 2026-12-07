@@ -99,9 +99,15 @@ Anything the engineer can do in the UI, the agent can do for them with a tool. T
 | Animations on or off | `tsf_settings` animations | `tsf settings set animations.sliding=off` |
 | Cron: create, edit, turn on or off, run, delete | `tsf_cron` | `tsf cron` |
 | Traces, spend | `tsf_traces` | `tsf traces` |
-| Open a settings tab, show a toast | `tsf_ui` settings, toast | `tsf ui toast` |
+| Open a settings tab, show a toast, switch Board/Pages | `tsf_ui` settings, toast, mode, focus | `tsf ui toast` |
+| Create, update, plan, note, attach proof, delete tickets | `kanban_tickets` | `tsf tickets` |
+| Create, inspect, diff, clean up ticket worktrees | `kanban_worktree` | — |
+| Capture Playwright proof screenshot for a ticket | `kanban_screenshot` | — |
+| Request commit-pinned merge & deploy approval | `kanban_ask_approval` | — |
+| Merge approved commit, build & deploy to MacBook | `kanban_merge_deploy`, `kanban_deploy_pending` | `tsf deploy` |
+| Configure Kanban & MacBook deploy settings | `kanban_settings` | `tsf settings set kanban.<key>=<val>` |
 
-Subscription OAuth login, submitting a callback URL or device code, cancelling login, and logout are human-only. The engineer controls which account the factory can use. Other human-only actions include stopping the agent (`Mod .`, `tsf abort`), resizing panels and pressing hotkeys.
+Human gate answers (`Approve & Deploy` and `Needs work` on a ticket) are **human-only by design**: an agent that could approve its own merge would have no gate. Subscription OAuth login, submitting a callback URL or device code, cancelling login, and logout are human-only. The engineer controls which account the factory can use. Other human-only actions include stopping the agent (`Mod .`, `tsf abort`), resizing panels and pressing hotkeys.
 
 ## Old names
 

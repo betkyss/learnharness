@@ -3,7 +3,7 @@
 // A compaction that starts shows as a divider where the conversation stood, until the compacted context replaces it.
 // Sticks to the bottom while new work streams in, unless you scrolled up to read.
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { ArrowDown, Brain, CalendarClock, ChevronRight, LayoutDashboard, LoaderCircle } from "@lucide/vue";
+import { ArrowDown, Brain, CalendarClock, ChevronRight, LayoutDashboard, LoaderCircle, ShieldCheck } from "@lucide/vue";
 import ToolCall from "./ToolCall.vue";
 import { markdown } from "../lib/markdown";
 import { agent, factory } from "../lib/store";
@@ -109,8 +109,9 @@ onUnmounted(() => observer?.disconnect());
           <div v-if="item.source" class="source">
             <span class="chip accent">
               <CalendarClock v-if="item.source.type === 'cron'" :size="13" />
+              <ShieldCheck v-else-if="item.source.type === 'answer'" :size="13" />
               <LayoutDashboard v-else :size="13" />
-              {{ item.source.type === "cron" ? "Cron" : "Page" }} {{ item.source.label }}
+              {{ item.source.type === "cron" ? "Cron" : item.source.type === "answer" ? "Answer" : "Page" }} {{ item.source.label }}
             </span>
           </div>
           <template v-if="item.source?.type === 'cron'">

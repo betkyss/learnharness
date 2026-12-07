@@ -14,26 +14,34 @@ import {
   type AuthState,
   type CronJob,
   type CustomTheme,
+  type DeployTargetStatus,
   type FactoryState,
   type Frame,
+  type GateDecision,
   type ModelProvider,
   type Page,
   type Panel,
   type PromptInfo,
   type SettingsPatch,
   type Snippet,
+  type Ticket,
+  type TicketMeta,
+  type TicketPriority,
+  type TicketStatus,
+  type TicketSubtask,
   type TraceDetail,
   type TracesPage,
   type TracesQuery,
   type UiCommand,
   type UploadResult,
   type WhenBusy,
+  TICKET_STATUSES,
 } from "@tsf/shared";
 
 export const api = new TsfClient("");
 
 export type Connection = "connecting" | "live" | "offline" | "locked";
-export type SettingsTab = "agent" | "context" | "cron" | "traces" | "models" | "tools" | "prompt" | "extensions" | "theme" | "animations" | "navBars" | "hotkeys";
+export type SettingsTab = "agent" | "kanban" | "context" | "cron" | "traces" | "models" | "tools" | "prompt" | "extensions" | "theme" | "animations" | "navBars" | "hotkeys";
 
 /** A question for ConfirmDialog.vue. `danger` marks an action that deletes something. */
 export interface Ask {
@@ -70,6 +78,9 @@ export const ui = reactive({
   agentWidth: Number(localStorage.getItem("tsf.agentWidth")) || SIDE_WIDTH,
   listWidth: Number(localStorage.getItem("tsf.listWidth")) || SIDE_WIDTH,
   activePage: (localStorage.getItem("tsf.activePage") || null) as string | null,
+  activeTicket: (localStorage.getItem("tsf.activeTicket") || null) as string | null,
+  viewMode: (localStorage.getItem("tsf.viewMode") === "pages" ? "pages" : "board") as "board" | "pages",
+  boardView: (localStorage.getItem("tsf.boardView") === "columns" ? "columns" : "list") as "list" | "columns",
   /** Folders open in the list. */
   openFolders: JSON.parse(localStorage.getItem("tsf.openFolders") || "[]") as string[],
   settings: { open: false, tab: "agent" as SettingsTab },
@@ -81,28 +92,43 @@ export const ui = reactive({
   ask: null as (Ask & { resolve: (ok: boolean) => void }) | null,
   /** Goes up when the New folder nav item is pressed: the list starts naming a new folder. */
   newFolder: 0,
+  /** Goes up when the New ticket nav item is pressed: the board opens the inline ticket creator. */
+  newTicket: 0,
   /** Pages that changed while someone looked elsewhere. */
   updated: [] as string[],
+  /** Tickets that changed while someone looked elsewhere. */
+  updatedTickets: [] as string[],
 });
 
 export const factory = shallowRef<FactoryState | null>(null);
 const model = new AgentModel();
 export const agent = shallowRef<AgentViewState>({ ...model.state });
 export const pages = reactive(new Map<string, Page>());
+export const tickets = reactive(new Map<string, Ticket>());
 
 /** Water drop: how many times each panel has updated. A header ripples when its count goes up (Settings > Animations). */
 export const pulses = reactive({ list: 0, page: 0, agent: 0 } as Record<Panel, number>);
-/** The list's shape: folders and pages with their titles, places and order. */
+/** The list's shape: tickets, folders and pages with their titles, states and order. */
 const treeShape = (s: FactoryState) =>
-  JSON.stringify([s.folders.map((f) => [f.id, f.title, f.parent, f.position]), s.pages.map((p) => [p.id, p.title, p.folder, p.position])]);
+  JSON.stringify([
+    s.tickets.map((t) => [t.id, t.title, t.status, t.priority, t.position, t.gateStatus, t.planDone, t.planTotal, t.proofCount]),
+    s.folders.map((f) => [f.id, f.title, f.parent, f.position]),
+    s.pages.map((p) => [p.id, p.title, p.folder, p.position]),
+  ]);
 /** Messages in the conversation: every user turn and every finished reply with text. */
 const spoken = (s: AgentViewState) =>
   s.items.filter((i) => i.kind === "user" || (i.kind === "assistant" && !i.streaming && i.blocks.some((b) => b.type === "text"))).length;
-// The open page ripples when its html or title changes, not when another page opens.
+// The open page or ticket ripples when its content or status changes, not when switching items.
 watch(
   () => [ui.activePage, ui.activePage ? pages.get(ui.activePage)?.version : undefined, ui.activePage ? pages.get(ui.activePage)?.title : undefined] as const,
   ([id, version, title], [oldId, oldVersion, oldTitle]) => {
-    if (id && id === oldId && oldVersion !== undefined && (version !== oldVersion || title !== oldTitle)) pulses.page++;
+    if (ui.viewMode === "pages" && id && id === oldId && oldVersion !== undefined && (version !== oldVersion || title !== oldTitle)) pulses.page++;
+  },
+);
+watch(
+  () => [ui.activeTicket, ui.activeTicket ? tickets.get(ui.activeTicket)?.updatedAt : undefined] as const,
+  ([id, updated], [oldId, oldUpdated]) => {
+    if (ui.viewMode === "board" && id && id === oldId && oldUpdated !== undefined && updated !== oldUpdated) pulses.page++;
   },
 );
 
@@ -150,6 +176,21 @@ watch(
   },
 );
 watch(
+  () => ui.activeTicket,
+  (id) => {
+    localStorage.setItem("tsf.activeTicket", id ?? "");
+    ui.updatedTickets = ui.updatedTickets.filter((t) => t !== id);
+  },
+);
+watch(
+  () => ui.viewMode,
+  (mode) => localStorage.setItem("tsf.viewMode", mode),
+);
+watch(
+  () => ui.boardView,
+  (view) => localStorage.setItem("tsf.boardView", view),
+);
+watch(
   () => ({ ...ui.layout }),
   (layout) => localStorage.setItem("tsf.layout", JSON.stringify(layout)),
 );
@@ -194,6 +235,26 @@ async function syncPages(state: FactoryState) {
   if (ui.activePage && !ids.has(ui.activePage)) ui.activePage = pagesInOrder(state)[0] ?? null;
 }
 
+/** Tickets in visual board order across columns, for digit keys 1 to 9. */
+export function ticketsInOrder(state: FactoryState | null): string[] {
+  if (!state) return [];
+  return TICKET_STATUSES.flatMap((status) => state.tickets.filter((t) => t.status === status).map((t) => t.id));
+}
+
+async function syncTickets(state: FactoryState) {
+  const ids = new Set(state.tickets.map((t) => t.id));
+  for (const id of [...tickets.keys()]) if (!ids.has(id)) tickets.delete(id);
+  if (ui.activeTicket && !ids.has(ui.activeTicket)) ui.activeTicket = ticketsInOrder(state)[0] ?? null;
+  if (ui.activeTicket) {
+    const meta = state.tickets.find((t) => t.id === ui.activeTicket);
+    const have = tickets.get(ui.activeTicket);
+    if (meta && (!have || have.updatedAt < meta.updatedAt)) {
+      const full = await attempt(() => api.call<Ticket>("ticketGet", { params: { id: meta.id } }));
+      if (full) tickets.set(full.id, full);
+    }
+  }
+}
+
 /** Open a folder and every folder above it in the list. */
 function openFolder(id: string | null | undefined) {
   while (id) {
@@ -208,19 +269,51 @@ export function ask(question: Ask): Promise<boolean> {
   return new Promise((resolve) => (ui.ask = { ...question, resolve }));
 }
 
-/** The New folder nav item: open the list and start naming a folder there. */
+/** The New folder nav item: switch to Pages, open the list and start naming a folder there. */
 export function requestNewFolder() {
+  ui.viewMode = "pages";
   ui.layout.list = true;
   ui.newFolder++;
 }
 
-/** Unfocus: close the open page. */
+/** The New ticket nav item: switch to Board, open the list and open the inline ticket form. */
+export function requestNewTicket() {
+  ui.viewMode = "board";
+  ui.layout.list = true;
+  ui.newTicket++;
+}
+
+export function setViewMode(mode: "board" | "pages") {
+  ui.viewMode = mode;
+}
+
+export function toggleBoardView() {
+  ui.boardView = ui.boardView === "list" ? "columns" : "list";
+}
+
+/** Unfocus: close the open ticket or page. */
 export function closePage() {
-  ui.activePage = null;
+  if (ui.viewMode === "board") ui.activeTicket = null;
+  else ui.activePage = null;
+}
+
+/** Show a ticket in the center in Board mode. */
+export function openTicket(id: string) {
+  ui.viewMode = "board";
+  ui.activeTicket = id;
+  ui.layout.page = true;
+  const meta = factory.value?.tickets.find((t) => t.id === id);
+  const have = tickets.get(id);
+  if (!have || (meta && have.updatedAt < meta.updatedAt)) {
+    void attempt(() => api.call<Ticket>("ticketGet", { params: { id } })).then((full) => {
+      if (full) tickets.set(full.id, full);
+    });
+  }
 }
 
 /** Show a page in the center, with its folders open in the list. */
 export function openPage(id: string) {
+  ui.viewMode = "pages";
   ui.activePage = id;
   ui.layout.page = true;
   openFolder(factory.value?.pages.find((p) => p.id === id)?.folder);
@@ -228,11 +321,16 @@ export function openPage(id: string) {
 
 function command(c: UiCommand) {
   if (c.action === "focus") {
-    if (factory.value?.folders.some((f) => f.id === c.id)) {
+    if (factory.value?.tickets.some((t) => t.id === c.id)) {
+      openTicket(c.id);
+    } else if (factory.value?.folders.some((f) => f.id === c.id)) {
+      ui.viewMode = "pages";
       openFolder(c.id);
       ui.layout.list = true;
-    } else openPage(c.id);
-  }
+    } else {
+      openPage(c.id);
+    }
+  } else if (c.action === "mode") setViewMode(c.mode);
   else if (c.action === "unfocus") closePage();
   else if (c.action === "layout") showPanels(c.panels);
   else if (c.action === "toast") toast(c.text, c.tone ?? "info");
@@ -253,11 +351,20 @@ function apply(frame: Frame) {
     if (factory.value && treeShape(factory.value) !== treeShape(frame.state)) pulses.list++;
     factory.value = frame.state;
     void syncPages(frame.state);
+    void syncTickets(frame.state);
   } else if (frame.type === "page") {
     pages.set(frame.page.id, frame.page);
     if (frame.page.id !== ui.activePage && !ui.updated.includes(frame.page.id)) ui.updated.push(frame.page.id);
   } else if (frame.type === "page.deleted") {
     pages.delete(frame.id);
+  } else if (frame.type === "ticket") {
+    tickets.set(frame.ticket.id, frame.ticket);
+    if ((ui.viewMode !== "board" || frame.ticket.id !== ui.activeTicket) && !ui.updatedTickets.includes(frame.ticket.id)) {
+      ui.updatedTickets.push(frame.ticket.id);
+    }
+  } else if (frame.type === "ticket.deleted") {
+    tickets.delete(frame.id);
+    if (ui.activeTicket === frame.id) ui.activeTicket = null;
   } else if (frame.type === "ui") command(frame.command);
 }
 
@@ -377,3 +484,74 @@ export const setPrompt = (template: string) => attempt(() => api.call<PromptInfo
 export const getTraces = (query: TracesQuery) =>
   attempt(() => api.call<TracesPage>("traces", { query: query as Record<string, string | number | undefined> }));
 export const getTrace = (id: number) => attempt(() => api.call<TraceDetail>("trace", { params: { id } }));
+
+// ------------------------------------------------------------------ kanban & deploy
+
+export const createTicket = (input: { title: string; description?: string; status?: TicketStatus; priority?: TicketPriority; plan?: { text: string; done?: boolean }[] }) =>
+  attempt(() => api.call<Ticket>("ticketCreate", { body: input })).then((t) => {
+    if (t) {
+      tickets.set(t.id, t);
+      openTicket(t.id);
+    }
+    return t;
+  });
+
+export const updateTicket = (
+  id: string,
+  change: { title?: string; description?: string; status?: TicketStatus; priority?: TicketPriority; position?: number; plan?: TicketSubtask[] },
+) =>
+  attempt(() => api.call<Ticket>("ticketUpdate", { params: { id }, body: change })).then((t) => {
+    if (t) tickets.set(t.id, t);
+    return t;
+  });
+
+export const deleteTicket = (id: string) =>
+  attempt(() => api.call("ticketDelete", { params: { id } })).then((ok) => {
+    if (ok) {
+      tickets.delete(id);
+      if (ui.activeTicket === id) ui.activeTicket = null;
+    }
+    return ok;
+  });
+
+export const addTicketNote = (id: string, text: string) =>
+  attempt(() => api.call<Ticket>("ticketNote", { params: { id }, body: { text } })).then((t) => {
+    if (t) tickets.set(t.id, t);
+    return t;
+  });
+
+export async function uploadTicketProof(id: string, file: File, caption = ""): Promise<Ticket | undefined> {
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return attempt(() => api.call<Ticket>("ticketProof", { params: { id }, body: { data, caption } })).then((t) => {
+    if (t) tickets.set(t.id, t);
+    return t;
+  });
+}
+
+export const deleteTicketProof = (id: string, proofId: string) =>
+  attempt(() => api.call<Ticket>("ticketProofDelete", { params: { id, proofId } })).then((t) => {
+    if (t) tickets.set(t.id, t);
+    return t;
+  });
+
+export const answerTicketGate = (id: string, decision: GateDecision, note?: string) =>
+  attempt(() => api.call<{ ticket: Ticket }>("ticketAnswer", { params: { id }, body: { decision, note } })).then((res) => {
+    if (res?.ticket) tickets.set(res.ticket.id, res.ticket);
+    return res;
+  });
+
+export const probeDeployTarget = () =>
+  attempt(() => api.call<DeployTargetStatus>("deployStatus", { query: { probe: "1" }, timeoutMs: 15_000 }));
+
+export const triggerDeployPending = (forceRebuild = false) =>
+  attempt(() =>
+    api.call<{ status: string; message: string; deployedTicketIds: string[] }>("deployRun", {
+      body: { forceRebuild },
+      timeoutMs: 600_000,
+    }),
+  );

@@ -5,10 +5,12 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { TriangleAlert } from "@lucide/vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
+import KanbanBoard from "./components/KanbanBoard.vue";
 import LockScreen from "./components/LockScreen.vue";
 import PageStage from "./components/PageStage.vue";
 import PagesList from "./components/PagesList.vue";
 import SettingsModal from "./components/SettingsModal.vue";
+import TicketStage from "./components/TicketStage.vue";
 import Toasts from "./components/Toasts.vue";
 import TopBar from "./components/TopBar.vue";
 import { installHotkeys } from "./lib/hotkeys";
@@ -63,9 +65,15 @@ onUnmounted(() => stop?.());
       <div v-else />
     </Transition>
     <main class="main" :class="[hidden, { dragging }]" @pointermove="resize" @pointerup="dragging = undefined" @pointercancel="dragging = undefined">
-      <section class="pane list" :aria-hidden="!ui.layout.list"><PagesList /></section>
+      <section class="pane list" :aria-hidden="!ui.layout.list">
+        <KanbanBoard v-if="ui.viewMode === 'board'" />
+        <PagesList v-else />
+      </section>
       <div class="resize list-resize" title="Drag to resize" @pointerdown="startResize($event, 'list')" />
-      <section class="pane page" :aria-hidden="!ui.layout.page"><PageStage /></section>
+      <section class="pane page" :aria-hidden="!ui.layout.page">
+        <TicketStage v-if="ui.viewMode === 'board'" />
+        <PageStage v-else />
+      </section>
       <div class="resize agent-resize" title="Drag to resize" @pointerdown="startResize($event, 'agent')" />
       <section class="pane agent" :aria-hidden="!ui.layout.agent"><AgentPanel :wide="!ui.layout.page" /></section>
     </main>

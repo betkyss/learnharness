@@ -73,6 +73,25 @@ const MIGRATIONS = [
      updated_at INTEGER NOT NULL,
      by TEXT NOT NULL
    );`,
+  `CREATE TABLE tickets (
+     id TEXT PRIMARY KEY,
+     title TEXT NOT NULL,
+     description TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL,
+     priority TEXT NOT NULL DEFAULT 'normal',
+     position INTEGER NOT NULL,
+     plan TEXT NOT NULL DEFAULT '[]',
+     notes TEXT NOT NULL DEFAULT '[]',
+     proofs TEXT NOT NULL DEFAULT '[]',
+     worktree TEXT,
+     branch TEXT,
+     gate TEXT,
+     merged_commit TEXT,
+     deployed_commit TEXT,
+     deploy_error TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );`,
 ];
 
 export function openDb(path: string): DatabaseSync {

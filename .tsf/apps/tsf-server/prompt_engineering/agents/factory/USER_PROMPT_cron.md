@@ -18,5 +18,5 @@ A cron job fired. Do the job below now: its sections are this run's purpose, rul
 
 - `JOB`'s own definition of done holds.
 - The work is done with tools, not described.
-- Every page `JOB` keeps is current.
+- Every ticket (and any page `JOB` owns) is current.
 - Your reply is one or two sentences: what changed, or that nothing did.

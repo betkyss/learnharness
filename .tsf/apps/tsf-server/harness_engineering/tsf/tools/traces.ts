@@ -9,10 +9,10 @@ export function tracesTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "tsf_traces",
     description:
-      "Spend, tokens and recent runs of this factory. Filter by hours back (default 24, 0 for all time), source (chat, cron, page) and a search query. Pass run with a run id for its steps.",
+      "Spend, tokens and recent runs of this factory. Filter by hours back (default 24, 0 for all time), source (chat, cron, page, answer) and a search query. Pass run with a run id for its steps.",
     parameters: Type.Object({
       hours: Type.Optional(Type.Number({ minimum: 0 })),
-      source: Type.Optional(StringEnum(["chat", "cron", "page"] as const)),
+      source: Type.Optional(StringEnum(["chat", "cron", "page", "answer"] as const)),
       query: Type.Optional(Type.String()),
       run: Type.Optional(Type.Integer({ description: "A run id: list its model and tool steps." })),
     }),

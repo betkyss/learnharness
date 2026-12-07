@@ -14,7 +14,13 @@ const RANGES = [
   { label: "30d", hours: 720 },
   { label: "All", hours: 0 },
 ];
-const SOURCES: { label: string; value?: TraceSource }[] = [{ label: "All" }, { label: "Chat", value: "chat" }, { label: "Cron", value: "cron" }, { label: "Page", value: "page" }];
+const SOURCES: { label: string; value?: TraceSource }[] = [
+  { label: "All" },
+  { label: "Chat", value: "chat" },
+  { label: "Cron", value: "cron" },
+  { label: "Answer", value: "answer" },
+  { label: "Page", value: "page" },
+];
 
 const hours = ref(24);
 const source = ref<TraceSource>();

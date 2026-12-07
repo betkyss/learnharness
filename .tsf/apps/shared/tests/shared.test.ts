@@ -5,6 +5,7 @@ import {
   GRADES,
   gradeOf,
   providerOf,
+  isActionableTicket,
   isModelProvider,
   TIER_OF,
   describeCron,
@@ -78,10 +79,23 @@ test("cron and page inputs render with their source, not the wrapper the model s
       data: { jobId: "pulse", name: "Pulse", text: "Check the repo" },
       model: [{ role: "user", content: "Scheduled run of Pulse...\n\nCheck the repo" }],
     },
+    {
+      id: 3,
+      conversationId: 0,
+      kind: "tsf.answer",
+      data: { ticketId: "fix-scroll", title: "Fix scroll", text: "Approved commit abc1234" },
+      model: [{ role: "user", content: "Human gate answer...\n\nApproved commit abc1234" }],
+    },
   ];
   const items = toTranscript(records);
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   assert.deepEqual(items[1], { kind: "user", id: 2, text: "Check the repo", source: { type: "cron", label: "Pulse", id: "pulse" } });
+  assert.deepEqual(items[2], { kind: "user", id: 3, text: "Approved commit abc1234", source: { type: "answer", label: "Fix scroll", id: "fix-scroll" } });
+  assert.equal(isActionableTicket({ status: "queue" }), true);
+  assert.equal(isActionableTicket({ status: "review", gateStatus: "pending" }), false);
+  assert.equal(isActionableTicket({ status: "review", gateStatus: "needs_work" }), true);
+  assert.equal(isActionableTicket({ status: "pending_deploy" }), false);
+  assert.equal(isActionableTicket({ status: "done" }), false);
 });
 
 test("small helpers", () => {

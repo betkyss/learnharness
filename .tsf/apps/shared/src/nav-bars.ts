@@ -4,8 +4,8 @@
 // the items after it to the end of the bar, and a bar may hold several. settings.json `navBars` keeps the layout.
 export const NAV_BARS = [
   { id: "global", label: "Global Nav" },
-  { id: "pages", label: "Pages" },
-  { id: "center", label: "Center" },
+  { id: "pages", label: "Board" },
+  { id: "center", label: "Ticket" },
   { id: "agent", label: "Agent" },
 ] as const;
 export type NavBarId = (typeof NAV_BARS)[number]["id"];
@@ -21,6 +21,7 @@ export type NavGroup = (typeof NAV_GROUPS)[number];
  * Settings tab; `width` is where it starts when not small. */
 export const NAV_ITEMS = [
   { id: "status", label: "Agent status", group: "Agent", home: "global", description: "What the agent is doing now, or the next cron job while it is idle." },
+  { id: "macbookStatus", label: "MacBook deploy status", group: "Agent", home: "global", description: "Whether MacBook is reachable and how many tickets await deploy." },
   { id: "model", label: "Model picker", group: "Agent", home: "agent", description: "The model tier the agent runs on. Click to pick another tier from the stack." },
   { id: "context", label: "Context used", group: "Agent", home: "agent", description: "How full the context window is, as a percent. Opens Settings > Context." },
   {
@@ -43,12 +44,16 @@ export const NAV_ITEMS = [
   { id: "tokensTotal", label: "Total tokens today", group: "Usage", home: "global", description: "Input and output tokens today." },
   { id: "avgRun", label: "Average run today", group: "Usage", home: "global", description: "How long a run took on average today." },
 
-  { id: "panels", label: "Panel toggles", group: "Panels and pages", home: "global", description: "Open and close the list, the page and the agent." },
-  { id: "unselect", label: "Unselect page", group: "Panels and pages", home: "pages", description: "Closes the open page." },
-  { id: "newFolder", label: "New folder", group: "Panels and pages", home: "pages", description: "Adds a folder to the list." },
+  { id: "panels", label: "Panel toggles", group: "Panels and pages", home: "global", description: "Open and close the board, the ticket and the agent." },
+  { id: "modeSwitch", label: "Board and Pages switch", group: "Panels and pages", home: "pages", description: "Switch between the Kanban board and generative Pages." },
+  { id: "boardView", label: "Board view toggle", group: "Panels and pages", home: "pages", description: "Switch the Kanban panel between compact list and columns." },
+  { id: "newTicket", label: "New ticket", group: "Panels and pages", home: "pages", description: "Adds a ticket to the board." },
+  { id: "unselect", label: "Unselect item", group: "Panels and pages", home: "pages", description: "Closes the open ticket or page." },
+  { id: "newFolder", label: "New folder", group: "Panels and pages", home: "pages", description: "Adds a folder in Pages mode." },
 
   { id: "settings", label: "Settings", group: "Settings", home: "global", description: "Opens Settings where you left it." },
   { id: "openAgent", label: "Agent settings", group: "Settings", home: "global", tab: "agent", description: "Opens Settings > Agent settings." },
+  { id: "openKanban", label: "Kanban and Deploy", group: "Settings", home: "global", tab: "kanban", description: "Opens Settings > Kanban." },
   { id: "openContext", label: "Context settings", group: "Settings", home: "global", tab: "context", description: "Opens Settings > Context." },
   { id: "openModels", label: "Model settings", group: "Settings", home: "global", tab: "models", description: "Opens Settings > Model." },
   { id: "openPrompt", label: "Prompt settings", group: "Settings", home: "global", tab: "prompt", description: "Opens Settings > Prompt." },
@@ -101,8 +106,8 @@ export function completeNavBars(bars: NavBars): NavBars {
 /** Today's layout: the status on the left of the top bar and its buttons on the right, and the list's buttons on the
  * right. Everything else waits hidden in its home bar until someone adds it. */
 export const DEFAULT_NAV_BARS: NavBars = completeNavBars({
-  global: [item("status"), item("spacer"), item("spend"), item("panels"), item("settings")],
-  pages: [item("spacer"), item("unselect"), item("newFolder")],
+  global: [item("status"), item("macbookStatus"), item("spacer"), item("spend"), item("panels"), item("settings")],
+  pages: [item("modeSwitch"), item("spacer"), item("boardView"), item("unselect"), item("newTicket"), item("newFolder")],
   center: [],
   agent: [item("spacer")],
 });
