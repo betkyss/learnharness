@@ -40,6 +40,7 @@ import {
   deleteTicket,
   deleteTicketProof,
   factory,
+  mergeDeployTicket,
   requestNewTicket,
   send,
   tickets,
@@ -200,6 +201,14 @@ async function answerGate(decision: GateDecision) {
   }
 }
 
+async function retryMergeDeploy() {
+  if (!active.value || deployBusy.value) return;
+  deployBusy.value = true;
+  const res = await mergeDeployTicket(active.value.id);
+  deployBusy.value = false;
+  if (res) toast(res.message, res.status === "deployed" ? "ok" : "warn", 6000);
+}
+
 async function retryDeployNow() {
   if (deployBusy.value) return;
   deployBusy.value = true;
@@ -308,6 +317,17 @@ function workNow() {
             <strong>{{ active.gate.status === "approved" ? "Approved" : "Needs work" }}</strong>
             <span class="chip mono">{{ active.gate.commit.slice(0, 9) }}</span>
             <span v-if="active.gate.answeredAt" class="faint">{{ ago(active.gate.answeredAt) }}</span>
+            <span class="spacer" />
+            <button
+              v-if="active.gate.status === 'approved' && active.status === 'review'"
+              class="btn primary small"
+              :disabled="deployBusy"
+              @click="retryMergeDeploy"
+            >
+              <LoaderCircle v-if="deployBusy" :size="14" class="spin" />
+              <RefreshCw v-else :size="14" />
+              Retry merge and deploy
+            </button>
           </div>
           <p v-if="active.gate.note" class="gate-question">{{ active.gate.note }}</p>
         </section>

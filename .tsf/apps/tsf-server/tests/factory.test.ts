@@ -42,6 +42,7 @@ import { loadConfig } from "../src/config.ts";
 import type { DeployExecutor } from "../src/factory/deploy.ts";
 import { openFactory, type Factory } from "../src/factory/factory.ts";
 import { TicketError } from "../src/factory/tickets.ts";
+import { createWorktree, git, mergePinnedCommit } from "../src/factory/worktree.ts";
 import { createHttpApp } from "../src/http/app.ts";
 import { FileCredentialStore, FileModelsStore, call, say, installScriptedFaux, createModelCatalog, loadPrompt, MAX_OUTPUT_TOKENS, nestHeadings, silentLogger } from "#durable";
 
@@ -1000,4 +1001,53 @@ test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing
   } finally {
     await f.close();
   }
+});
+
+test("mergePinnedCommit allows live unstaged edits in .tsf/settings.json while blocking other dirty tracked files", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tsf-wt-merge-"));
+  dirs.push(repo);
+  fs.mkdirSync(join(repo, ".tsf"), { recursive: true });
+  writeFileSync(join(repo, ".tsf", "settings.json"), '{"name":"Test"}\n');
+  writeFileSync(join(repo, "app.ts"), "export const v = 1;\n");
+  await git(repo, ["init", "-b", "main-fork"]);
+  await git(repo, ["config", "user.email", "test@example.com"]);
+  await git(repo, ["config", "user.name", "Test"]);
+  await git(repo, ["add", "."]);
+  await git(repo, ["commit", "-m", "init"]);
+
+  const wt = await createWorktree(repo, "main-fork", "ui-fix");
+  writeFileSync(join(wt.path, "app.ts"), "export const v = 2;\n");
+  await git(wt.path, ["add", "app.ts"]);
+  await git(wt.path, ["commit", "-m", "bump v"]);
+  const ticketHead = await git(wt.path, ["rev-parse", "HEAD"]);
+
+  // Live unstaged edit in .tsf/settings.json (like switching model grade in UI) must not block merge.
+  writeFileSync(join(repo, ".tsf", "settings.json"), '{"name":"Test","model":"S+"}\n');
+  // Unrelated dirty tracked file must still block merge.
+  writeFileSync(join(repo, "app.ts"), "export const v = 999;\n");
+  await assert.rejects(
+    mergePinnedCommit(repo, {
+      baseBranch: "main-fork",
+      remote: "origin",
+      pushOnMerge: false,
+      ticketId: "ui-fix",
+      ticketTitle: "UI fix",
+      expectedCommit: ticketHead,
+    }),
+    (e: Error) => e.name === "TicketError" && /app\.ts/.test(e.message),
+  );
+
+  // Restore app.ts while keeping .tsf/settings.json dirty -> merge succeeds and keeps settings.json intact.
+  await git(repo, ["checkout", "--", "app.ts"]);
+  const res = await mergePinnedCommit(repo, {
+    baseBranch: "main-fork",
+    remote: "origin",
+    pushOnMerge: false,
+    ticketId: "ui-fix",
+    ticketTitle: "UI fix",
+    expectedCommit: ticketHead,
+  });
+  assert.match(res.mergedCommit, /^[0-9a-f]{40}$/);
+  assert.equal(readFileSync(join(repo, "app.ts"), "utf8"), "export const v = 2;\n");
+  assert.equal(readFileSync(join(repo, ".tsf", "settings.json"), "utf8"), '{"name":"Test","model":"S+"}\n');
 });

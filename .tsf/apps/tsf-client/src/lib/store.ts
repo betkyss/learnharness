@@ -545,6 +545,14 @@ export const answerTicketGate = (id: string, decision: GateDecision, note?: stri
     return res;
   });
 
+export const mergeDeployTicket = (id: string) =>
+  attempt(() =>
+    api.call<{ status: string; message: string; deployedTicketIds: string[] }>("ticketMerge", {
+      params: { id },
+      timeoutMs: 600_000,
+    }),
+  );
+
 export const probeDeployTarget = () =>
   attempt(() => api.call<DeployTargetStatus>("deployStatus", { query: { probe: "1" }, timeoutMs: 15_000 }));
 

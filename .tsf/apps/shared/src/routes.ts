@@ -49,6 +49,7 @@ export const ROUTES = {
   ticketProof: { method: "POST", path: "/v1/tickets/:id/proofs" },
   ticketProofDelete: { method: "DELETE", path: "/v1/tickets/:id/proofs/:proofId" },
   ticketAnswer: { method: "POST", path: "/v1/tickets/:id/answer" },
+  ticketMerge: { method: "POST", path: "/v1/tickets/:id/merge" },
 
   deployStatus: { method: "GET", path: "/v1/deploy/status" },
   deployRun: { method: "POST", path: "/v1/deploy/run" },

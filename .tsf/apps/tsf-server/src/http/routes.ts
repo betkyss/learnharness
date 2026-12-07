@@ -318,6 +318,9 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       const submission = await agent().sendAnswer(ticket, decision as GateDecision, note);
       res.json({ ticket, submission });
     },
+    ticketMerge: async (req, res) => {
+      res.json(await factory.deploy.mergeAndDeploy(param(req.params.id)));
+    },
 
     deployStatus: async (req, res) => {
       if (req.query.probe === "1" || req.query.probe === "true") {

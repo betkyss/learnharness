@@ -143,12 +143,12 @@ export async function mergePinnedCommit(rootDir: string, opts: MergePinnedOption
   }
 
   // Ensure no dirty tracked changes in the main checkout (live .tsf/settings.json edits and untracked files are allowed).
-  const porcelain = await git(rootDir, ["status", "--porcelain"]);
-  const blocking = porcelain
-    .split("\n")
+  const unstaged = await git(rootDir, ["diff", "--name-only"]);
+  const staged = await git(rootDir, ["diff", "--cached", "--name-only"]);
+  const blocking = [...new Set([...unstaged.split("\n"), ...staged.split("\n")])]
+    .map((f) => f.trim())
     .filter(Boolean)
-    .filter((line) => !line.startsWith("?? "))
-    .filter((line) => line.slice(3).trim() !== ".tsf/settings.json");
+    .filter((f) => f !== ".tsf/settings.json");
   if (blocking.length) {
     throw new TicketError(`Main checkout has uncommitted changes that block merge:\n${blocking.slice(0, 10).join("\n")}`);
   }

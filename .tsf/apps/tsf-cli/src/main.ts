@@ -72,6 +72,7 @@ const HELP = `tsf: operate this Tiny Software Factory
   tickets update <id> [--title <t>] [--status <s>] [--priority <p>] [--file spec.md | --description "<md>"]
   tickets move <id> <status> | tickets note <id> "<text>"
   tickets approve <id> [--note "<text>"] | tickets reject <id> --note "<text>"
+  tickets merge <id>                     merge & deploy an already-approved ticket
 
   deploy [status [--probe] | run [--rebuild]]
                                          MacBook deploy status or deploy pending tickets
@@ -745,6 +746,11 @@ async function main() {
         const note = str(flags.note) ?? (rest.slice(1).join(" ") || undefined);
         const res = await api.call<{ ticket: Ticket }>("ticketAnswer", { params: { id }, body: { decision, note } });
         return out(res, () => `${sub === "approve" ? "Approved" : "Sent back"} ${res.ticket.id}.`);
+      }
+      if (sub === "merge") {
+        const id = rest[0] ?? fail("Usage: tsf tickets merge <id>");
+        const res = await api.call<{ status: string; message: string }>("ticketMerge", { params: { id }, timeoutMs: 600_000 });
+        return out(res, () => res.message);
       }
       if (sub === "rm" || sub === "delete") {
         const id = rest[0] ?? fail("Usage: tsf tickets rm <id>");
