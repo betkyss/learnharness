@@ -144,7 +144,7 @@ function toRect(rect: DOMRect): ComposerRect {
  * fits on one line at full width would repeatedly expand and collapse. The
  * off-screen copy includes the real inline chips, fonts and word wrapping;
  * the focused editor and its caret/undo history are never touched. */
-function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boolean) {
+function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boolean, value: string) {
 	const editor = row.querySelector<HTMLElement>(":scope > [data-composer-editor]");
 	if (!editor || !row.clientWidth) return;
 	const style = getComputedStyle(editor);
@@ -162,21 +162,27 @@ function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boo
 	const line = px(style.lineHeight);
 	const padding = px(style.paddingBlockStart) + px(style.paddingBlockEnd);
 	const textarea = editor.tagName === "TEXTAREA" ? editor as HTMLTextAreaElement : null;
-	const probe = editor.cloneNode(true) as HTMLElement;
-	probe.removeAttribute("data-composer-editor");
-	probe.removeAttribute("id");
-	probe.inert = true;
-	probe.setAttribute("aria-hidden", "true");
-	Object.assign(probe.style, {
-		position: "fixed", inset: "0 auto auto 0", visibility: "hidden", pointerEvents: "none",
-		width: `${compactWidth}px`, height: "0", minHeight: "0", maxHeight: "none", overflow: "hidden", lineHeight: style.lineHeight,
-	});
-	if (textarea) (probe as HTMLTextAreaElement).value = textarea.value;
-	row.append(probe);
-	const expanded = probe.scrollHeight > padding + line + 1;
-	if (expanded) probe.style.width = `${available}px`;
-	const targetEditorHeight = Math.max(padding + line, Math.min(probe.scrollHeight, padding + 4 * line));
-	probe.remove();
+	// An empty composer must never expand into the stacked multi-line layout,
+	// regardless of placeholder wrapping or browser/font subpixel rounding.
+	let expanded = false;
+	let targetEditorHeight = padding + line;
+	if (value.length > 0) {
+		const probe = editor.cloneNode(true) as HTMLElement;
+		probe.removeAttribute("data-composer-editor");
+		probe.removeAttribute("id");
+		probe.inert = true;
+		probe.setAttribute("aria-hidden", "true");
+		Object.assign(probe.style, {
+			position: "fixed", inset: "0 auto auto 0", visibility: "hidden", pointerEvents: "none",
+			width: `${compactWidth}px`, height: "0", minHeight: "0", maxHeight: "none", overflow: "hidden", lineHeight: style.lineHeight,
+		});
+		if (textarea) (probe as HTMLTextAreaElement).value = textarea.value;
+		row.append(probe);
+		expanded = probe.scrollHeight > padding + line + 1;
+		if (expanded) probe.style.width = `${available}px`;
+		targetEditorHeight = Math.max(padding + line, Math.min(probe.scrollHeight, padding + 4 * line));
+		probe.remove();
+	}
 
 	// Keep an in-flight transition uninterrupted while typing within the same target height/layout.
 	if (anims.isRunning() && anims.targetExpanded === expanded && Math.abs(anims.targetEditorHeight - targetEditorHeight) <= EPSILON) {
@@ -282,6 +288,8 @@ export function useMobileComposerLayout<T extends HTMLElement>(
 	const ref = useRef<T>(null);
 	const animsRef = useRef<ComposerAnimationState | null>(null);
 	const initializedRef = useRef(false);
+	const valueRef = useRef(value);
+	valueRef.current = value;
 	const isMobile = useMobileViewport();
 	const mobile = isMobile && enabled;
 	const desktopStacked = Boolean(options?.desktopStacked) && enabled && !isMobile;
@@ -295,10 +303,10 @@ export function useMobileComposerLayout<T extends HTMLElement>(
 		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
 			if (row.clientWidth === width) return;
 			width = row.clientWidth;
-			fitEditor(row, anims, initializedRef.current);
+			fitEditor(row, anims, initializedRef.current, valueRef.current);
 		});
 		observer?.observe(row);
-		const fontChanged = () => fitEditor(row, anims, false);
+		const fontChanged = () => fitEditor(row, anims, false, valueRef.current);
 		document.fonts?.addEventListener("loadingdone", fontChanged);
 		return () => {
 			observer?.disconnect();
@@ -314,7 +322,7 @@ export function useMobileComposerLayout<T extends HTMLElement>(
 		const row = ref.current;
 		const anims = animsRef.current;
 		if (!mobile || !row || !anims) return;
-		fitEditor(row, anims, initializedRef.current);
+		fitEditor(row, anims, initializedRef.current, value);
 		initializedRef.current = true;
 	}, [mobile, value]);
 	return {

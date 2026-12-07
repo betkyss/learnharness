@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
 	COLLAPSE_DURATION_MS,
@@ -149,5 +150,21 @@ describe("computeComposerTransition", () => {
 			expanded: false,
 		});
 		assert.equal(plan, null);
+	});
+
+	it("keeps empty mobile composer collapsed and keeps empty placeholder out of normal block flow", () => {
+		const layoutSrc = readFileSync(new URL("../components/mobile-composer-layout.ts", import.meta.url), "utf8");
+		assert.match(layoutSrc, /if \(value\.length > 0\)/, "fitEditor must skip expansion probe when value is empty");
+		const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+		assert.match(
+			css,
+			/\[data-mobile-placeholder\]\[data-empty="true"\]\s*\{[^}]*position:\s*relative/,
+			"empty placeholder host must be positioned for absolute ::before overlay",
+		);
+		assert.match(
+			css,
+			/\[data-mobile-placeholder\]\[data-empty="true"\]::before\s*\{[^}]*position:\s*absolute/,
+			"empty placeholder ::before must stay out of contenteditable block flow",
+		);
 	});
 });

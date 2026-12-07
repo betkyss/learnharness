@@ -781,3 +781,81 @@ test("Backspace after a citation chip deletes the whole link", async () => {
 	await f.event("keydown", { key: "Backspace" });
 	assert.equal(f.value, "a ");
 });
+
+test("WebKit/iOS sentinel BR and empty block shapes after full deletion never emit a phantom newline", async () => {
+	const root = editor();
+	const doc = root.ownerDocument;
+	const caretBr = () => {
+		const br = doc.createElement("br");
+		br.setAttribute(PATH_CARET_ATTRIBUTE, "");
+		return br;
+	};
+
+	// [Text(""), <br>], [<br>, Text("")], [Text(""), <br>, Text("")]
+	root.replaceChildren(doc.createTextNode(""), doc.createElement("br"));
+	assert.equal(readPathInput(root), "");
+	root.replaceChildren(doc.createElement("br"), doc.createTextNode(""));
+	assert.equal(readPathInput(root), "");
+	root.replaceChildren(doc.createTextNode(""), doc.createElement("br"), doc.createTextNode(""));
+	assert.equal(readPathInput(root), "");
+
+	// Browser sentinel BR alongside our presentation-only caret BR
+	root.replaceChildren(doc.createElement("br"), caretBr());
+	assert.equal(readPathInput(root), "");
+	root.replaceChildren(doc.createTextNode(""), doc.createElement("br"), caretBr());
+	assert.equal(readPathInput(root), "");
+
+	// Empty leading/trailing Text("") around an empty block div
+	const emptyDiv = () => {
+		const div = doc.createElement("div");
+		div.append(doc.createElement("br"));
+		return div;
+	};
+	root.replaceChildren(doc.createTextNode(""), emptyDiv());
+	assert.equal(readPathInput(root), "");
+	root.replaceChildren(emptyDiv(), doc.createTextNode(""));
+	assert.equal(readPathInput(root), "");
+
+	// Trailing bogus BR at the end of a line or before a block is ignored; double BR preserves a real newline
+	root.innerHTML = "a<br>";
+	assert.equal(readPathInput(root), "a");
+	root.innerHTML = "<div>a<br></div><div>b</div>";
+	assert.equal(readPathInput(root), "a\nb");
+	root.innerHTML = "a<br><div>b</div>";
+	assert.equal(readPathInput(root), "a\nb");
+	root.innerHTML = "a<br><br>";
+	assert.equal(readPathInput(root), "a\n");
+	root.innerHTML = "<br><br>";
+	assert.equal(readPathInput(root), "\n");
+	root.replaceChildren(emptyDiv(), emptyDiv());
+	assert.equal(readPathInput(root), "\n");
+
+	// Full PathInput editing cycle: type into empty field, then delete all with WebKit's [Text(""), <br>]
+	const f = await fixture("");
+	await f.nativeText("привет");
+	assert.equal(f.value, "привет");
+	assert.equal(f.root.dataset.empty, "false");
+
+	await f.event("beforeinput", { inputType: "deleteContentBackward", isComposing: false });
+	f.root.replaceChildren(f.doc.createTextNode(""), f.doc.createElement("br"));
+	Object.assign(f.selection, { anchorNode: f.root, anchorOffset: 0, focusNode: f.root, focusOffset: 0 });
+	await f.event("input", { inputType: "deleteContentBackward" });
+	assert.equal(f.value, "");
+	assert.equal(readPathInput(f.root), "");
+	assert.equal(f.root.dataset.empty, "true");
+	assert.equal(f.root.querySelector("br"), null);
+
+	// Repeat with [Text(""), <div><br></div>]
+	await f.nativeText("hello");
+	await f.event("beforeinput", { inputType: "deleteContentBackward", isComposing: false });
+	const div = f.doc.createElement("div");
+	div.append(f.doc.createElement("br"));
+	f.root.replaceChildren(f.doc.createTextNode(""), div);
+	Object.assign(f.selection, { anchorNode: div, anchorOffset: 0, focusNode: div, focusOffset: 0 });
+	await f.event("input", { inputType: "deleteContentBackward" });
+	assert.equal(f.value, "");
+	assert.equal(readPathInput(f.root), "");
+	assert.equal(f.root.dataset.empty, "true");
+	assert.equal(f.root.querySelector("div"), null);
+	assert.equal(f.root.querySelector("br"), null);
+});
