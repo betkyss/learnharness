@@ -330,17 +330,27 @@ body {
 }
 
 /* The same editor moves to a full-width row. Attachment and action slots
-   keep their horizontal positions, and the bottom row stays anchored. */
+   keep their horizontal positions, and the bottom row stays anchored during
+   WAAPI height/FLIP transitions. */
 [data-mobile-composer-layout] {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr) auto;
 	grid-template-areas: "leading editor trailing";
+	align-content: end;
 }
 [data-mobile-composer-layout][data-composer-expanded] {
 	grid-template-areas: "full full full" "leading editor trailing";
 }
-[data-mobile-composer-layout] > [data-composer-leading] { grid-area: leading; }
-[data-mobile-composer-layout] > [data-composer-trailing] { grid-area: trailing; }
+[data-mobile-composer-layout] > [data-composer-leading] {
+	grid-area: leading;
+	position: relative;
+	z-index: 1;
+}
+[data-mobile-composer-layout] > [data-composer-trailing] {
+	grid-area: trailing;
+	position: relative;
+	z-index: 1;
+}
 [data-mobile-composer-layout] > [data-composer-editor] {
 	grid-area: editor;
 	min-width: 0;
@@ -354,15 +364,6 @@ body {
 	grid-area: full;
 	max-height: calc(20px + 4lh);
 	overflow-y: auto;
-}
-@media (prefers-reduced-motion: no-preference) {
-	[data-mobile-composer-layout][data-composer-expanded] > [data-composer-editor] {
-		animation: lh-composer-expand 160ms ease-out;
-	}
-}
-@keyframes lh-composer-expand {
-	from { opacity: 0.65; transform: translateY(8px); }
-	to { opacity: 1; transform: translateY(0); }
 }
 
 /* Thin dark native scrollbar (app-wide): dark thumb, transparent track. */
