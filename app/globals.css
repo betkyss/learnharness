@@ -355,10 +355,19 @@ body {
 [data-mobile-pill="true"] .lh-input {
 	font-size: max(16px, var(--lh-prose-size));
 }
-/* Keep empty composer placeholders on one line. */
+/* Keep empty composer placeholders on one line without adding a block box
+   to the contenteditable flow (which pushes the caret/empty line box onto a
+   second row in WebKit/Safari and can falsely trigger mobile expansion). */
+[data-mobile-placeholder][data-empty="true"] {
+	position: relative;
+}
 [data-mobile-placeholder][data-empty="true"]::before {
 	content: attr(data-mobile-placeholder);
+	position: absolute;
+	inset: 0;
 	display: block;
+	padding: inherit;
+	pointer-events: none;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;

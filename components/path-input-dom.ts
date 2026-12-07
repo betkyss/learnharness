@@ -16,6 +16,16 @@ function childIndex(node: Node): number {
 	return Array.prototype.indexOf.call(node.parentNode!.childNodes, node);
 }
 
+function isBlockElement(node: Node): boolean {
+	return node.nodeType === 1 && /^(DIV|P)$/.test((node as Element).tagName);
+}
+
+function isSignificantSibling(node: Node): boolean {
+	if (node.nodeType === 3) return (node as Text).data.length > 0;
+	if (node.nodeType === 1) return !(node as Element).hasAttribute(PATH_CARET_ATTRIBUTE);
+	return false;
+}
+
 /** Browser editing can leave BR/block nodes; never use innerText (layout/whitespace dependent). */
 function segments(root: HTMLElement): Segment[] {
 	const result: Segment[] = [];
@@ -35,20 +45,36 @@ function segments(root: HTMLElement): Segment[] {
 			return;
 		}
 		if (element.tagName === "BR") {
-			// Chromium's lone BR is an empty editor/paragraph placeholder.
-			if (node.parentNode?.childNodes.length === 1) return;
+			// A BR with no following non-block content (empty-editor placeholder,
+			// WebKit's [Text(""), <br>] after full deletion, or a trailing bogus BR
+			// at the end of a block) is presentation-only, not a logical newline.
+			let next = node.nextSibling;
+			let hasFollowingInline = false;
+			while (next) {
+				if (isSignificantSibling(next)) {
+					hasFollowingInline = !isBlockElement(next);
+					break;
+				}
+				next = next.nextSibling;
+			}
+			if (!hasFollowingInline) return;
 			const index = childIndex(node);
 			result.push({ text: "\n", start: { node: node.parentNode!, offset: index }, end: { node: node.parentNode!, offset: index + 1 } });
 			return;
 		}
+		let prevSignificant = false;
+		let prevSignificantBlock = false;
 		Array.from(node.childNodes).forEach((child, index) => {
-			const block = child.nodeType === 1 && /^(DIV|P)$/.test((child as Element).tagName);
-			const previous = node.childNodes[index - 1];
-			const previousBlock = previous?.nodeType === 1 && /^(DIV|P)$/.test((previous as Element).tagName);
-			if (index > 0 && (block || previousBlock)) {
+			const significant = isSignificantSibling(child);
+			const block = isBlockElement(child);
+			if (significant && prevSignificant && (block || prevSignificantBlock)) {
 				result.push({ text: "\n", start: { node, offset: index }, end: { node, offset: index } });
 			}
 			walk(child);
+			if (significant) {
+				prevSignificant = true;
+				prevSignificantBlock = block;
+			}
 		});
 	}
 	walk(root);
