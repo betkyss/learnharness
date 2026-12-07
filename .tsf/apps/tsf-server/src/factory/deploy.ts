@@ -73,6 +73,9 @@ const DEFAULT_EXECUTOR: DeployExecutor = {
     const steps: [string, string[]][] = [
       ["rm", ["-rf", "dist", ".next/standalone"]],
       ["npm", ["run", "build"]],
+      // Next.js copies bare root .env (TSF's config/keys) into .next/standalone/.env after tracing;
+      // strip it before build-server.mjs so dev/factory secrets never ship inside LearnHarness.app.
+      ["rm", ["-f", ".next/standalone/.env", ".next/standalone/.env.local"]],
       ["node", ["scripts/smoke-provider-runtime.mjs"]],
       ["node", ["scripts/build-server.mjs"]],
       ["node", ["scripts/smoke-server.mjs"]],

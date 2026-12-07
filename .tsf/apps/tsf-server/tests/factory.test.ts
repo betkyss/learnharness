@@ -51,7 +51,7 @@ const SETTINGS = join(import.meta.dirname, "../../../settings.json");
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-async function boot(dir?: string, provider = "faux", deployExecutor?: DeployExecutor) {
+async function boot(dir?: string, provider = "faux", deployExecutor?: DeployExecutor, rootDir?: string) {
   const data = dir ?? mkdtempSync(join(tmpdir(), "tsf-test-"));
   if (!dir) {
     dirs.push(data);
@@ -61,6 +61,7 @@ async function boot(dir?: string, provider = "faux", deployExecutor?: DeployExec
     TSF_PROVIDER: provider,
     TSF_DATA_DIR: data,
     TSF_SETTINGS: join(data, "settings.json"),
+    ...(rootDir ? { TSF_ROOT: rootDir } : {}),
     TSF_TOKEN: TOKEN,
     TSF_ENV_FILE: "none",
     TSF_CLIENT_DIR: join(data, "no-client"),
@@ -891,8 +892,9 @@ test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing
       headSha = "2222222222222222222222222222222222222222";
       return { mergedCommit: headSha, pushed: true };
     },
-    async build() {
+    async build(rootDir) {
       buildCalls++;
+      fs.mkdirSync(join(rootDir, "dist", "mac-arm64", "LearnHarness.app"), { recursive: true });
     },
     async deploy() {
       deployCalls++;
@@ -901,7 +903,9 @@ test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing
     },
   };
 
-  const f = await boot(undefined, "faux", executor);
+  const fakeRoot = mkdtempSync(join(tmpdir(), "tsf-fake-root-"));
+  dirs.push(fakeRoot);
+  const f = await boot(undefined, "faux", executor, fakeRoot);
   try {
     // 1. CRUD + validation (TicketError -> 400) + subtasks + note + proof
     await assert.rejects(f.api.call("ticketCreate", { body: { title: "" } }), (e: TsfError) => e.status === 400);
