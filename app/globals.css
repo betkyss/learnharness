@@ -107,6 +107,7 @@
 	--accent: #1f1f1f;
 	--accent-foreground: #f5f5f5;
 	--destructive: #ef4444;
+	--destructive-foreground: #000000;
 	--border: #242424;
 	--input: #242424;
 	--ring: #a1a1a1;
@@ -119,6 +120,8 @@
 	--lh-row-selected: color-mix(in srgb, var(--foreground) 8%, transparent);
 	--lh-row-pressed: color-mix(in srgb, var(--foreground) 11%, transparent);
 	--lh-menu-surface: color-mix(in srgb, var(--popover) 83.6%, transparent);
+	--lh-shadow-float: 0 2px 8px rgb(0 0 0 / 0.28);
+	--lh-shadow-dock: 0 10px 28px rgb(0 0 0 / 0.36);
 	/* Emphasis inks default to the REGULAR TEXT COLOR (owner ruling,
 	   appearance wave 2026-09-26 — the old #ee928c/#6fa9d6 factory
 	   emphasis colors are gone). Explicit overrides land via the
@@ -160,6 +163,17 @@
    <html class="light">, and with equal specificity the later rule wins. */
 .light {
 	color-scheme: light;
+	--color-composer: color-mix(in srgb, white 58%, var(--background));
+	--lh-shadow-float: 0 1px 3px rgb(15 23 42 / 0.07), 0 1px 2px rgb(15 23 42 / 0.04);
+	--lh-shadow-dock: 0 6px 20px rgb(15 23 42 / 0.08), 0 1px 3px rgb(15 23 42 / 0.05);
+}
+
+.lh-float-shadow {
+	box-shadow: var(--lh-shadow-float);
+}
+
+.lh-dock-shadow {
+	box-shadow: var(--lh-shadow-dock);
 }
 
 /* CMU Serif bold (titles) — bundled local file, no CDN dependency. */
@@ -224,6 +238,7 @@
 	--color-accent: var(--accent);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
 	--color-border: var(--border);
 	--color-input: var(--input);
 	--color-ring: var(--ring);
@@ -295,6 +310,26 @@ body {
 
 .lh-prose :where(h1, h2, h3, h4, h5, h6) {
 	font-weight: var(--lh-heading-weight, 600);
+}
+/* Harmonious modular heading scale inside chat prose so headings never tower
+   over body text on MacBook or wrap awkwardly on iPhone viewports. */
+.lh-prose :where(h1) {
+	font-size: 1.375em;
+	line-height: 1.3;
+	letter-spacing: -0.015em;
+}
+.lh-prose :where(h2) {
+	font-size: 1.2em;
+	line-height: 1.35;
+	letter-spacing: -0.01em;
+}
+.lh-prose :where(h3) {
+	font-size: 1.075em;
+	line-height: 1.4;
+}
+.lh-prose :where(h4, h5, h6) {
+	font-size: 1em;
+	line-height: 1.45;
 }
 
 /* lh-input (owner, typography round 2): lh-prose's 1.5 READING leading
@@ -678,11 +713,13 @@ body {
 	font-size: 1em;
 	line-height: inherit;
 }
-/* Full Markdown uses the reading line's scale. Question previews have their
- * own single-line layout. A group with math keeps the formula's alignment. */
+/* Full Markdown uses an optically matched monospace scale (0.875em matches
+ * proportional sans x-height without towering over surrounding words). Question
+ * previews keep their own single-line layout. */
 [data-streamdown="inline-code"]:not(:where([data-question-preview] *)) {
-	font-size: 1em;
-	padding: 0 0.23em;
+	font-size: 0.875em;
+	padding: 0.06em 0.35em;
+	border-radius: var(--radius-sm);
 	line-height: 1.1;
 	vertical-align: middle;
 }
@@ -1168,7 +1205,7 @@ body {
 .settings-control > * { max-width: 100%; }
 .settings-control:has([role="switch"]) { display: flex; align-items: center; }
 .settings-content input, .settings-content textarea, .settings-content select { max-width: 100%; }
-.draft-invitation h3 { font-size: var(--text-2xl); line-height: var(--text-2xl--line-height); }
+.draft-invitation h3 { font-size: var(--text-xl); line-height: var(--text-xl--line-height); }
 .draft-invitation > div { padding: 0; }
 .practice-problem:not([open]) summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .practice-problem[open] summary > span + span { display: none; }
@@ -1414,6 +1451,15 @@ html:not(.lh-electron) .lh-floating-header {
 }
 @media (max-width: 767px) {
 	/* Compact T3-Code-like mobile proportions: 48px TopBar + 8px bottom dock breathing room + 12px/14px side gutters. */
+	.lh-prose :where(h1) {
+		font-size: 1.25em;
+	}
+	.lh-prose :where(h2) {
+		font-size: 1.125em;
+	}
+	[data-testid="question-dock"] .lh-prose {
+		font-size: calc(var(--lh-prose-size) * 0.9375);
+	}
 	html:not(.lh-electron) .lh-top-bar {
 		height: calc(3rem + env(safe-area-inset-top, 0px));
 	}

@@ -21,14 +21,16 @@ import { CONFIDENCE_STOPS } from "@/src/core";
  * color. Ticks skip 0 and 100 (the rail's ends already say those).
  */
 
-/** The six-step ramp (owner ruling): 0 red → 100 emerald, indexed by stop. */
+/** The six-step theme-adaptive ramp: 0 error → 50 warning → 100 success,
+ *  derived from active theme tokens so every dark, light, and custom palette
+ *  stays harmonious without hardcoded muddy hexes. */
 export const CONFIDENCE_COLORS: readonly string[] = [
-	"#c87b78", // 0
-	"#cb9368", // 30
-	"#c1a367", // 50
-	"#a0af76", // 70
-	"#7bae87", // 90
-	"#6ba993", // 100
+	"color-mix(in oklab, var(--lh-error) 82%, var(--foreground))", // 0
+	"color-mix(in oklab, var(--lh-error) 45%, var(--lh-warning))", // 30
+	"var(--lh-warning)", // 50
+	"color-mix(in oklab, var(--lh-warning) 45%, var(--lh-success))", // 70
+	"color-mix(in oklab, var(--lh-success) 82%, var(--lh-warning))", // 90
+	"var(--lh-success)", // 100
 ];
 
 /** The stop ticks: the foreground ink at 35% (the old fixed

@@ -219,11 +219,19 @@ export function AppearanceProvider({
 	// commit, descendants' included, so a descendant measuring text in a
 	// layout effect (the adaptive question layout) already sees the new
 	// font and sizes rather than the previous ones.
-	const appliedNamesRef = useRef<Set<string>>(new Set());
+	const appliedNamesRef = useRef<Set<string> | null>(null);
 	useInsertionEffect(() => {
+		const root = document.documentElement;
+		if (appliedNamesRef.current === null) {
+			const seeded = new Set<string>(Object.keys(appearanceThemeVars(initialTheme, initialAppearance)));
+			for (let i = 0; i < root.style.length; i++) {
+				const prop = root.style[i];
+				if (prop?.startsWith("--")) seeded.add(prop);
+			}
+			appliedNamesRef.current = seeded;
+		}
 		if (appliedRef.current === key) return;
 		appliedRef.current = key;
-		const root = document.documentElement;
 		for (const name of staleVarNames([...appliedNamesRef.current], vars)) {
 			root.style.removeProperty(name);
 			appliedNamesRef.current.delete(name);
@@ -232,7 +240,7 @@ export function AppearanceProvider({
 			root.style.setProperty(name, value);
 			appliedNamesRef.current.add(name);
 		}
-	}, [key, vars]);
+	}, [key, vars, initialTheme, initialAppearance]);
 
 	// A changed Start expanded switch becomes the state of every block of
 	// its kind, replacing any keyboard toggle of that kind.

@@ -207,7 +207,7 @@ export function DraftShell({
 									setup={setupCta}
 								/>
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[24px] border bg-composer shadow-lg">
+								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[24px] border bg-composer lh-dock-shadow">
 									<Composer
 										busy={busy}
 										value={text}
@@ -418,7 +418,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 								type="button"
 								data-testid="setup-cta"
 								onClick={() => setSetupOpen(true)}
-								className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-row-hover cursor-pointer"
+								className="flex min-h-8 items-center rounded-full border border-control-edge bg-control px-3.5 font-ui text-xs font-medium text-foreground lh-float-shadow transition-colors hover:bg-row-hover active:bg-row-pressed cursor-pointer"
 							>
 								Set up your models
 							</button>

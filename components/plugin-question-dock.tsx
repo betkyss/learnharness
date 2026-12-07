@@ -177,7 +177,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 					aria-label="Collapse question"
 					title="Hide question"
 					onClick={onCollapse}
-					className="dock-hide absolute right-2.5 top-2 z-10 flex items-center gap-1 rounded-full border border-control-edge bg-control px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
+					className="dock-hide absolute right-2.5 top-2 z-10 flex items-center gap-1 rounded-full border border-control-edge bg-control px-2.5 py-1 text-xs font-medium text-muted-foreground backdrop-blur transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
 				>
 					<ChevronDownIcon className="size-3.5" aria-hidden />
 					<span>Hide</span>
@@ -221,7 +221,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 									testId="plugin-question-dictation-toggle"
 								/>
 							)}
-							<Button type="submit" aria-label="Submit answer" title="↵ submits · ⇧↵ newline" disabled={!canSubmit} className={snapshot.showThinking ? dockSubmitButton : cn("ml-auto h-9 shrink-0 rounded-[6px] px-3.5 text-sm font-medium hover:bg-action", composerSendAccent)}>
+							<Button type="submit" aria-label="Submit answer" title="↵ submits · ⇧↵ newline" disabled={!canSubmit} className={snapshot.showThinking ? dockSubmitButton : cn("ml-auto h-9 shrink-0 rounded-md px-3.5 text-sm font-medium hover:bg-action", composerSendAccent)}>
 								<span className={snapshot.showThinking ? "sr-only" : undefined}>Submit answer</span>
 								{snapshot.showThinking && (
 									<span className={cn("flex size-9 items-center justify-center rounded-full transition-colors", canSubmit ? composerSendAccent : "bg-secondary text-muted-foreground/70")}>
