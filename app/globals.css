@@ -365,6 +365,11 @@ body {
 	max-height: calc(20px + 4lh);
 	overflow-y: auto;
 }
+/* Match the expanded shell corner radius to the WAAPI morph target (24px pill <-> 20px card). */
+[data-attachment-composer]:has(> * [data-mobile-composer-layout][data-composer-expanded]),
+[data-attachment-composer]:has(> [data-mobile-composer-layout][data-composer-expanded]) {
+	border-radius: 20px;
+}
 
 /* Thin dark native scrollbar (app-wide): dark thumb, transparent track. */
 * {
