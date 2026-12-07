@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploy built dist/mac-arm64/LearnHarness.app from Mac mini to MacBook over SSH:
 # - exits 75 (MACBOOK_OFFLINE) when MacBook is unreachable so merge/push/build stay intact and tickets queue in Pending Deploy
-# - delta-syncs via rsync into persistent staging on MacBook (fast incremental transfers over Tailscale)
+# - delta-syncs via rsync into a space-free persistent staging path on MacBook (fast incremental transfers over Tailscale)
+# - verifies the staged bundle before touching /Applications/LearnHarness.app
 # - APFS copy-on-write clones staging, backs up /Applications/LearnHarness.app, swaps atomically, restarts local.learnharness.web,
 #   verifies health (auto-rolling back on failure), and reopens GUI LearnHarness.app if it was running.
 set -euo pipefail
@@ -12,7 +13,6 @@ REMOTE_APP_PATH="${LH_REMOTE_APP_PATH:-/Applications/LearnHarness.app}"
 REMOTE_BACKUP_DIR="${LH_REMOTE_BACKUP_DIR:-/Users/q/Library/Application Support/LearnHarness/backups}"
 REMOTE_SERVICE_LABEL="${LH_REMOTE_SERVICE_LABEL:-local.learnharness.web}"
 REMOTE_HEALTH_URL="${LH_REMOTE_HEALTH_URL:-http://127.0.0.1:17839/api/health}"
-REMOTE_STAGING="$REMOTE_BACKUP_DIR/staging/LearnHarness.app"
 
 if [ ! -x "$APP_SOURCE/Contents/MacOS/LearnHarness" ] || [ ! -f "$APP_SOURCE/Contents/Resources/server/standalone/server.js" ]; then
   echo "Invalid LearnHarness.app bundle at $APP_SOURCE" >&2
@@ -24,14 +24,15 @@ if ! ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 "$SSH_HOST
   exit 75
 fi
 
-# Ensure remote staging dir exists before rsync.
-ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
-  "mkdir -p $(printf '%q' "$REMOTE_STAGING")"
+# Resolve a space-free persistent staging path on MacBook (avoids openrsync vs GNU rsync space-quoting mismatches).
+REMOTE_HOME="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" 'printf %s "$HOME"')"
+REMOTE_STAGING="$REMOTE_HOME/.cache/learnharness-deploy/LearnHarness.app"
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "mkdir -p $(printf '%q' "$REMOTE_STAGING")"
 
 # Incremental delta sync into persistent staging on MacBook (keeps Electron Framework cached for fast deploys).
 rsync -a --delete --chmod=u+rwX,go+rX \
   -e "ssh -o BatchMode=yes -o ConnectTimeout=10" \
-  "$APP_SOURCE/" "$SSH_HOST:$(printf '%q' "$REMOTE_STAGING")/"
+  "$APP_SOURCE/" "$SSH_HOST:$REMOTE_STAGING/"
 
 # Atomic swap, backup, service restart, health check, auto-rollback, and conditional GUI reopen.
 REMOTE_ARGS="$(printf '%q ' "$REMOTE_APP_PATH" "$REMOTE_BACKUP_DIR" "$REMOTE_SERVICE_LABEL" "$REMOTE_HEALTH_URL" "$REMOTE_STAGING")"
@@ -43,6 +44,11 @@ BACKUP_DIR="$2"
 SVC_LABEL="$3"
 HEALTH_URL="$4"
 STAGING="$5"
+
+if [ ! -x "$STAGING/Contents/MacOS/LearnHarness" ] || [ ! -f "$STAGING/Contents/Resources/server/standalone/server.js" ]; then
+  echo "Staged bundle at $STAGING is missing or incomplete; refusing to touch $APP_PATH" >&2
+  exit 1
+fi
 
 UID_NUM="$(id -u)"
 BACKUP_PATH="$BACKUP_DIR/LearnHarness.app.prev"
