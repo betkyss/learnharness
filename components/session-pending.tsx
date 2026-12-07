@@ -8,8 +8,29 @@ import { PendingSessionActions } from "./plugin-chrome";
 import { SessionTitle, SessionHeaderDetails } from "./session-header";
 import { TopBar } from "./top-bar";
 
-const CachedTranscript = lazy(() => import("./chat").then(module => ({ default: module.CachedTranscript })));
+let chatModulePromise: Promise<typeof import("./chat")> | null = null;
+function loadChatModule() {
+	if (!chatModulePromise) chatModulePromise = import("./chat");
+	return chatModulePromise;
+}
+
+/** Eagerly warm the chat bundle so CachedTranscript never flashes a Suspense fallback on tap. */
+export function preloadCachedTranscript(): void {
+	void loadChatModule().catch(() => {
+		chatModulePromise = null;
+	});
+}
+
+const CachedTranscript = lazy(() => loadChatModule().then(module => ({ default: module.CachedTranscript })));
 const emptySnapshot = () => undefined;
+
+function PendingBodyFallback() {
+	return (
+		<div className="lh-session-loading-body flex min-h-0 flex-1 flex-col">
+			<LoadingIndicator size="page" label="Loading session…" />
+		</div>
+	);
+}
 
 export function SessionPending({ id, selection }: { id: string; selection?: SidebarChatItem }) {
 	const chats = useCachedChatList();
@@ -18,6 +39,7 @@ export function SessionPending({ id, selection }: { id: string; selection?: Side
 	const title = summary?.title ?? cached?.title ?? "";
 	const kind = summary?.kind ?? cached?.kind;
 	const phase = useMemo(() => summary?.phase ?? (cached ? phaseAt3(projectView(cached.messages), undefined, cached.initialPhase) : undefined), [summary?.phase, cached]);
+	const hasCachedRows = Boolean(cached && cached.messages.length > 0);
 	return (
 		<div data-session-surface="" data-testid="chat-route-loading" className="flex h-dvh flex-col">
 			<TopBar>
@@ -25,12 +47,12 @@ export function SessionPending({ id, selection }: { id: string; selection?: Side
 				<SessionHeaderDetails kind={kind} phase={phase} hasPlan={Boolean(summary?.hasPlan || cached?.tree)}
 					actions={kind && <PendingSessionActions kind={kind === "practice" ? "practice" : "teaching"} />} />
 			</TopBar>
-			{cached ? (
-				<Suspense fallback={<LoadingIndicator size="page" label="Loading session…" />}>
+			{hasCachedRows && cached ? (
+				<Suspense fallback={<PendingBodyFallback />}>
 					<CachedTranscript key={id} snapshot={cached} />
 				</Suspense>
 			) : (
-				<LoadingIndicator size="page" label="Loading session…" />
+				<PendingBodyFallback />
 			)}
 		</div>
 	);

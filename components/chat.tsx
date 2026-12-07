@@ -44,6 +44,7 @@ import { chatTextDraftKey, clearTextDraft, readTextDraft, writeTextDraft } from 
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { applyDockSpacerLockstep, isPinnedToBottom } from "@/components/chat-scroll-lockstep";
+import { CHAT_SETTLE_FALLBACK_MS, defaultCachedDockReserve, shouldRevealChatViewport } from "@/components/chat-open-transition";
 import { CHAT_WIDTH_REM, useAppearance } from "@/components/settings/appearance";
 import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type QuestionLayout } from "@/components/question-layout";
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
@@ -515,7 +516,7 @@ export function CachedTranscript({ snapshot }: { snapshot: CachedChatTail }) {
 					})}
 				</div>
 				{/* StickToBottom stops one pixel short of the native maximum. */}
-				<div aria-hidden style={{ height: (snapshot.dockReserve ?? 136) - 1 }} />
+				<div aria-hidden style={{ height: (snapshot.dockReserve ?? defaultCachedDockReserve(typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)")?.matches))) - 1 }} />
 			</div>
 		</div>
 		</SessionImageChatId.Provider>
@@ -1587,17 +1588,45 @@ export function Chat({
 	// composer, then its comment popover. The transcript's scroll element
 	// arrives late (StickToBottom attaches it), so it is reported up.
 	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
+	// Gate first paint of populated chats until the scroller attaches, dock
+	// height measures, and scrollTop snaps to the bottom so opening a session
+	// never flashes scrollTop=0 or a premature scroll-down button.
+	const [chatReady, setChatReady] = useState(() => shouldRevealChatViewport({
+		hasMessages: initialMessages.length > 0,
+		hasHash: false,
+		scrollSettled: false,
+	}));
+	const [animateReveal, setAnimateReveal] = useState(false);
 	// Snap to bottom synchronously before first paint on mount (UX-3) and bind
 	// user-scroll listeners to release initial settle + cleanly dismiss mobile
 	// keyboard on transcript drag without interfering with dock/textarea scroll.
 	const snappedOnMountRef = useRef(false);
 	useIsoLayoutEffect(() => {
-		if (!transcriptElement || snappedOnMountRef.current) return;
-		snappedOnMountRef.current = true;
-		if (messages.length > 0 && typeof window !== "undefined" && !window.location.hash) {
-			transcriptElement.scrollTop = transcriptElement.scrollHeight;
+		if (snappedOnMountRef.current) return;
+		const hasHash = typeof window !== "undefined" && Boolean(window.location.hash);
+		if (messages.length === 0 || hasHash) {
+			snappedOnMountRef.current = true;
+			setChatReady(true);
+			return;
 		}
-	}, [transcriptElement, messages.length]);
+		if (!transcriptElement) return;
+		snappedOnMountRef.current = true;
+		const hadCachedPreview = Boolean(getCachedChatTail(chatId)?.messages.length);
+		transcriptElement.scrollTop = transcriptElement.scrollHeight;
+		void scrollContextRef.current?.scrollToBottom({ animation: "instant" });
+		transcriptElement.scrollTop = transcriptElement.scrollHeight;
+		if (!hadCachedPreview) setAnimateReveal(true);
+		setChatReady(true);
+	}, [transcriptElement, messages.length, chatId]);
+	useEffect(() => {
+		if (chatReady) return;
+		const fallback = window.setTimeout(() => {
+			snappedOnMountRef.current = true;
+			setAnimateReveal(true);
+			setChatReady(true);
+		}, CHAT_SETTLE_FALLBACK_MS);
+		return () => window.clearTimeout(fallback);
+	}, [chatReady]);
 	useEffect(() => {
 		if (!transcriptElement) return;
 		let touchStartY: number | null = null;
@@ -2454,7 +2483,16 @@ export function Chat({
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={showAllMessages} />
-				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
+				<div
+					ref={sessionFindScopeRef}
+					data-chat-id={chatId}
+					data-chat-ready={chatReady ? "true" : "false"}
+					className={cn(
+						"relative flex min-h-0 flex-1",
+						!chatReady && "pointer-events-none opacity-0",
+						chatReady && animateReveal && "lh-chat-reveal",
+					)}
+				>
 				<Conversation
 					className="h-full min-w-0 flex-1"
 					initial="instant"
@@ -2598,6 +2636,7 @@ export function Chat({
 				    height morph (typing, a question growing the band, the
 				    fold) and NEVER overlaps the composer. */}
 				<DockOverlay
+					suppressScrollButton={!chatReady}
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
@@ -2928,18 +2967,28 @@ export function shouldStampGeometryMute(nextH: number, prevH: number, pending: b
 	return pending && nextH > prevH + 1;
 }
 
-/** Reports the transcript's scroll element once StickToBottom attaches it
- *  (its ref lands after first render, like SessionMessageNavigation's). */
+/** Reports the transcript's scroll element synchronously before first paint
+ *  once StickToBottom attaches it (falling back to rAF if mounted lazily). */
 function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLElement | null) => void }) {
 	const { scrollRef } = useStickToBottomContext();
-	useEffect(() => {
-		if (scrollRef.current) { onElement(scrollRef.current); return () => onElement(null); }
-		const id = window.setInterval(() => {
-			if (!scrollRef.current) return;
-			window.clearInterval(id);
+	useIsoLayoutEffect(() => {
+		if (scrollRef.current) {
 			onElement(scrollRef.current);
-		}, 50);
-		return () => { window.clearInterval(id); onElement(null); };
+			return () => onElement(null);
+		}
+		let raf = 0;
+		const poll = () => {
+			if (scrollRef.current) {
+				onElement(scrollRef.current);
+				return;
+			}
+			raf = window.requestAnimationFrame(poll);
+		};
+		raf = window.requestAnimationFrame(poll);
+		return () => {
+			window.cancelAnimationFrame(raf);
+			onElement(null);
+		};
 	}, [scrollRef, onElement]);
 	return null;
 }
@@ -3029,6 +3078,7 @@ export function DockOverlay({
 	dictationCancel,
 	setupCta,
 	queuedSteers,
+	suppressScrollButton = false,
 }: {
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
@@ -3109,6 +3159,8 @@ export function DockOverlay({
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
+	/** Hide the scroll-down button during initial pre-paint bottom settle so it never flashes on open. */
+	suppressScrollButton?: boolean;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const { isAtBottom, scrollToBottom, stopScroll, scrollRef } = useStickToBottomContext();
@@ -3948,7 +4000,7 @@ export function DockOverlay({
 					    overlay is none by default. The isAtBottom/scrollToBottom
 					    context still reaches it — DockOverlay is a Conversation
 					    child. */}
-					<ConversationScrollButton className="pointer-events-auto bottom-full mb-2" />
+					{!suppressScrollButton && <ConversationScrollButton className="pointer-events-auto bottom-full mb-2" />}
 				</div>
 				{/* The plan marginalia (owner, plan-placement round): the bare
 				    diagram in the band's right flank — boundaless, meet-fitted, part
