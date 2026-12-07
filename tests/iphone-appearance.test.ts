@@ -49,6 +49,28 @@ test("the phone inherits each untouched leaf, persists its own edits, and releas
 	assert.equal((await put(true, { previous: {}, next: { proseFontSize: 100 } })).status, 400);
 });
 
+test("the phone inherits and overrides expandByDefault keys independently from the desktop", async () => {
+	const base = { expandByDefault: { userThinking: true, why: false, agentThinking: false } };
+	assert.equal((await put(false, base)).status, 200);
+	const before = await get(true);
+	assert.deepEqual(before.expandByDefault, { userThinking: true, why: false, agentThinking: false });
+	// Desktop flips agentThinking while phone dialog is open; phone only flips why.
+	await put(false, { expandByDefault: { userThinking: true, why: false, agentThinking: true } });
+	assert.equal(
+		(await put(true, { previous: before, next: { ...before, expandByDefault: { ...before.expandByDefault, why: true } } })).status,
+		200,
+	);
+	assert.deepEqual(readSettingsRecord()?.appearance?.expandByDefault, { userThinking: true, why: false, agentThinking: true });
+	assert.deepEqual((await get(true)).expandByDefault, { userThinking: true, why: true, agentThinking: true });
+	// Desktop toggles userThinking off; phone inherits it while keeping its own why=true override.
+	await put(false, { expandByDefault: { userThinking: false, why: false, agentThinking: true } });
+	assert.deepEqual((await get(true)).expandByDefault, { userThinking: false, why: true, agentThinking: true });
+	// Clearing the phone's expandByDefault override restores full desktop inheritance.
+	const current = await get(true);
+	await put(true, { previous: current, next: { ...current, expandByDefault: undefined } });
+	assert.deepEqual(await get(true), await get(false));
+});
+
 test("iPhone theme imports, selections and removals are isolated from the desktop library", async () => {
 	const preset = BUILTIN_THEMES[0]!;
 	const create = async (phone: boolean, name: string) => (await (await themes.POST(request(phone, "/api/themes", "POST", { ...preset, name }))).json()).theme.id;

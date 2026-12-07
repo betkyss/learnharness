@@ -22,6 +22,7 @@ export function groupWorkParts(
 	parts: readonly LhViewPart[],
 	phaseBoundary = -1,
 	activeMessageId: string | null = null,
+	activeMarkdownPartId: string | null = null,
 ): WorkEntry[] {
 	const entries: WorkEntry[] = [];
 	let work: Extract<WorkEntry, { type: "work" }> | undefined;
@@ -62,7 +63,10 @@ export function groupWorkParts(
 			work.parts.push(item);
 			if (part.type.startsWith("tool-") && part.state === "input-streaming") {
 				work.activity = toolActivityLabel(part.type.slice(5));
-			} else if (part.type === "reasoning" && part === lastActivePart) {
+			} else if (
+				part.type === "reasoning" &&
+				(activeMarkdownPartId !== null ? part.id === activeMarkdownPartId : part === lastActivePart)
+			) {
 				work.activity = part.text ? "Thinking…" : "Working…";
 			}
 			separator = undefined;

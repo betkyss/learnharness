@@ -44,7 +44,7 @@ import { useInteractionLayers } from "@/components/interaction-layers";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { populateLevel, supportedThinkingLevel } from "@/components/thinking-default";
 import { RefreshCw } from "lucide-react";
-import { connectedModelEntry, refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
+import { connectedModelEntry, MODEL_CATALOG_LOAD_ERROR, refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
 import type { ModelCatalogRefreshOutcome } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
@@ -633,7 +633,7 @@ export function AgentSection({
 					onClick={() => { setAdvancedModels(!advancedModels); setOpenMenu(null); }}
 					className="mb-1 self-start text-xs text-muted-foreground hover:text-foreground"
 				>{advancedModels ? "Hide advanced settings" : "Show advanced settings"}</button>
-				{catalogFailed && <p role="alert" className="text-xs text-error">Model catalog could not be loaded. Check the connection and retry. <button type="button" className="underline" onClick={refreshCatalog}>Retry</button></p>}
+				{catalogFailed && <p role="alert" className="text-xs text-error">{MODEL_CATALOG_LOAD_ERROR} <button type="button" className="underline" onClick={refreshCatalog}>Retry</button></p>}
 				{modelWriteError && !writeErrorShown && <p role="alert" className="text-xs text-error">{modelWriteError}</p>}
 				{MODEL_SLOTS.map((slot) => {
 					const override = models?.[slot];

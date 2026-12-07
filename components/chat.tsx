@@ -65,6 +65,8 @@ import {
 	sideSegmentId,
 	textPartMessageId,
 	kbdEventForAction as kbdEventForChat,
+	DISCLOSURE_KINDS,
+	DISCLOSURES,
 	type ChatInput,
 	type ChatSettings,
 	type LhMessage,
@@ -136,7 +138,7 @@ import {
 	questionNeedsReveal,
 } from "@/src/core";
 import { ReadingThinkingField } from "@/components/reading-thinking";
-import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/thinking-block";
+import { toggleAllDisclosures } from "@/components/disclosure-store";
 
 /** Shared appearance width, retaining each container's existing padding. */
 const COLUMN = "lh-transcript-column mx-auto w-full max-w-(--lh-chat-max-width) px-6";
@@ -318,6 +320,7 @@ interface TranscriptRowProps {
 	phase: Phase3 | undefined;
 	prevPhase: Phase3 | undefined;
 	activeMessageId: string | null;
+	activeMarkdownPartId: string | null;
 	sourceTextParts: ReadonlyMap<string, string>;
 	sideEntryMap: ReadonlyMap<number, string> | undefined;
 	renderSideEntry: (sourceMessageId?: string) => React.ReactNode;
@@ -338,6 +341,7 @@ const TranscriptRow = memo(function TranscriptRow({
 	phase,
 	prevPhase,
 	activeMessageId,
+	activeMarkdownPartId,
 	sourceTextParts,
 	sideEntryMap,
 	renderSideEntry,
@@ -410,11 +414,12 @@ const TranscriptRow = memo(function TranscriptRow({
 			) : (
 				<Message from="assistant" className="max-w-full" data-older-transcript-row={isOlderRow ? "" : undefined}>
 					<MessageContent className="w-full min-w-0">
-						{groupWorkParts(m.parts, teachIdx, activeMessageId).map((entry) => {
-							if (entry.type === "work") return <WorkGroup key={entry.key} entry={entry} />;
+						{groupWorkParts(m.parts, teachIdx, activeMessageId, activeMarkdownPartId).map((entry) => {
+							if (entry.type === "work") return <WorkGroup key={entry.key} entry={entry} activeMarkdownPartId={activeMarkdownPartId} />;
 							const { part, index: pi } = entry;
 							if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
 							if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
+							const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 							const teachBoundary = flippedToTeach && teachIdx === pi;
 							switch (part.type) {
 								case "text": {
@@ -422,7 +427,7 @@ const TranscriptRow = memo(function TranscriptRow({
 									const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
 									return (
 										<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage min-w-0 max-w-full">
-											<MessageResponse>{part.text}</MessageResponse>
+											<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
 										</div>
 									);
 								}
@@ -497,7 +502,7 @@ export function CachedTranscript({ snapshot }: { snapshot: CachedChatTail }) {
 							<div key={m.id} data-transcript-row-id={m.id} className="flex flex-col gap-4">
 								<TranscriptRow m={m} mi={mi} chatId={snapshot.id} phase={phases[mi]}
 									prevPhase={mi > 0 ? phases[mi - 1] : snapshot.initialPhase} isOlderRow={mi < newestTurn}
-									sourceTextParts={sourceTextParts} activeMessageId={null} sideEntryMap={sideEntries.get(m.id)}
+									sourceTextParts={sourceTextParts} activeMessageId={null} activeMarkdownPartId={null} sideEntryMap={sideEntries.get(m.id)}
 									renderSideEntry={id => id ? <SideEntryButton sourceMessageId={id} /> : null}
 									problemSnapshot={submission ? pluginProblemById(snapshot.messages, submission.problemId) : null}
 									busy={Boolean(snapshot.turnInFlight)} compacting={false} hasPending={false} malformedQuestions={malformedQuestions}
@@ -589,6 +594,7 @@ export function Chat({
 	const {
 		draftsReady,
 		activeMessageId,
+		activeMarkdownPartId,
 		canonicalMessages,
 		totalMessageCount,
 		omittedViewGroups,
@@ -1147,16 +1153,22 @@ export function Chat({
 	const readingThinkingRef = useRef("");
 	const pluginReadingKey = pendingPlugin ? chatTextDraftKey(chatId, "plugin-reading", pluginQuestionOccurrenceKey(pendingPlugin.occurrence)) : undefined;
 
-	// ⌘T (toggle-user-thinking, owner round 2026-10-07): set EVERY user
-	// thinking row to one state — transcript rows default open, so the
-	// first press collapses everything, the second re-expands.
+	const { expandByDefault } = useAppearance().appearance;
 	useEffect(() => {
-		const onToggle = () => {
-			if (isInteractionScopeEligible(sessionFindScopeRef.current, controller)) setAllUserThinkingOpen(!currentUserThinkingOpen());
+		const unsubscribes = DISCLOSURE_KINDS.map((kind) => {
+			const event = kbdEventForChat(DISCLOSURES[kind].action);
+			const onToggle = (request: Event) => {
+				if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
+				request.preventDefault();
+				toggleAllDisclosures(kind, expandByDefault[kind]);
+			};
+			window.addEventListener(event, onToggle);
+			return () => window.removeEventListener(event, onToggle);
+		});
+		return () => {
+			for (const unsubscribe of unsubscribes) unsubscribe();
 		};
-		window.addEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
-		return () => window.removeEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
-	}, [controller]);
+	}, [controller, expandByDefault]);
 	const applyReadingThinking = useCallback((v: string) => {
 		readingThinkingRef.current = v;
 		if (pendingPlugin && pluginReadingKey) {
@@ -2274,6 +2286,7 @@ export function Chat({
 	}, [chatId, titleText, kind, cachedTail, totalMessageCount, omittedViewGroups, hasEarlierMessages, planTree, pricing, busy]);
 
 	const handleOpenPlan = useCallback(() => setPlanOpen(true), []);
+	const handleTogglePlan = useCallback(() => setPlanOpen((open) => !open), []);
 	const handleRetryMalformed = useCallback((malformed: { messageId: string; contentIndex: number; toolCallId: string }) => {
 		draftRef.current = null;
 		void send({ type: "retry-question", messageId: malformed.messageId, contentIndex: malformed.contentIndex, toolCallId: malformed.toolCallId });
@@ -2424,7 +2437,7 @@ export function Chat({
 							setRenaming(true);
 						}} />
 					)}
-					<SessionHeaderDetails kind={kind} phase={phases.at(-1) ?? "probe"} hasPlan={Boolean(planTree)} onOpenPlan={handleOpenPlan}
+					<SessionHeaderDetails kind={kind} phase={phases.at(-1) ?? "probe"} hasPlan={Boolean(planTree)} planOpen={planOpen} onTogglePlan={handleTogglePlan}
 						coverage={<CoverageRing chatId={chatId} refreshKey={coverageTick} />}
 						actions={<PluginSessionTopBarActions kind={kind === "practice" ? "practice" : "teaching"} readContext={actionContext}
 							captureContext={captureActionContext} refreshRef={refreshPluginActions} />} />
@@ -2488,6 +2501,7 @@ export function Chat({
 								const submitted = subPart ? readPluginProblemSubmission(subPart.data) : null;
 								const problemSnapshot = submitted ? pluginProblemById(nativeMessages, submitted.problemId) : null;
 								const rowActiveId = isLastRow && m.role === "assistant" ? activeMessageId : null;
+								const rowActiveMarkdownPartId = isLastRow && m.role === "assistant" ? (activeMarkdownPartId ?? null) : null;
 								const rowMalformed = !busy && malformedQuestions.length > 0 ? malformedQuestions : emptyMalformedRef.current;
 								return (
 									<div key={reactKey} data-transcript-row-id={rowId} className="flex flex-col gap-4">
@@ -2499,6 +2513,7 @@ export function Chat({
 											phase={phases[mi]}
 											prevPhase={mi > 0 ? phases[mi - 1] : sessionStartPhase}
 											activeMessageId={rowActiveId}
+											activeMarkdownPartId={rowActiveMarkdownPartId}
 											sourceTextParts={sourceTextParts}
 											sideEntryMap={m === dockSideRow && dockSideSource ? undefined : sideEntries.get(m.id)}
 											renderSideEntry={renderSideEntryStable}

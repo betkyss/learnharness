@@ -38,9 +38,11 @@ import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
 	CURRENT_SETTINGS_VERSION,
+	resolveExpandByDefault,
 	type AgentSettings,
 	type AppearanceSettings,
 	type CompactionSettings,
+	type DisclosureKind,
 	type GraphSettings,
 	type UserSettings,
 } from "@/src/core";
@@ -54,7 +56,7 @@ import { notifySettingsSaved } from "@/components/settings-signal";
 import { fetchSettingsSwr, getSwrData, prefetchSettingsBundle, setSwrData, SWR_KEYS, type SettingsApiPayload } from "@/components/client-swr";
 import { KeysSection } from "./keys-section.tsx";
 import { Hint } from "@/components/ui/hint";
-import { AppearanceSection, GraphSection } from "./appearance-section.tsx";
+import { AppearanceSection, GraphSection, StartExpandedSwitches } from "./appearance-section.tsx";
 import { KeyboardSection } from "./keyboard-section.tsx";
 import { PluginsSection } from "./plugins-section.tsx";
 import { PluginSettingsPage } from "./plugin-settings-page.tsx";
@@ -86,6 +88,7 @@ const DialogContext = createContext<{ open: (section?: string, row?: string) => 
 interface SettingsWriteOrder {
 	issued: number;
 	acknowledged: number;
+	disclosureSave?: Promise<void>;
 	record?: UserSettings;
 	fileAccessError?: string | null;
 	pendingWrites: number;
@@ -439,6 +442,19 @@ export function SettingsDialogBody({
 		}
 	}
 
+	// Each click flips the last acknowledged value. Keep the queue on the
+	// Settings host so closing and reopening the dialog cannot reorder saves.
+	function toggleDisclosure(kind: DisclosureKind) {
+		const authority = writeOrder.current;
+		const save = async () => {
+			const appearance = authority.record?.appearance;
+			const open = resolveExpandByDefault(appearance?.expandByDefault)[kind];
+			const next: AppearanceSettings = { ...appearance, expandByDefault: { ...appearance?.expandByDefault, [kind]: !open } };
+			await write("appearance", phone ? { previous: appearance ?? {}, next } : next);
+		};
+		authority.disclosureSave = (authority.disclosureSave ?? Promise.resolve()).then(save);
+	}
+
 	const frame = (
 		<div
 			tabIndex={-1}
@@ -609,6 +625,7 @@ export function SettingsDialogBody({
 											write("appearance", phone ? { previous: phoneAppearance ?? {}, next } : next)
 										}
 									/>
+									<StartExpandedSwitches onToggle={toggleDisclosure} />
 								</SettingsSection>
 							)}
 							{active === "graph" && (

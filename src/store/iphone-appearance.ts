@@ -36,6 +36,7 @@ export function phoneAppearance(base?: AppearanceSettings): AppearanceSettings {
 		...base, ...overrides,
 		...(overrides?.colors && { colors: { ...base?.colors, ...overrides.colors } }),
 		...(overrides?.mdRendering && { mdRendering: { ...base?.mdRendering, ...overrides.mdRendering } }),
+		...(overrides?.expandByDefault && { expandByDefault: { ...base?.expandByDefault, ...overrides.expandByDefault } }),
 	};
 }
 
@@ -48,7 +49,7 @@ function changedOverrides(existing: object, before: object, next: object) {
 	for (const field of new Set([...Object.keys(before), ...Object.keys(next)])) {
 		const previous = Object.hasOwn(before, field) ? Reflect.get(before, field) : undefined;
 		const value = Object.hasOwn(next, field) ? Reflect.get(next, field) : undefined;
-		if (field === "colors" || field === "mdRendering") {
+		if (field === "colors" || field === "mdRendering" || field === "expandByDefault") {
 			const current = out[field];
 			const group = changedOverrides(current && typeof current === "object" ? current : {}, previous ?? {}, value ?? {});
 			if (Object.keys(group).length) out[field] = group;

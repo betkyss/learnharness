@@ -48,6 +48,7 @@ import {
 } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, ProviderKeyMissingError, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
+import { initialAntigravityDiscovery, refreshAntigravityConnection } from "./antigravity-connection.ts";
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
@@ -135,6 +136,23 @@ const jobRunner = createJobRunner({
  *  (/api/graph/import) hit the same single-flight registry. */
 export const extraction = createExtractionPipeline({
 	...stores,
+	getChunkTokens: () => effectiveSettings().graph.extractionChunkTokens,
+	stageProvider: (role) => resolveStageProvider(role),
+	prepareStages: () => {
+		const providers = [resolveStageProvider("extractor"), resolveStageProvider("auditor")];
+		// Do not contact a catalog when one stage has no configured model.
+		if (providers.some((provider) => !provider)) return undefined;
+		const chatGPT = providers.includes("chatgpt");
+		const antigravity = providers.includes(ANTIGRAVITY_PROVIDER);
+		const native = providers.find((provider) => provider !== "chatgpt" && provider !== ANTIGRAVITY_PROVIDER && isSubscriptionProvider(provider));
+		if (!chatGPT && !antigravity && !native) return undefined;
+		// Refresh each needed transport once, through its existing catalog owner.
+		const tasks: Promise<void>[] = [];
+		if (chatGPT) tasks.push(refreshConnectionCatalog("chatgpt"));
+		if (antigravity) tasks.push(initialAntigravityDiscovery() ?? refreshAntigravityConnection());
+		if (native) tasks.push(refreshConnectionCatalog(native));
+		return Promise.all(tasks).then(() => undefined);
+	},
 	// BYOK (owner, 2026-09-22): the extraction stages resolve the chain —
 	// role override → slot → NOTHING — read FRESH per stage call; an empty
 	// chain flows through as undefined and the pipeline refuses the run
@@ -164,6 +182,10 @@ setTurnRunner(async (chatId, input) => {
  *  the chain (role override → slot → NOTHING) may end empty, and undefined
  *  flows through to the per-need refusal gates (runner/extraction), read
  *  FRESH so a settings PUT between dispatch and spawn lands. */
+function resolveStageProvider(role: ModelRole): string | undefined {
+	return resolveRoleSpec(role, stores.settingsStore.readSettings())?.provider;
+}
+
 function resolveEngine(role: ModelRole): PiEngine | undefined {
 	const spec = resolveRoleSpec(role, stores.settingsStore.readSettings());
 	if (spec?.provider === ANTIGRAVITY_PROVIDER && !providerKeyPresent(spec.provider)) {

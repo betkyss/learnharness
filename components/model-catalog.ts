@@ -2,14 +2,16 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 import { AUTH_PROVIDER_KEYS, NATIVE_SUBSCRIPTIONS } from "@/src/core";
-import type { CatalogProvider, ModelCatalogEntry, ModelCatalogRefreshResponse, ModelCatalogResponse } from "@/src/core";
+import type { CatalogProvider, ModelCatalogEntry, ModelCatalogHttpRefreshResponse, ModelCatalogHttpResponse } from "@/src/core";
 import { onSettingsSaved } from "@/components/settings-signal";
 import { getSwrData, invalidateSwr, setSwrData, SWR_KEYS } from "@/components/client-swr";
+
+export const MODEL_CATALOG_LOAD_ERROR = "Model catalog could not be loaded. Check the connection and retry.";
 
 // Shared stale-while-revalidate catalog. Metadata refreshes retain the last
 // good snapshot (hydrated from bounded sessionStorage across reloads);
 // connection changes clear selectable models immediately.
-let catalogCache: ModelCatalogResponse | undefined;
+let catalogCache: ModelCatalogHttpResponse | undefined;
 let catalogError = false;
 let catalogInflight: Promise<void> | undefined;
 let catalogGeneration = 0;
@@ -17,9 +19,9 @@ let stopCatalogSignals: (() => void) | undefined;
 const catalogReaders = new Set<() => void>();
 const publishCatalog = () => { for (const reader of catalogReaders) reader(); };
 
-function readCachedCatalog(): ModelCatalogResponse | undefined {
+function readCachedCatalog(): ModelCatalogHttpResponse | undefined {
 	if (catalogCache !== undefined) return catalogCache;
-	const persisted = getSwrData<ModelCatalogResponse>(SWR_KEYS.models);
+	const persisted = getSwrData<ModelCatalogHttpResponse>(SWR_KEYS.models);
 	if (persisted) catalogCache = persisted;
 	return catalogCache;
 }
@@ -31,7 +33,7 @@ function fetchCatalog(revalidate = false): void {
 	catalogError = false;
 	publishCatalog();
 	catalogInflight = fetch("/api/models")
-		.then((r) => { if (!r.ok) throw new Error(`catalog request failed: ${r.status}`); return r.json() as Promise<ModelCatalogResponse>; })
+		.then((r) => { if (!r.ok) throw new Error(`catalog request failed: ${r.status}`); return r.json() as Promise<ModelCatalogHttpResponse>; })
 		.then((c) => {
 			if (generation === catalogGeneration) {
 				catalogCache = c;
@@ -51,7 +53,7 @@ export async function refreshRemoteModelCatalog() {
 	const generation = catalogGeneration;
 	const response = await fetch("/api/models", { method: "POST" });
 	if (!response.ok) throw new Error("Model catalog refresh failed");
-	const { outcome, catalog } = await response.json() as ModelCatalogRefreshResponse;
+	const { outcome, catalog } = await response.json() as ModelCatalogHttpRefreshResponse;
 	if (generation === catalogGeneration) {
 		catalogGeneration++;
 		catalogInflight = undefined;
@@ -83,7 +85,7 @@ function subscribeCatalog(read: () => void) {
 	return () => { catalogReaders.delete(read); if (!catalogReaders.size) { stopCatalogSignals?.(); stopCatalogSignals = undefined; } };
 }
 
-type CatalogSnapshot = { catalog: ModelCatalogResponse | undefined; failed: boolean };
+type CatalogSnapshot = { catalog: ModelCatalogHttpResponse | undefined; failed: boolean };
 const serverSnapshot: CatalogSnapshot = { catalog: undefined, failed: false };
 const getServerSnapshot = () => serverSnapshot;
 let lastSnapshot = serverSnapshot;

@@ -60,6 +60,7 @@
 import {
 	buildAbortSteer,
 	buildJobFailureSteer,
+	buildProbeHandoffSteer,
 	buildSubagentSteer,
 	isSubagentFailure,
 	steerDelivered,
@@ -67,9 +68,10 @@ import {
 	type SteerMessage,
 } from "../core/contracts.ts";
 import type { TurnInput, UserSteerInput } from "../core/input-events.ts";
-import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, type LhMessage } from "../core/native-messages.ts";
+import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, probeHandoffOwed, type LhMessage } from "../core/native-messages.ts";
 import { prepareSubmissionImages, submissionImagePolicyKey } from "./submission-images.ts";
 import { fireJobAbort, isJobLive } from "../agent/subagents/aborts.ts";
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { initialAntigravityDiscovery } from "./antigravity-connection.ts";
 import { stores, effectiveSettings } from "./stores.ts";
 import { resolveConversationSpec } from "../core/settings-resolution.ts";
@@ -234,7 +236,7 @@ export function deliverJobResult(steer: SteerMessage): Promise<void> {
 	return entry.promise;
 }
 
-function queueSteer(chatId: string, steer: SteerMessage): QueuedSteer {
+function queueSteer(chatId: string, steer: SteerMessage, first = false): QueuedSteer {
 	const queue = state().queues.get(chatId) ?? [];
 	const existing = queue.find((entry) => entry.steer.id === steer.id);
 	if (existing) return existing;
@@ -244,7 +246,8 @@ function queueSteer(chatId: string, steer: SteerMessage): QueuedSteer {
 	// Recovery/registration may own an entry with no waiting caller.
 	void promise.catch(() => undefined);
 	const entry: QueuedSteer = { steer, promise, resolve, reject };
-	queue.push(entry);
+	if (first) queue.unshift(entry);
+	else queue.push(entry);
 	state().queues.set(chatId, queue);
 	return entry;
 }
@@ -587,6 +590,11 @@ async function pump(chatId: string): Promise<void> {
 				return;
 			}
 
+			// An actual pending delivery is about to wake this chat. Recover
+			// a lost planning handoff first, so no job wake can plan without
+			// it. A durable job marker above would leave no wake to recover.
+			const handoff = restoreProbeHandoff(chatId, fresh.messages);
+			if (handoff) fire.unshift(handoff);
 			// Keep ownership through the wake. The flag excludes cargo from
 			// its own live-agent handoff while duplicate callers share it.
 			for (const entry of fire) entry.waking = true;
@@ -805,8 +813,45 @@ function maybeRecoverStaleJobs(): void {
 	}
 }
 
+/** The handoff has no job record. A restart between the prober's durable
+ * stop and its wake loses only the in-memory queue, not the obligation.
+ * Recover on mount or when a genuine delivery already owes a wake. The
+ * normal registry and wake gates still own delivery. */
+function restoreProbeHandoff(chatId: string, messages: LhMessage[]): QueuedSteer | undefined {
+	if (isTurnRunning(chatId) || !probeHandoffOwed(messages)) return;
+	const steer = buildProbeHandoffSteer(chatId);
+	if (steerDelivered(messages, steer.id)) return;
+	if ((state().queues.get(chatId) ?? []).some(entry => entry.steer.id === steer.id)) return;
+	// Queue before pumping so background jobs can share the wake, with the
+	// planning separator first. The standard queue owns idempotence.
+	const entry = queueSteer(chatId, steer, true);
+	void entry.promise.catch(error => console.error(`[chat ${chatId}] probe handoff recovery failed:`, error));
+	return entry;
+}
+
+function maybeRestoreProbeHandoff(chatId: string): void {
+	const restore = () => {
+		const record = stores.chatStore.getChat(chatId);
+		if (record && restoreProbeHandoff(chatId, record.messages)) {
+			restorePendingDeliveries(chatId);
+			void pump(chatId);
+		}
+	};
+	const initialCatalog = initialAntigravityDiscovery();
+	if (initialCatalog) {
+		const record = stores.chatStore.getChat(chatId);
+		const provider = record ? resolveConversationSpec(record.settings, effectiveSettings().models.strong)?.provider : undefined;
+		if (provider === ANTIGRAVITY_PROVIDER) {
+			void initialCatalog.then(restore, restore);
+			return;
+		}
+	}
+	restore();
+}
+
 /** The /api/jobs entry: job list for the client poll (+ lazy recovery). */
 export function listJobs(chatId: string): JobRecord[] {
+	maybeRestoreProbeHandoff(chatId);
 	maybeRecoverStaleJobs();
 	return stores.jobStore.listJobs(chatId);
 }

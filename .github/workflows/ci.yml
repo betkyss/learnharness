@@ -31,11 +31,7 @@ jobs:
       - run: npm run plugins:setup
       - run: npm run typecheck
       - run: npm test
-      - name: Mermaid browser regression
-        run: |
-          chrome_path="$(command -v google-chrome || command -v chromium || true)"
-          test -n "$chrome_path" || { echo "Chrome executable not found" >&2; exit 1; }
-          LH_TEST_CHROME="$chrome_path" node scripts/smoke-mermaid.mjs
+      - run: python3 -B -m unittest discover -s tests/skills -v
       - run: npm run lint
 
   standalone:

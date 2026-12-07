@@ -15,7 +15,7 @@ import { _resetSwrCacheForTests } from "../components/client-swr.ts";
 import { notifySettingsSaved } from "../components/settings-signal.ts";
 import { useModelSetup, savedSlotsConfigured, selectedModelUnavailable, openModelPicker } from "../components/setup-cta.tsx";
 import { StatsBar } from "../components/stats-bar.tsx";
-import type { ModelCatalogEntry, ModelCatalogResponse, ModelsSettings } from "../src/core/index.ts";
+import type { ModelCatalogEntry, ModelCatalogHttpResponse, ModelsSettings } from "../src/core/index.ts";
 
 const dom = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, {
@@ -35,7 +35,7 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 const provider = { id: "fixture", envVar: "FIXTURE_KEY", label: "Fixture" };
 const a: ModelCatalogEntry = { id: "vendor/model:free", name: "Model free", provider: provider.id, input: ["text", "image"], reasoning: true, supportedLevels: ["off", "low", "high"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 };
 const b: ModelCatalogEntry = { ...a, id: "claude-opus-5-5", name: "Claude Opus 5.5", supportedLevels: ["off", "medium"] };
-function catalog(connected = true): ModelCatalogResponse {
+function catalog(connected = true): ModelCatalogHttpResponse {
 	return {
 		models: connected ? [a, b] : [], defaults: null,
 		rolePins: { researcher: null, demoBuilder: null, visualMaker: null, extractor: null, auditor: null, pdfReader: null, sideQuestion: null },
@@ -61,7 +61,7 @@ async function render(children: React.ReactNode) {
 	if (!root) { host = document.createElement("div"); document.body.append(host); root = createRoot(host); }
 	await act(async () => root!.render(<InteractionLayersProvider>{children}</InteractionLayersProvider>));
 }
-async function answer(index: number, body: ModelCatalogResponse | null) { await act(async () => requests[index]!.resolve(body ? Response.json(body) : new Response("unavailable", { status: 503 }))); }
+async function answer(index: number, body: ModelCatalogHttpResponse | null) { await act(async () => requests[index]!.resolve(body ? Response.json(body) : new Response("unavailable", { status: 503 }))); }
 function element(testid: string) { const e = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`); assert.ok(e, testid); return e; }
 async function click(testid: string) { await act(async () => element(testid).click()); }
 function levels() { return [...document.querySelectorAll('[data-testid^="thinking-option-"]')].map((e) => e.textContent); }
@@ -140,6 +140,25 @@ test("a temporary model choice in setup never erases the learner's reasoning pre
 	assert.equal(element("thinking-option-high").getAttribute("aria-pressed"), "true");
 	await click("setup-save");
 	assert.equal(writes[0]?.strong?.thinkingLevel, "high");
+});
+
+test("a connected ChatGPT account can report a discovery error and recover on Retry", async () => {
+	installFetch(); await render(setup());
+	const failed = catalog(false);
+	failed.slots = { strong: null, cheap: null, vision: null };
+	failed.providers = [{ id: "chatgpt", envVar: "", keyPresent: true, catalogError: "The ChatGPT account model catalog is unavailable." }];
+	await answer(0, failed);
+	assert.match(element("setup-catalog-error").textContent ?? "", /model catalog is unavailable/);
+	assert.equal(document.querySelector('[data-testid="setup-stage-loading"]'), null);
+	await click("setup-retry");
+	assert.equal(requests.length, 2);
+	const recovered = catalog();
+	recovered.models = recovered.models.map((model) => ({ ...model, provider: "chatgpt" }));
+	recovered.providers = [{ id: "chatgpt", envVar: "", keyPresent: true }];
+	recovered.slots = failed.slots;
+	await answer(1, recovered);
+	assert.ok(element("setup-stage-pickers"));
+	assert.equal(document.querySelector('[data-testid="setup-catalog-error"]'), null);
 });
 
 test("cached setup is immediately usable; fresh metadata/untouched slots update without wiping model or thinking edits; failed refresh still allows exact-ID Save", async () => {
@@ -495,5 +514,5 @@ test("a saved regional Qwen key names both plans that can still use it", () => {
 		{ id: "qwen-token-plan-cn", envVar: "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", label: "Qwen Token Plan Team CN", legacyEnvVar },
 		{ id: "qwen-token-plan-individual-cn", envVar: "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", label: "Qwen Token Plan Individual CN", legacyEnvVar },
 	];
-	assert.equal(providerKeyLabel(legacyEnvVar, providers), "Qwen Token Plan Team CN / Qwen Token Plan Individual CN");
+	assert.equal(providerKeyLabel(legacyEnvVar, providers), "Qwen Token Plan CN");
 });

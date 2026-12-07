@@ -5,9 +5,13 @@ import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { WorkGroup } from "../components/work-group.tsx";
 import { groupWorkParts } from "../components/work-groups.ts";
+import { AppearanceProvider } from "../components/settings/appearance.tsx";
+import { applyExpandByDefault, toggleAllDisclosures } from "../components/disclosure-store.ts";
+import { DEFAULT_THEME } from "../src/core/index.ts";
 import type { LhViewPart } from "../src/core/view.ts";
 
 it("preserves disclosure and tool input across streaming, tool settlement, and completion", async () => {
+	applyExpandByDefault("agentThinking", false);
 	const dom = parseHTML("<html><body></body></html>");
 	const previous = Object.getOwnPropertyDescriptors(globalThis);
 	Object.assign(globalThis, { window: dom.window, document: dom.document, Element: dom.window.Element,
@@ -62,6 +66,54 @@ it("preserves disclosure and tool input across streaming, tool settlement, and c
 	} finally {
 		await act(async () => root.unmount());
 		for (const key of ["window", "document", "Element", "HTMLElement", "IS_REACT_ACT_ENVIRONMENT", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) {
+			if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!); else Reflect.deleteProperty(globalThis, key);
+		}
+	}
+});
+
+it("follows Start expanded (agentThinking) and Toggle all agent thinking across Activity groups", async () => {
+	const dom = parseHTML("<html><body></body></html>");
+	const previous = Object.getOwnPropertyDescriptors(globalThis);
+	Object.assign(globalThis, {
+		window: dom.window, document: dom.document, Element: dom.window.Element,
+		HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
+		fetch: async () => Response.json({ themes: [DEFAULT_THEME] }),
+		getComputedStyle: () => ({ display: "block", animationName: "none", getPropertyValue: () => "" }),
+		requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0),
+		cancelAnimationFrame: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
+	});
+	const host = document.createElement("div"); document.body.append(host);
+	const root = createRoot(host);
+	const step = { type: "step-start", sourceMessageId: "a" };
+	const entries = [
+		groupWorkParts([step, { type: "reasoning", id: "a-r0", sourceMessageId: "a", text: "First reasoning" }], -1, null)[0]!,
+		groupWorkParts([step, { type: "reasoning", id: "b-r0", sourceMessageId: "b", text: "Second **streaming" }], -1, null)[0]!,
+	].filter((e): e is Extract<typeof e, { type: "work" }> => e.type === "work");
+	const triggers = () => [...host.querySelectorAll<HTMLButtonElement>('[data-testid="work-group"] > button')];
+	try {
+		applyExpandByDefault("agentThinking", false);
+		await act(async () => root.render(
+			<AppearanceProvider initialAppearance={{ expandByDefault: { agentThinking: true } }} initialTheme={DEFAULT_THEME}>
+				{entries.map((entry, idx) => (
+					<WorkGroup key={idx} entry={entry} activeMarkdownPartId={idx === 1 ? "b-r0" : null} />
+				))}
+			</AppearanceProvider>,
+		));
+		assert.deepEqual(triggers().map(t => t.getAttribute("aria-expanded")), ["true", "true"], "starts expanded when agentThinking is enabled");
+		assert.ok(host.querySelector("strong"), "streaming reasoning part repairs incomplete bold while active");
+
+		await act(async () => toggleAllDisclosures("agentThinking", true));
+		assert.deepEqual(triggers().map(t => t.getAttribute("aria-expanded")), ["false", "false"], "shortcut collapses every Activity group");
+
+		await act(async () => triggers()[0]!.click());
+		assert.deepEqual(triggers().map(t => t.getAttribute("aria-expanded")), ["true", "false"], "individual trigger still toggles one Activity group");
+
+		await act(async () => toggleAllDisclosures("agentThinking", true));
+		assert.deepEqual(triggers().map(t => t.getAttribute("aria-expanded")), ["true", "true"], "second shortcut opens every Activity group again");
+	} finally {
+		await act(async () => root.unmount());
+		applyExpandByDefault("agentThinking", false);
+		for (const key of ["window", "document", "Element", "HTMLElement", "IS_REACT_ACT_ENVIRONMENT", "fetch", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) {
 			if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!); else Reflect.deleteProperty(globalThis, key);
 		}
 	}

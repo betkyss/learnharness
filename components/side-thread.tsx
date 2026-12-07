@@ -318,7 +318,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 						{state.streamText ? (
 							<Message from="assistant" className="max-w-full">
 								<MessageContent className="w-full min-w-0">
-									<MessageResponse>{state.streamText}</MessageResponse>
+									<MessageResponse streaming>{state.streamText}</MessageResponse>
 								</MessageContent>
 							</Message>
 						) : (

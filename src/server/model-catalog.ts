@@ -27,7 +27,7 @@ import { antigravityConnected } from "../agent/antigravity-admission.ts";
 import { isSubscriptionProvider, subscriptionModel } from "../agent/subscription-connections.ts";
 import { antigravityModels, refreshAntigravityConnection } from "./antigravity-connection.ts";
 import { customProviderAvailable } from "./custom-provider.ts";
-import { chatGPTConnected, chatGPTModels, onChatGPTChange, refreshChatGPTModels } from "../agent/chatgpt-bridge.ts";
+import { chatGPTConnected, chatGPTModels, chatGPTStatus, onChatGPTChange, refreshChatGPTModels } from "../agent/chatgpt-bridge.ts";
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { nativeSubscriptionId, nativeSubscriptionConnected, nativeSubscriptionModels, onNativeSubscriptionChange, refreshSubscriptionModels } from "../agent/subscription-bridge.ts";
 
@@ -127,24 +127,25 @@ async function refreshCachedSlot(
 
 export async function refreshConnectionCatalog(
 	provider?: string,
-	options?: { force?: boolean; now?: () => number; freshTtlMs?: number; staleTtlMs?: number },
+	options?: { force?: boolean; now?: () => number; freshTtlMs?: number; staleTtlMs?: number; notifyCatalogReaders?: boolean },
 ): Promise<void> {
 	const cache = connectionCache();
+	const notifyCatalogReaders = options?.notifyCatalogReaders ?? true;
 	await Promise.all([
 		(!provider || provider === ANTIGRAVITY_PROVIDER) && refreshAntigravityConnection(options?.force),
 		// The subscription bridge still trusts only the bundled OpenAI catalog.
 		!provider || provider === "chatgpt"
 			? refreshCachedSlot(
 					cache.chatgpt,
-					() => !chatGPTConnected() || chatGPTModels().length > 0,
-					() => refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses")),
+					() => chatGPTConnected() && chatGPTModels().length > 0 && !chatGPTStatus().catalogError,
+					() => refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses"), notifyCatalogReaders),
 					options,
 				)
 			: Promise.resolve(),
 		!provider || nativeSubscriptionId(provider)
 			? refreshCachedSlot(
 					cache.native,
-					() => !NATIVE_SUBSCRIPTIONS.some((p) => nativeSubscriptionConnected(p.providerId)) || nativeSubscriptionModels().length > 0,
+					() => NATIVE_SUBSCRIPTIONS.some((p) => nativeSubscriptionConnected(p.providerId)) && nativeSubscriptionModels().length > 0,
 					() => refreshSubscriptionModels(),
 					options,
 				)
@@ -168,6 +169,7 @@ import type {
 	RolePins,
 	SlotPins,
 } from "../core/contracts/models.ts";
+import type { ModelCatalogHttpResponse } from "../core/contracts/model-catalog-http.ts";
 import type { EffectiveModelSpec, EffectiveSlot } from "../core/settings-resolution.ts";
 import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { claudeCodeAvailable } from "./claude-code-config.ts";
@@ -361,6 +363,18 @@ export function modelCatalog(): ModelCatalogResponse {
 		rolePins: catalogRolePins(),
 		slots: catalogSlots(),
 		providers: catalogProviders(),
+	};
+}
+
+/** App-only projection. Plugin inference keeps the last-known catalog's public shape. */
+export function modelCatalogHttp(): ModelCatalogHttpResponse {
+	const catalog = modelCatalog();
+	const catalogError = chatGPTStatus().catalogError;
+	return {
+		...catalog,
+		providers: catalog.providers.map((provider) => provider.id === "chatgpt" && catalogError
+			? { ...provider, catalogError }
+			: provider),
 	};
 }
 

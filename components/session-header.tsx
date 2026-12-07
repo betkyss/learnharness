@@ -6,6 +6,7 @@ import { BrailleSpinner } from "./braille-spinner";
 import { ConnectionStatusPill } from "./server-events";
 import { getSwrData, subscribeSwr, SWR_KEYS, type SettingsApiPayload } from "./client-swr";
 import { resolveSettings } from "@/src/core";
+import { cn } from "@/lib/utils";
 import { Hint } from "./ui/hint";
 import { PhaseChip } from "./phase-divider";
 import { blurAfterPointerClick } from "./focus-hygiene";
@@ -32,16 +33,23 @@ export function SessionTitle({ title, onRename, loading }: { title: string; onRe
 	);
 }
 
-function SessionPlanChip({ onOpen }: { onOpen?: () => void }) {
+function SessionPlanChip({ open = false, onToggle }: { open?: boolean; onToggle?: () => void }) {
+	const label = open ? "Close the plan" : "Open the full plan";
 	return (
-		<Hint label="Open the full plan" side="bottom">
+		<Hint label={label} side="bottom">
 			<button
 				type="button"
 				data-testid="plan-chip"
-				aria-label="Open the full plan"
-				disabled={!onOpen}
-				onClick={(event) => { blurAfterPointerClick(event); onOpen?.(); }}
-				className="lh-no-drag flex shrink-0 items-center justify-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 max-md:min-h-9 max-md:min-w-9 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors enabled:cursor-pointer enabled:hover:border-border enabled:hover:text-foreground"
+				aria-label={label}
+				aria-expanded={open}
+				disabled={!onToggle}
+				onClick={(event) => { blurAfterPointerClick(event); onToggle?.(); }}
+				className={cn(
+					"lh-no-drag flex shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 py-0.5 max-md:min-h-9 max-md:min-w-9 text-xs font-medium uppercase tracking-wide transition-colors enabled:cursor-pointer",
+					open
+						? "border-border bg-accent text-foreground"
+						: "border-border/80 text-muted-foreground enabled:hover:border-border enabled:hover:text-foreground",
+				)}
 			>
 				<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
 				<span className="hidden sm:inline">Plan</span>
@@ -65,15 +73,15 @@ const subscribeSettings = (notify: () => void) => subscribeSwr(SWR_KEYS.settings
 const readGraphEnabled = () => resolveSettings(getSwrData<SettingsApiPayload>(SWR_KEYS.settings)?.settings ?? null).graph.enabled;
 const defaultGraphEnabled = () => resolveSettings(null).graph.enabled;
 
-export function SessionHeaderDetails({ kind, phase, hasPlan, onOpenPlan, coverage, actions }: {
-	kind?: "practice" | "teach"; phase?: Phase3; hasPlan: boolean; onOpenPlan?: () => void;
+export function SessionHeaderDetails({ kind, phase, hasPlan, planOpen = false, onTogglePlan, coverage, actions }: {
+	kind?: "practice" | "teach"; phase?: Phase3; hasPlan: boolean; planOpen?: boolean; onTogglePlan?: () => void;
 	coverage?: ReactNode; actions?: ReactNode;
 }) {
 	const graphEnabled = useSyncExternalStore(subscribeSettings, readGraphEnabled, defaultGraphEnabled);
 	return (
 		<>
 			<ConnectionStatusPill className="lh-no-drag inline-flex shrink-0 items-center gap-1 rounded-full border border-control-edge bg-control px-2 py-0.5 text-xs text-muted-foreground" />
-			{hasPlan && <SessionPlanChip onOpen={onOpenPlan} />}
+			{hasPlan && <SessionPlanChip open={planOpen} onToggle={onTogglePlan} />}
 			{kind === "teach" && graphEnabled && <div className="size-5 shrink-0">{coverage}</div>}
 			<SessionPhase kind={kind} phase={phase} />
 			{actions}

@@ -144,7 +144,10 @@ export function classifyKeys(
 export function providerKeyLabel(id: string, providers: readonly ProviderKeyInfo[] | undefined): string | undefined {
 	const matches = providers?.filter((p) => p.envVar === id || p.legacyEnvVar === id);
 	if (matches?.some((p) => p.id === "opencode") && matches.some((p) => p.id === "opencode-go")) return "OpenCode (Zen / Go)";
-	if (matches?.some(p => p.legacyEnvVar === id)) return matches.map(p => p.label).join(" / ");
+	if (providers?.some((p) => p.legacyEnvVar === id)) {
+		if (id === "QWEN_TOKEN_PLAN_API_KEY") return "Qwen Token Plan";
+		if (id === "QWEN_TOKEN_PLAN_CN_API_KEY") return "Qwen Token Plan CN";
+	}
 	return matches?.[0]?.label;
 }
 
@@ -178,7 +181,7 @@ function KeyTableRow({
 	expanded: boolean;
 	onToggle: () => void;
 	onSave: (value: string) => Promise<string | null>;
-	onDelete?: () => Promise<void>;
+	onDelete?: () => Promise<string | null>;
 	/** Folds the editor (owner, fix wave: the way OUT of a paste prompt
 	 *  must be visible — Cancel beside Save/Delete, not only Esc). */
 	onCancel: () => void;
@@ -196,6 +199,15 @@ function KeyTableRow({
 		const err = await onSave(value);
 		if (err) setError(err);
 		else setValue("");
+		setBusy(false);
+	}
+
+	async function remove() {
+		if (busy || !onDelete) return;
+		setBusy(true);
+		setError(null);
+		const err = await onDelete();
+		if (err) setError(err);
 		setBusy(false);
 	}
 
@@ -243,7 +255,7 @@ function KeyTableRow({
 					{status.present && status.source === "file" && onDelete && (
 						<button
 							type="button"
-							onClick={() => void onDelete()}
+							onClick={() => void remove()}
 							disabled={busy}
 							data-testid={`${testid}-delete`}
 							className="min-h-8 shrink-0 rounded-sm px-2 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40"
@@ -453,10 +465,11 @@ export function KeysSection({
 			method: "PUT",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ value }),
-		});
+		}).catch(() => null);
+		if (!res) return "Could not confirm save. Check your connection and try again.";
 		if (!res.ok) {
-			const body = (await res.json().catch(() => ({}))) as { error?: string };
-			return body.error ?? `Save failed (${res.status})`;
+			const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+			return typeof body?.error === "string" ? body.error : `Save failed (${res.status})`;
 		}
 		invalidateSwr(SWR_KEYS.keys);
 		await reload(true);
@@ -467,11 +480,17 @@ export function KeysSection({
 		return null;
 	}
 
-	async function deleteKey(id: string): Promise<void> {
-		await fetch(`/api/keys/${id}`, { method: "DELETE" }).catch(() => undefined);
+	async function deleteKey(id: string): Promise<string | null> {
+		const res = await fetch(`/api/keys/${id}`, { method: "DELETE" }).catch(() => null);
+		if (!res) return "Could not confirm deletion. Check your connection and try again.";
+		if (!res.ok) {
+			const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+			return typeof body?.error === "string" ? body.error : `Delete failed (${res.status})`;
+		}
 		invalidateSwr(SWR_KEYS.keys);
 		await reload(true);
 		notifySettingsSaved("keys");
+		return null;
 	}
 
 	/** Forget the custom endpoint (config + key server-side), same rhythm as
@@ -957,7 +976,6 @@ function CustomEndpointEditor({
 					onChange={(e) => {
 						setKey(e.target.value);
 						setKeyTouched(true);
-						if (!e.target.value.trim()) setAuthMode("keyless");
 					}}
 					placeholder={keyPresent ? "Leave blank to keep effective key" : "API key"}
 					aria-label="Custom endpoint API key"

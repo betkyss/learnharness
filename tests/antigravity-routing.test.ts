@@ -174,9 +174,14 @@ test("a running lesson switches from Google API to Antigravity and replays the s
 test("the probe executes a lesson tool, the teacher continues its history and a side question can choose a different Gemini", async () => {
 	await connectFixture();
 	const chat = stores.chatStore.createChat("Place value", undefined, { model: pro, thinkingLevel: "xhigh" });
-	scenario({ toolCall: { name: "probe_done", args: { assessment: {
-		strands: [{ strand: "Place value", assessment: "The learner can count to ten." }],
-	} } } });
+	scenario({
+		toolCalls: [
+			{ name: "list_sessions", args: {} },
+			{ name: "probe_done", args: { assessment: {
+				strands: [{ strand: "Place value", assessment: "The learner can count to ten." }],
+			} } },
+		],
+	});
 	const stream = await lessonText(chat.id, "I can count to ten.");
 	const assessment = stores.chatStore.getChat(chat.id)?.messages.find((message) => message.role === "toolResult" && message.toolName === "probe_done");
 	assert.ok(assessment?.role === "toolResult" && !assessment.isError, stream);
@@ -497,4 +502,75 @@ test("compaction, side-chat, and background plugin inference succeed on Antigrav
 	const demoPrompts = prompts().filter((row) => row.prompt);
 	assert.ok(demoPrompts.length >= 2, "oversized demo subagent should seed across multiple chunks");
 	assert.match(JSON.stringify(demoPrompts.at(-1)?.prompt), /DEMO_END/);
+});
+
+test("extraction reports a clear Antigravity stage-unavailable message and warms a cold Antigravity catalog in prepareStages", async () => {
+	const { ExtractionStageUnavailableError, formatExtractionError } = await import("../src/agent/subagents/extraction.ts");
+	const err = new ExtractionStageUnavailableError("extractor", "antigravity");
+	assert.match(formatExtractionError(err), /Antigravity.*Settings → Providers/);
+
+	// Simulate a cold process with Antigravity enabled on disk before the first catalog discovery.
+	await connectFixture(true);
+	const connectionKey = Symbol.for("lh.antigravity.connection");
+	const conn = (globalThis as Record<symbol, { state: string; models: unknown[]; checkedAt: number }>)[connectionKey]!;
+	conn.state = "checking";
+	conn.models = [];
+	conn.checkedAt = 0;
+	scenario({ toolCallsByModel: {
+		[flash.id]: { name: "submit_findings", args: { propositions: [{ id: "p-warm", name: "Warmup", statement: "Cold Antigravity catalog warms up before extraction.", aliases: [] }], chains: [] } },
+		[pro.id]: { name: "submit_review", args: { links: [] } },
+	} });
+	const record = stores.settingsStore.readSettings()!;
+	stores.settingsStore.writeSettings({ ...record, agent: { models: { auditor: { model: pro, thinkingLevel: "xhigh" } } } });
+	const { extraction } = await import("../src/server/chat-handler.ts");
+	const stats = await extraction.importNotes({ filePath: "cold-antigravity-warmup.txt", text: "Cold Antigravity catalog warms up before extraction." });
+	assert.deepEqual(stats, { nodes: 1, chains: 0 });
+});
+
+test("listJobs waits for in-flight initialAntigravityDiscovery before restoring an Antigravity probe handoff", async () => {
+	await connectFixture(true);
+	const { listJobs, setTurnRunner, discardChatDeliveries } = await import("../src/server/jobs.ts");
+	const chat = stores.chatStore.createChat("Probe handoff after restart", undefined, { model: pro });
+	stores.chatStore.saveMessages(chat.id, [
+		{
+			id: "m_probe_assistant", role: "assistant", api: "antigravity-acp", provider: "antigravity", model: pro.id,
+			stopReason: "toolUse", timestamp: 1,
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			content: [{ type: "toolCall", id: "call_probe_done", name: "probe_done", arguments: { assessment: { strands: [] } } }],
+		},
+		{
+			id: "r_probe_done", role: "toolResult", toolCallId: "call_probe_done", toolName: "probe_done",
+			content: [{ type: "text", text: "ok" }], details: { ok: true }, isError: false, timestamp: 2,
+		},
+	]);
+
+	const wakes: string[] = [];
+	setTurnRunner(async (id) => { wakes.push(id); return 200; });
+
+	const connectionKey = Symbol.for("lh.antigravity.connection");
+	const conn = (globalThis as Record<symbol, { checkedAt: number; refresh?: { controller: AbortController; task: Promise<void> } }>)[connectionKey]!;
+	const savedCheckedAt = conn.checkedAt;
+	const savedRefresh = conn.refresh;
+	let finishDiscovery!: () => void;
+	const discovery = new Promise<void>((resolve) => { finishDiscovery = resolve; });
+	conn.checkedAt = 0;
+	conn.refresh = { controller: new AbortController(), task: discovery };
+	try {
+		listJobs(chat.id);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const wakeState = (globalThis as unknown as { __lhWakePipeline?: { queues?: Map<string, unknown[]> } }).__lhWakePipeline;
+		assert.equal(wakeState?.queues?.get(chat.id)?.length ?? 0, 0, "handoff must not queue before initial Antigravity discovery finishes");
+		assert.equal(wakes.length, 0);
+
+		conn.checkedAt = Date.now();
+		conn.refresh = undefined;
+		finishDiscovery();
+		await discovery;
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.ok((wakeState?.queues?.get(chat.id)?.length ?? 0) > 0 || wakes.length > 0, "handoff restores once initial discovery settles");
+	} finally {
+		conn.checkedAt = savedCheckedAt;
+		conn.refresh = savedRefresh;
+		discardChatDeliveries(chat.id);
+	}
 });
