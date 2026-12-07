@@ -439,4 +439,50 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		assert.ok(practiceHtml.includes('data-testid="practice-dictation-toggle"'), "PracticeDock must expose built-in mobile mic button");
 		assert.ok(practiceHtml.includes('data-mobile-pill="true"') && practiceHtml.includes("min-h-12"), "PracticeDock thinking field must match unified 48px mobile pill");
 	});
+
+	it("renders desktop/MacBook chat composer stacked immediately (editor on top, controls below, 8-line max before scroll)", () => {
+		const idleHtml = renderToStaticMarkup(
+			createElement(Composer, {
+				busy: false,
+				value: "",
+				onChange: () => {},
+				onSend: () => {},
+				onStop: () => {},
+				canSend: false,
+				dictation: makeDictation(),
+				mobileSessionControl: createElement("button", { type: "button", "data-testid": "mock-mobile-model" }, "M"),
+				onAttachImages: () => {},
+				onRemoveImage: () => {},
+				pendingImages: [],
+			}),
+		);
+		assert.ok(idleHtml.includes("data-desktop-composer-layout"), "desktop/SSR composer must opt into stacked desktop layout");
+		assert.ok(!idleHtml.includes("data-mobile-composer-layout"), "desktop/SSR composer must not enable mobile layout");
+		assert.ok(idleHtml.includes("data-composer-leading"), "desktop composer must keep leading attach slot");
+		assert.ok(idleHtml.includes("data-composer-editor"), "desktop composer must keep editor slot");
+		assert.ok(idleHtml.includes("data-composer-trailing"), "desktop composer must keep trailing model/mic/send slot");
+
+		const recordingHtml = renderToStaticMarkup(
+			createElement(Composer, {
+				busy: false,
+				value: "",
+				onChange: () => {},
+				onSend: () => {},
+				onStop: () => {},
+				canSend: true,
+				dictation: makeDictation({ phase: "recording", active: true }),
+				mobileSessionControl: createElement("button", { type: "button", "data-testid": "mock-mobile-model" }, "M"),
+				onAttachImages: () => {},
+				onRemoveImage: () => {},
+				pendingImages: [],
+			}),
+		);
+		assert.ok(!recordingHtml.includes("data-desktop-composer-layout"), "recording dictation stays single-row without stacked desktop grid");
+
+		const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+		assert.ok(css.includes("[data-desktop-composer-layout]"), "globals.css must style desktop stacked composer layout");
+		assert.ok(css.includes('grid-template-areas: "full full full" "leading . trailing"'), "desktop layout places editor across top and controls below");
+		assert.ok(css.includes("max-height: calc(14px + 8lh)"), "desktop composer editor must cap at 8 lines before scrolling");
+		assert.ok(css.includes("max-height: calc(20px + 4lh)"), "mobile expanded composer must keep its 4-line cap intact");
+	});
 });

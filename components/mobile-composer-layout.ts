@@ -222,11 +222,17 @@ function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boo
 	}
 }
 
-export function useMobileComposerLayout<T extends HTMLElement>(value: string, enabled = true) {
+export function useMobileComposerLayout<T extends HTMLElement>(
+	value: string,
+	enabled = true,
+	options?: { desktopStacked?: boolean },
+) {
 	const ref = useRef<T>(null);
 	const animsRef = useRef<ComposerAnimationState | null>(null);
 	const initializedRef = useRef(false);
-	const mobile = useMobileViewport() && enabled;
+	const isMobile = useMobileViewport();
+	const mobile = isMobile && enabled;
+	const desktopStacked = Boolean(options?.desktopStacked) && enabled && !isMobile;
 	useLayoutEffect(() => {
 		const row = ref.current;
 		if (!row || !mobile) return;
@@ -259,7 +265,11 @@ export function useMobileComposerLayout<T extends HTMLElement>(value: string, en
 		fitEditor(row, anims, initializedRef.current);
 		initializedRef.current = true;
 	}, [mobile, value]);
-	return { ref, "data-mobile-composer-layout": mobile ? "" : undefined };
+	return {
+		ref,
+		"data-mobile-composer-layout": mobile ? "" : undefined,
+		"data-desktop-composer-layout": desktopStacked ? "" : undefined,
+	};
 }
 
 /** The active send affordance on chat, side questions, and answer docks. */
