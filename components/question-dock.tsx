@@ -1,6 +1,7 @@
 "use client";
 
-import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, dockFieldRow, dockSubmitButton } from "./dock-input-controls";
+import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, DockFieldRow, dockSubmitButton } from "./dock-input-controls";
+import { composerSendAccent } from "./mobile-composer-layout";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-readers";
@@ -1179,7 +1180,7 @@ function QuestionDockForm({
 						{qd.mode === "text" ? "Your answer" : "YOUR THINKING"}
 					</div>
 					{dictation && <MobileDictationError dictation={dictation} />}
-					<div className={dockFieldRow}>
+					<DockFieldRow value={qd.mode === "text" ? text : thinking} recording={dictation?.active}>
 						{dictation?.active && (
 							<div className="flex min-w-0 flex-1 items-center">
 								<InlineDictationIndicator dictation={dictation} testId="question-dictation-indicator" />
@@ -1192,6 +1193,7 @@ function QuestionDockForm({
 									answerTextRef.current = value;
 									setText(value);
 								}}
+								data-composer-editor=""
 								data-mobile-placeholder="Your answer…"
 								onKeyDown={(e) => {
 									if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
@@ -1226,6 +1228,7 @@ function QuestionDockForm({
 									thinkingTextRef.current = value;
 									setThinking(value);
 								}}
+								data-composer-editor=""
 								data-mobile-placeholder="Your thinking…"
 								onKeyDown={(e) => {
 									if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
@@ -1255,7 +1258,7 @@ function QuestionDockForm({
 							/>
 						)}
 
-						<div className={dockFieldActions}>
+						<div data-composer-trailing="" className={dockFieldActions}>
 							{active && <DockInputSettings />}
 							{dictation && (
 								<MobileDictationButton
@@ -1276,7 +1279,7 @@ function QuestionDockForm({
 									className={cn(
 										"flex size-9 items-center justify-center rounded-full transition-colors",
 										canSubmit && !compactionRunning && !preparing
-											? "bg-primary text-primary-foreground"
+											? composerSendAccent
 											: "bg-secondary text-muted-foreground/70",
 									)}
 								>
@@ -1284,7 +1287,7 @@ function QuestionDockForm({
 								</span>
 							</Button>
 						</div>
-					</div>
+					</DockFieldRow>
 				</div>
 			</form>
 		</div>

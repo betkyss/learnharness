@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_MIN_HEIGHT, SIDE_THREAD_WIDTH, type SideThreadResizeEdge } from "../components/side-thread-float.ts";
+import { clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, parseSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_MIN_HEIGHT, SIDE_THREAD_WIDTH, type SideThreadResizeEdge } from "../components/side-thread-float.ts";
 
 const viewport = { width: 1400, height: 900 };
 
@@ -24,6 +24,21 @@ describe("placeSideThread", () => {
 	it("keeps a narrow window's popover inside it", () => {
 		const p = placeSideThread({ kind: "rect", rect: { left: 10, right: 50, top: 100, bottom: 120 }, viewport: { width: 300, height: 900 }, contentHeight: 100 });
 		assert.equal(p.style.width, 300 - 16);
+	});
+});
+
+describe("saved side question frame", () => {
+	it("round-trips the chosen frame and clamps it only for the current viewport", () => {
+		const saved = { x: 620, y: 180, width: 540, height: 320 };
+		const restored = parseSideThreadFrame(JSON.stringify(saved))!;
+		assert.deepEqual(restored, saved);
+		assert.notDeepEqual(fitResizableSideThreadFrame(restored, { width: 760, height: 380 }), saved);
+		assert.deepEqual(fitResizableSideThreadFrame(restored, viewport), saved);
+	});
+	it("ignores missing, malformed, non-finite, and zero-sized values", () => {
+		for (const value of [null, "null", "{", "[]", '{"x":0,"y":0,"width":1e999,"height":180}', '{"x":0,"y":0,"width":416,"height":0}']) {
+			assert.equal(parseSideThreadFrame(value), null, String(value));
+		}
 	});
 });
 

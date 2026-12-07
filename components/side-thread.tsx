@@ -15,11 +15,12 @@ import { HostDialog } from "./host-dialog";
 import { shouldCommitSheetDismiss } from "./mobile-session-sheet";
 import { attachOrientationScrollGuard } from "./scroll-anchor";
 import { isMobileSheetViewport } from "./use-narrow-viewport";
-import { fitResizableSideThreadFrame, placeSideThread, resizeSideThread, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
+import { fitResizableSideThreadFrame, parseSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_FRAME_KEY, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
 import type { SelectionAction } from "./selection-toolbar";
 import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
+import { composerSendAccent, useMobileComposerLayout } from "./mobile-composer-layout";
 
 /** Ask always opens the selected teaching segment's ONE conversation. Cite
  * is an independent action that inserts a chip into the main/thinking field. */
@@ -80,7 +81,9 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (draft !== undefined && draft !== draftRef.current) { draftRef.current = draft; setQuestion(draft); }
 	}, [draft]);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
-	const composerRef = useRef<HTMLDivElement>(null);
+	const dictationActive = Boolean(dictation?.active);
+	const composerLayout = useMobileComposerLayout<HTMLDivElement>(question, mobileSheet && !dictationActive);
+	const composerRef = composerLayout.ref;
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const followAnswer = useRef(true);
 	const [dragY, setDragY] = useState(0);
@@ -208,7 +211,6 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (await onAsk(sent) && (readDraft?.() ?? draftRef.current) === sent) changeDraft("");
 	};
 	const last = state.messages.at(-1);
-	const dictationActive = Boolean(dictation?.active);
 	const canSend = Boolean(question.trim() || dictationActive);
 	return (
 		<div
@@ -341,7 +343,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				{state.pendingPassage && <Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} />}
 				{dictation && <MobileDictationError dictation={dictation} />}
 				<div
-					ref={composerRef}
+					{...composerLayout}
 					data-testid="side-composer-surface"
 					data-recording={dictationActive ? "true" : undefined}
 					className="flex min-h-12 items-end gap-0.5 rounded-[24px] border bg-composer p-0.5 focus-within:border-ring/50"
@@ -355,6 +357,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 						ref={inputRef}
 						aria-label="Side question"
 						data-testid="side-thread-input"
+						data-composer-editor=""
 						className={cn(
 							"field-sizing-content lh-input max-h-36 min-h-11 flex-1 resize-none border-0 bg-transparent px-3 py-2.5 leading-6 shadow-none focus-visible:ring-0 dark:bg-transparent",
 							dictationActive && "hidden",
@@ -370,37 +373,39 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 							else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
 						}}
 					/>
-					{dictation && (
-						<MobileDictationButton
-							dictation={dictation}
-							testId="side-dictation-toggle"
-							startLabel="Start side dictation"
-							stopLabel="Stop side dictation"
-						/>
-					)}
-					<button
-						type="button"
-						aria-label={state.answering ? "Stop side answer" : "Send side question"}
-						onPointerDown={event => {
-							if (event.pointerType === "touch" && (mobileSheet || isMobileSheetViewport(window)) && document.activeElement === inputRef.current) event.preventDefault();
-						}}
-						disabled={!state.answering && !canSend}
-						onClick={state.answering ? onStop : () => void submit()}
-						className="flex size-11 shrink-0 items-center justify-center rounded-full bg-transparent transition-colors"
-					>
-						<span
-							className={cn(
-								"flex size-9 items-center justify-center rounded-full transition-colors",
-								state.answering
-									? "bg-secondary text-foreground hover:bg-row-hover"
-									: canSend
-										? "bg-action text-action-foreground hover:opacity-90"
-										: "bg-secondary text-muted-foreground/70",
-							)}
+					<div data-composer-trailing="" className="flex shrink-0 items-end gap-0.5">
+						{dictation && (
+							<MobileDictationButton
+								dictation={dictation}
+								testId="side-dictation-toggle"
+								startLabel="Start side dictation"
+								stopLabel="Stop side dictation"
+							/>
+						)}
+						<button
+							type="button"
+							aria-label={state.answering ? "Stop side answer" : "Send side question"}
+							onPointerDown={event => {
+								if (event.pointerType === "touch" && (mobileSheet || isMobileSheetViewport(window)) && document.activeElement === inputRef.current) event.preventDefault();
+							}}
+							disabled={!state.answering && !canSend}
+							onClick={state.answering ? onStop : () => void submit()}
+							className="flex size-11 shrink-0 items-center justify-center rounded-full bg-transparent transition-colors"
 						>
-							{state.answering ? <SquareIcon aria-hidden="true" className="size-3.5" /> : <ArrowUpIcon aria-hidden="true" className="size-4" />}
-						</span>
-					</button>
+							<span
+								className={cn(
+									"flex size-9 items-center justify-center rounded-full transition-colors",
+									state.answering
+										? "bg-secondary text-foreground hover:bg-row-hover"
+										: canSend
+											? composerSendAccent
+											: "bg-secondary text-muted-foreground/70",
+								)}
+							>
+								{state.answering ? <SquareIcon aria-hidden="true" className="size-3.5" /> : <ArrowUpIcon aria-hidden="true" className="size-4" />}
+							</span>
+						</button>
+					</div>
 				</div>
 			</div>
 		</div>
@@ -474,18 +479,23 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 	const boxRef = useRef<HTMLDivElement>(null);
 	const [placement, setPlacement] = useState<SideThreadPlacement | null>(null);
 	const [frame, setFrame] = useState<SideThreadFrame | null>(null);
-	const frameRef = useRef(frame); frameRef.current = frame;
+	// Keep the preference separate from the fitted frame: a temporary small
+	// window or zoom change must not permanently move or shrink the panel.
+	const preferredFrame = useRef<SideThreadFrame | null>(null);
 	const stateRef = useRef(state); stateRef.current = state;
+	useLayoutEffect(() => {
+		try { preferredFrame.current ??= parseSideThreadFrame(localStorage.getItem(SIDE_THREAD_FRAME_KEY)); }
+		catch { /* The position still survives viewport changes when storage is disabled. */ }
+	}, []);
 	useLayoutEffect(() => {
 		let raf = 0;
 		const place = () => {
 			const box = boxRef.current;
 			if (!box) return;
 			const viewport = sideThreadViewport();
-			const frame = frameRef.current;
-			if (frame) {
-				const next = fitResizableSideThreadFrame(frame, viewport);
-				if (next.x !== frame.x || next.y !== frame.y || next.width !== frame.width || next.height !== frame.height) setFrame(next);
+			if (preferredFrame.current) {
+				const next = fitResizableSideThreadFrame(preferredFrame.current, viewport);
+				setFrame(current => current && next.x === current.x && next.y === current.y && next.width === current.width && next.height === current.height ? current : next);
 				return;
 			}
 			const current = stateRef.current;
@@ -505,26 +515,45 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 		window.addEventListener("scroll", rePlace, true); window.addEventListener("resize", rePlace);
 		return () => { cancelAnimationFrame(raf); observer.disconnect(); chromeObserver.disconnect(); window.removeEventListener("scroll", rePlace, true); window.removeEventListener("resize", rePlace); };
 	}, [composer]);
-	const placed = placement !== null;
+	const placed = placement !== null || frame !== null;
 	useEffect(() => {
 		if (placed && isInteractionScopeEligible(boxRef.current, controller)) boxRef.current?.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });
 	}, [placed, controller]);
-	const track = (event: React.PointerEvent<HTMLElement>, onMove: (event: PointerEvent) => void) => {
-		const handle = event.currentTarget; handle.setPointerCapture(event.pointerId);
-		const end = () => { handle.removeEventListener("pointermove", onMove); handle.removeEventListener("pointerup", end); handle.removeEventListener("pointercancel", end); };
-		handle.addEventListener("pointermove", onMove); handle.addEventListener("pointerup", end); handle.addEventListener("pointercancel", end);
+	const track = (event: React.PointerEvent<HTMLElement>, nextFrame: (event: PointerEvent) => SideThreadFrame) => {
+		const handle = event.currentTarget;
+		const id = event.pointerId;
+		let changed = false;
+		handle.setPointerCapture(id);
+		const move = (event: PointerEvent) => {
+			if (event.pointerId !== id) return;
+			changed = true;
+			const next = nextFrame(event);
+			preferredFrame.current = next;
+			setFrame(next);
+		};
+		const end = (event: PointerEvent) => {
+			if (event.pointerId !== id) return;
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("lostpointercapture", end);
+			if (changed) {
+				try { localStorage.setItem(SIDE_THREAD_FRAME_KEY, JSON.stringify(preferredFrame.current)); }
+				catch { /* Storage is optional. */ }
+			}
+		};
+		handle.addEventListener("pointermove", move);
+		handle.addEventListener("lostpointercapture", end);
 	};
-	const currentFrame = (): SideThreadFrame => { const rect = boxRef.current!.getBoundingClientRect(); return frameRef.current ?? { x: rect.left, y: rect.top, width: rect.width, height: rect.height }; };
+	const currentFrame = (): SideThreadFrame => { const rect = boxRef.current!.getBoundingClientRect(); return { x: rect.left, y: rect.top, width: rect.width, height: rect.height }; };
 	const startDrag = (event: React.PointerEvent<HTMLElement>) => {
 		if (event.button !== 0 || (event.target as Element).closest("button") || !boxRef.current) return;
 		event.preventDefault(); const start = currentFrame();
-		const dx = event.clientX - start.x; const dy = event.clientY - start.y; setFrame(start);
-		track(event, (move) => setFrame(fitResizableSideThreadFrame({ ...start, x: move.clientX - dx, y: move.clientY - dy }, sideThreadViewport())));
+		const dx = event.clientX - start.x; const dy = event.clientY - start.y;
+		track(event, (move) => fitResizableSideThreadFrame({ ...start, x: move.clientX - dx, y: move.clientY - dy }, sideThreadViewport()));
 	};
 	const startResize = (event: React.PointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => {
 		if (event.button !== 0 || !boxRef.current) return;
-		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY }; setFrame(start);
-		track(event, (move) => setFrame(resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport())));
+		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY };
+		track(event, (move) => resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport()));
 	};
 	const style: React.CSSProperties = frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height }
 		: placement ? { ...placement.style, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: "hidden" };

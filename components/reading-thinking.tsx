@@ -1,6 +1,6 @@
 "use client";
 
-import { dockFieldFrame, dockFieldInput, dockFieldRow } from "./dock-input-controls";
+import { DockFieldRow, dockFieldActions, dockFieldFrame, dockFieldInput } from "./dock-input-controls";
 
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { InlineDictationIndicator, joinDictation, MobileDictationButton, MobileDictationError, useDictationTarget, type Dictation } from "@/components/dictation";
@@ -92,7 +92,7 @@ export function ReadingThinkingField({
 				Thinking while reading
 			</div>
 			{dictation && <MobileDictationError dictation={dictation} />}
-			<div className={dockFieldRow}>
+			<DockFieldRow value={draft} recording={dictationActive}>
 				{dictationActive && dictation && (
 					<div className="flex min-w-0 flex-1 items-center">
 						<InlineDictationIndicator dictation={dictation} testId="reading-dictation-indicator" />
@@ -102,6 +102,7 @@ export function ReadingThinkingField({
 					ref={inputRef}
 					value={draft}
 					onValueChange={applyDraft}
+					data-composer-editor=""
 					data-mobile-placeholder="Thinking while reading…"
 					onKeyDown={(e) => {
 						if (composingQuestionKey(e) || pluginQuestionKeySuppressed(e)) return;
@@ -140,15 +141,17 @@ export function ReadingThinkingField({
 						dictationActive && "hidden",
 					)}
 				/>
-				{sessionControl}
-				{dictation && (
-					<MobileDictationButton
-						dictation={dictation}
-						onToggle={handleToggleDictation}
-						testId="reading-dictation-toggle"
-					/>
-				)}
-			</div>
+				<div data-composer-trailing="" className={dockFieldActions}>
+					{sessionControl}
+					{dictation && (
+						<MobileDictationButton
+							dictation={dictation}
+							onToggle={handleToggleDictation}
+							testId="reading-dictation-toggle"
+						/>
+					)}
+				</div>
+			</DockFieldRow>
 		</div>
 	);
 }

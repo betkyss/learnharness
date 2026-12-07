@@ -1,6 +1,7 @@
 "use client";
 
-import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, dockFieldRow, dockSubmitButton } from "./dock-input-controls";
+import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, DockFieldRow, dockSubmitButton } from "./dock-input-controls";
+import { composerSendAccent } from "./mobile-composer-layout";
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
 import type { ChatInput } from "@/src/core";
@@ -196,20 +197,20 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 					className={snapshot.showThinking ? dockFieldFrame : undefined}>
 					{snapshot.showThinking && <div className="sr-only">Your thinking</div>}
 					{dictation && <MobileDictationError dictation={dictation} />}
-					<div className={snapshot.showThinking ? dockFieldRow : undefined}>
+					<DockFieldRow value={draft.thinking} recording={dictation?.active} plain={!snapshot.showThinking}>
 						{snapshot.showThinking && dictation?.active && (
 							<div className="flex min-w-0 flex-1 items-center">
 								<InlineDictationIndicator dictation={dictation} testId="plugin-question-dictation-indicator" />
 							</div>
 						)}
 						{snapshot.showThinking && (
-							<PathInput ref={thinking} value={draft.thinking} onValueChange={changeThinking} data-mobile-placeholder="Your thinking…" onKeyDown={event => {
+							<PathInput ref={thinking} value={draft.thinking} onValueChange={changeThinking} data-composer-editor="" data-mobile-placeholder="Your thinking…" onKeyDown={event => {
 								if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
 								if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
 								if (event.key === "Enter" && !event.altKey && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }
 							}} className={cn(dockFieldInput, dictation?.active && "hidden")} placeholder="Your thinking" />
 						)}
-						<div className={snapshot.showThinking ? dockFieldActions : "flex items-center justify-between gap-2 p-1"}>
+						<div data-composer-trailing="" className={snapshot.showThinking ? dockFieldActions : "flex items-center justify-between gap-2 p-1"}>
 							{expanded && <DockInputSettings />}
 							{unavailable && <Button type="button" variant="ghost" disabled={!ready || submitting} onClick={() => { if (latch.current) return; latch.current = true; void finishDictation().then(dismiss).catch(() => {}).finally(() => { latch.current = false; }); }}>Dismiss question</Button>}
 							{dictation && (
@@ -219,16 +220,16 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 									testId="plugin-question-dictation-toggle"
 								/>
 							)}
-							<Button type="submit" aria-label="Submit answer" title="↵ submits · ⇧↵ newline" disabled={!canSubmit} className={snapshot.showThinking ? dockSubmitButton : "ml-auto h-9 shrink-0 rounded-[6px] px-3.5 text-sm font-medium"}>
+							<Button type="submit" aria-label="Submit answer" title="↵ submits · ⇧↵ newline" disabled={!canSubmit} className={snapshot.showThinking ? dockSubmitButton : cn("ml-auto h-9 shrink-0 rounded-[6px] px-3.5 text-sm font-medium hover:bg-action", composerSendAccent)}>
 								<span className={snapshot.showThinking ? "sr-only" : undefined}>Submit answer</span>
 								{snapshot.showThinking && (
-									<span className={cn("flex size-9 items-center justify-center rounded-full transition-colors", canSubmit ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground/70")}>
+									<span className={cn("flex size-9 items-center justify-center rounded-full transition-colors", canSubmit ? composerSendAccent : "bg-secondary text-muted-foreground/70")}>
 										<ArrowUpIcon className="size-[18px]" aria-hidden />
 									</span>
 								)}
 							</Button>
 						</div>
-					</div>
+					</DockFieldRow>
 				</div>
 			</form>
 		</div>
