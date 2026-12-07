@@ -37,6 +37,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CacheRetention } from "@earendil-works/pi-ai";
 import { SpeedControl } from "./speed-menu";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { resolveModelSpeed } from "@/src/core";
 import { CacheRetentionMenu, cacheRetentionLabel } from "./cache-retention-menu.tsx";
 import { MenuShell } from "@/components/menu-shell";
@@ -1004,9 +1005,9 @@ export function AgentSection({
 
 			<details className="mt-5 border-t border-border/60 pt-4" data-testid="group-prompts"><summary className="cursor-pointer text-sm font-medium text-muted-foreground">System prompts</summary><div className="mt-3">
 				<p className="text-xs text-muted-foreground">Use the switch to choose between the default and your saved override.</p>
-				{promptListStatus !== "ready" && <div className="flex items-center gap-2">
+				{promptListStatus !== "ready" && <div className="flex items-center justify-center gap-2 py-2">
 					{promptListStatus === "failed" ? <p role="alert" className="text-xs text-error">Couldn't load prompt segments.</p> :
-						<p role="status" className="text-xs text-muted-foreground">{prompts ? "Refreshing prompt segments…" : "Loading prompt segments…"}</p>}
+						<LoadingIndicator size="inline" className="text-muted-foreground" label={prompts ? "Refreshing prompt segments…" : "Loading prompt segments…"} />}
 					<Button type="button" size="xs" variant="outline" onClick={() => void readPrompts()}>Retry</Button>
 				</div>}
 				{prompts && (

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { fuzzyScore } from "@/src/core";
 
 /** The model picker's search, arrow-walk, row styling and scrolling machine.
@@ -84,7 +85,7 @@ export function SearchMenuList<T>({
 			placeholder={placeholder}
 			className="lh-input mb-1.5 w-full rounded-lg border border-control-edge bg-control px-2 py-1.5 text-foreground outline-none focus:ring-1 focus:ring-ring"
 		/>
-		{!items && loading && <div className="px-2 py-3 text-center text-muted-foreground">{loading}</div>}
+		{!items && loading && <LoadingIndicator size="compact" label={loading} />}
 		{items && results.length === 0 && <div className="px-2 py-3 text-center text-muted-foreground">{empty}</div>}
 		<ul ref={listRef} data-testid={listTestid} className="flex max-h-72 flex-col overflow-y-auto px-1">
 			{results.map((item, i) => <li key={itemKey(item)}>

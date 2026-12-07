@@ -30,7 +30,7 @@ import { PathText } from "@/components/file-path-chip";
 import { WorkGroup } from "@/components/work-group";
 import { groupWorkParts } from "@/components/work-groups";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { BrailleSpinner } from "@/components/braille-spinner";
+import { BrailleSpinner, LoadingIndicator } from "@/components/braille-spinner";
 import { ToolPartRenderer } from "@/components/plugin-renderers";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
@@ -2483,7 +2483,7 @@ export function Chat({
 										onClick={loadEarlierMessages}
 										className="cursor-pointer rounded-full border border-border/70 bg-card/60 px-3 py-1 max-md:min-h-10 max-md:px-4 font-ui text-xs text-muted-foreground transition-colors hover:border-border hover:bg-row-hover hover:text-foreground disabled:opacity-60"
 									>
-										{loadingEarlier ? "Loading earlier messages…" : `Show earlier messages (${hiddenMessagesLabel})`}
+										{loadingEarlier ? <LoadingIndicator size="inline" label="Loading earlier messages…" /> : `Show earlier messages (${hiddenMessagesLabel})`}
 									</button>
 								</div>
 							)}
@@ -3715,7 +3715,7 @@ export function DockOverlay({
 								<PluginQuestionDock viewReader={customViewReader} snapshot={pluginQuestion} chatId={chatId} draft={pluginDraft} expanded={expanded} reveal={revealPending} onExpand={expandAndReveal} onCollapse={collapseDock} dictation={questionDictation} dictationDisabled={dictationDisabled} ready={pluginReady} available={pluginAvailable} reconciliation={reconciliation} readingRef={readingInputRef} onMicAvailable={onPluginMicAvailable} send={onPluginSend} dismiss={onPluginDismiss} prepareSubmission={onPreparePluginQuestion} />
 							) : unreadablePlugin ? (
 								<div className="px-4 py-3">
-									{reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">Preparing question…</p>}
+									{reconciliation === "syncing" && <LoadingIndicator size="compact" label="Preparing question…" />}
 									{reconciliation === "ready" && <><p role="status" className="text-sm text-muted-foreground">Question unavailable</p><Button type="button" variant="ghost" disabled={!pluginReady} onClick={() => { void finishDictation().then(onPluginDismiss); }}>Dismiss question</Button></>}
 								</div>
 							) : pending ? (

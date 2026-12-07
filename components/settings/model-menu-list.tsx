@@ -8,6 +8,7 @@ import { formatProviderName } from "@/components/model-catalog";
 import { formatTokens } from "@/components/usage-format";
 import { useNarrowViewport } from "@/components/use-narrow-viewport";
 import { SearchMenuList } from "./search-menu-list";
+import { LoadingIndicator } from "@/components/braille-spinner";
 
 export const MODEL_MENU_CLASS = "flex w-[40rem] flex-col overflow-hidden rounded-xl border border-border lh-menu-surface p-1 font-ui text-xs text-popover-foreground shadow-xl";
 const optionClass = "flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-card-foreground hover:bg-row-hover aria-pressed:bg-row-selected focus-visible:outline-1 focus-visible:outline-ring disabled:opacity-60 max-md:min-h-11 max-md:px-3 max-md:text-sm";
@@ -107,9 +108,11 @@ export function ModelMenuList({ models, providers, effectiveId, effectiveProvide
 							{sequential && <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
 						</button>
 					))}
-					{providerIds.length === 0 && <p className="px-2 py-1.5 text-muted-foreground">
-						{models ? "No connected providers." : "Loading providers…"}
-					</p>}
+					{providerIds.length === 0 && (models ? (
+						<p className="px-2 py-1.5 text-muted-foreground">No connected providers.</p>
+					) : (
+						<LoadingIndicator size="compact" label="Loading providers…" />
+					))}
 					{inherit && (
 						<div className="mt-1 border-t border-border/70 pt-1">
 							<button type="button" data-testid="model-inherit" aria-pressed={inherit.selected} disabled={disabled}
@@ -176,17 +179,20 @@ export function ModelMenuList({ models, providers, effectiveId, effectiveProvide
 
 /** The level list also appears on its own when a Thinking trigger opens it. */
 export function ThinkingMenuList<T extends string>({
-	levels, effectiveLevel, onPick, disabled, empty, footer,
+	levels, effectiveLevel, onPick, disabled, loading = false, empty, footer,
 }: {
 	levels: readonly T[];
 	effectiveLevel: string | undefined;
 	onPick: (level: T) => void;
 	disabled?: boolean;
+	loading?: boolean;
 	empty?: string;
 	footer?: string;
 }) {
 	return <>
-		{levels.length === 0 ? (
+		{loading ? (
+			<LoadingIndicator size="compact" label="Loading…" />
+		) : levels.length === 0 ? (
 			<div className="px-2 py-2 text-xs text-muted-foreground">{empty ?? "No thinking levels."}</div>
 		) : levels.map(level => (
 			<button key={level} type="button" data-testid={`thinking-option-${level}`} disabled={disabled}

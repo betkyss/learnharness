@@ -35,6 +35,7 @@ import {
 } from "react";
 import { BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
 	CURRENT_SETTINGS_VERSION,
@@ -569,11 +570,9 @@ export function SettingsDialogBody({
 					)}
 					{selected === "plugins" || selected === "core-plugins" ? <PluginsSection origin={selected === "core-plugins" ? "core" : "community"} onOpenSettings={pluginId => setActive(`plugin:${pluginId}`)} />
 						: activePlugin ? <PluginSettingsPage key={`${activePlugin.info.id}/${activePlugin.info.revision}`} plugin={activePlugin} />
-							: activePluginId !== null ? <p role="status" className="px-6 py-5 text-xs text-muted-foreground">Loading plugins…</p>
+							: activePluginId !== null ? <LoadingIndicator size="page" label="Loading plugins…" />
 								: record === undefined ? (
-						<p className="px-6 py-5 text-xs text-muted-foreground/70">
-							Loading settings…
-						</p>
+						<LoadingIndicator size="page" label="Loading settings…" />
 					) : record === null ? (
 						<div role="alert" className="px-6 py-5 text-sm text-muted-foreground">
 							Settings could not be loaded. <button type="button" className="underline text-foreground" onClick={() => setLoadAttempt((n) => n + 1)}>Retry</button>

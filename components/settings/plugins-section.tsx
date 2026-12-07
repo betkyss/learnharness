@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ChevronRight, ExternalLink, FolderOpen, RefreshCw, Shield } from "lucide-react";
 import { usePlugins } from "@/components/plugins";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import type { FrontendPlugin } from "@/components/plugin-manager";
 import { Button } from "@/components/ui/button";
 import { SettingsRow, SettingsSection } from "./controls";
@@ -18,7 +19,7 @@ export function PluginsSection({ onOpenSettings, origin = "community" }: { onOpe
 	const allowed = snapshot.communityEnabled === true;
 	const modeBusy = snapshot.loading || snapshot.communityChanging || (!allowed && (snapshot.refreshing || snapshot.plugins.some(plugin => plugin.busy)));
 	const plugins = snapshot.plugins.filter(plugin => plugin.info.origin === origin);
-	const installed = snapshot.loading ? <p role="status" className="text-xs text-muted-foreground">Loading plugins…</p>
+	const installed = snapshot.loading ? <LoadingIndicator size="section" label="Loading plugins…" />
 		: plugins.length === 0 ? <p className="text-xs text-muted-foreground">{core ? "No Core plugins available." : "No community plugins installed."}</p>
 			: plugins.map(plugin => <PluginRow key={plugin.info.id} plugin={plugin} onSettings={() => onOpenSettings?.(plugin.info.id)} />);
 	return <SettingsSection title={core ? "Core plugins" : "Community plugins"} testid={core ? "section-core-plugins" : "section-plugins"}>
@@ -115,7 +116,8 @@ function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings:
 	const { manager, snapshot } = usePlugins();
 	const name = info.manifest?.name ?? info.id;
 	const community = info.origin === "community";
-	const status = plugin.busy ? "Saving…" : plugin.phase === "loading" ? "Loading…" : undefined;
+	const loadingPlugin = !plugin.busy && plugin.phase === "loading";
+	const status = plugin.busy ? "Saving…" : undefined;
 	const controls = <div className="flex shrink-0 items-center gap-2">
 		{community && info.repository && <Button asChild variant="ghost" size="icon-sm">
 			<a href={communitySource(info.repository)} target="_blank" rel="noreferrer" aria-label={`Catalog source for ${name}: ${info.repository}`} title={info.repository}><ExternalLink aria-hidden="true" /></a>
@@ -134,10 +136,11 @@ function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings:
 				</div>
 				{description && <p className="mt-0.5 break-words text-sm text-muted-foreground">{description}</p>}
 				{status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
+				{loadingPlugin && <LoadingIndicator size="inline" label="Loading…" className="mt-1 text-muted-foreground" />}
 			</div>
 			{controls}
 		</div> : <>
-			<SettingsRow label={name} hint={plugin.busy ? "Saving…" : plugin.error ? "Error" : status ?? (info.enabled ? "Enabled" : "Disabled")}>{controls}</SettingsRow>
+			<SettingsRow label={name} hint={plugin.busy ? "Saving…" : plugin.error ? "Error" : loadingPlugin ? <LoadingIndicator size="inline" label="Loading…" /> : (info.enabled ? "Enabled" : "Disabled")}>{controls}</SettingsRow>
 			{description && <p className="mt-1 font-prose text-sm text-muted-foreground">{description}</p>}
 		</>}
 		{plugin.error && <p role="alert" className="mt-2 break-words text-xs text-destructive">{plugin.error}</p>}

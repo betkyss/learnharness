@@ -25,9 +25,13 @@ export function SessionTitle({ title, onRename, loading }: { title: string; onRe
 					className="lh-no-drag relative -mx-1.5 min-w-0 flex-1 shrink truncate rounded-md px-1.5 max-md:min-h-9 text-left font-title text-base leading-5 md:text-sm transition-colors enabled:cursor-text enabled:hover:bg-row-hover"
 				>
 					{title}
-					{loading && <BrailleSpinner label="Loading session" className="absolute bottom-0.5 right-1 h-2 text-muted-foreground" />}
 				</button>
 			</Hint>
+			{loading && (
+				<span className="inline-flex shrink-0 items-center justify-center">
+					<BrailleSpinner label="Loading session" className="h-3.5 text-muted-foreground" />
+				</span>
+			)}
 			<div className="hidden sm:block sm:min-w-4 sm:flex-1" aria-hidden="true" />
 		</>
 	);

@@ -71,7 +71,7 @@ import { NotesImportControl, NotesImportErrors, NotesImportNotices, NotesImportP
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import Link from "next/link";
 import { GraphOutline } from "./graph-outline";
-import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
+import { FileTextIcon, ListTreeIcon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
 import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, shouldRestoreCamera, usesPhoneGraphLayout, type GraphRenderSettings } from "./graph-canvas.ts";
@@ -80,7 +80,7 @@ import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { useActivity } from "@/components/activity-dock";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { BrailleSpinner } from "@/components/braille-spinner";
+import { BrailleSpinner, LoadingIndicator } from "@/components/braille-spinner";
 import { fetchSwr, getSwrData, setSwrData, SWR_KEYS } from "@/components/client-swr";
 import { MenuShell } from "@/components/menu-shell.tsx";
 import { useInteractionLayers } from "@/components/interaction-layers";
@@ -1628,12 +1628,7 @@ export function GraphView({
 	return (
 		<div className="relative h-full w-full">
 			{isLoading ? (
-				<div data-testid="graph-loading" className="flex h-full w-full items-center justify-center px-4">
-					<div className="flex items-center gap-2 text-xs text-muted-foreground">
-						<BrailleSpinner label="Loading knowledge graph" />
-						<span>Loading knowledge graph…</span>
-					</div>
-				</div>
+				<LoadingIndicator data-testid="graph-loading" size="page" label="Loading knowledge graph…" />
 			) : isEmpty ? (
 				// The empty graph keeps the first action clear without zero-valued statistics.
 				<div className="flex h-full w-full items-center justify-center px-4">
@@ -1781,7 +1776,7 @@ export function GraphView({
 					key={run.id}
 					className="flex items-center gap-2 rounded-full border border-control-edge bg-control px-3 py-1.5 text-xs text-muted-foreground shadow-lg"
 				>
-					<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+					<BrailleSpinner label={`${run.phase} ${run.title}`} className="h-3.5 shrink-0 text-muted-foreground" />
 					<span className="capitalize">{run.phase}</span>
 					<span className="max-w-48 truncate text-foreground">{run.title}</span>
 					<span className="tabular-nums">{Math.max(0, Math.round((Date.now() - run.startedAt) / 1000))}s</span>

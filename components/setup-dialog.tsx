@@ -39,6 +39,7 @@
 import { resolveModelSpeed } from "@/src/core";
 import { useEffect, useRef, useState } from "react";
 import { HostDialog } from "@/components/host-dialog";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import type React from "react";
 import { type ModelCatalogEntry, type ModelSlotName, type ModelsSettings, CUSTOM_PROVIDER } from "@/src/core";
@@ -481,7 +482,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 					</p>
 				)}
 				{stage === "loading" ? (
-					!failed && <p data-testid="setup-stage-loading" role="status" className="px-6 py-5 text-xs text-muted-foreground">Loading models…</p>
+					!failed && <LoadingIndicator data-testid="setup-stage-loading" size="section" label="Loading models…" />
 				) : stage === "keys" ? (
 					<div className="min-h-0 flex flex-col">{keysBody}</div>
 				) : (

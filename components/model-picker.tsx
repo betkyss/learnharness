@@ -403,8 +403,9 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						levels={catalog ? levels : []}
 						effectiveLevel={effectiveLevel}
 						disabled={pending}
+						loading={!catalog}
 						onPick={(level) => closeAfterSave(apply(effectiveProvider ?? "", effectiveId ?? "", level))}
-						empty={catalog ? (effectiveId ? `${prettyModel(effectiveId)} has no thinking levels.` : "Pick a model first.") : "Loading…"}
+						empty={effectiveId ? `${prettyModel(effectiveId)} has no thinking levels.` : "Pick a model first."}
 						footer="Levels this model actually supports"
 					/>
 					{error && <div className="mt-1 text-destructive">{error}</div>}
