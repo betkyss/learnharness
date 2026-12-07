@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { PanelRightClose, Puzzle, Search, X } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import type { CatalogOperation, FrontendPlugin } from "@/components/plugin-manager";
 import { usePlugins } from "@/components/plugins";
@@ -105,7 +106,7 @@ export function CommunityPluginBrowser({ onClose, onInstall, onUninstall, onOpen
 			<div ref={listRef} style={scrollPadding} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4" data-testid="community-plugin-list">
 				{problem && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{problem}</p><Button type="button" variant="outline" size="sm" onClick={() => { setProblem(null); setCatalog(null); retry(n => n + 1); }}>Refresh Browse</Button></div>}
 				{!selected && <CatalogOperationStatus operation={operation} />}
-				{!catalog && !problem && <p role="status" className="text-sm text-muted-foreground">Loading community plugins…</p>}
+				{!catalog && !problem && <LoadingIndicator size="section" label="Loading community plugins…" />}
 				{visible?.length === 0 && <p role="status" className="text-sm text-muted-foreground">No plugins match.</p>}
 				<div className={cn("grid shrink-0 gap-3", !selected && "sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4")}>
 					{visible?.map(({ listing }) => {
@@ -188,7 +189,7 @@ function PluginReadme({ id, sha256 }: { id: string; sha256: string }) {
 		return () => load.abort();
 	}, [id, sha256, attempt]);
 	if (problem) return <div className="space-y-2"><p role="alert" className="text-sm text-muted-foreground">{problem}</p><Button variant="outline" size="sm" onClick={() => { setProblem(null); retry(n => n + 1); }}>Retry README</Button></div>;
-	if (!snapshot) return <p role="status" className="text-sm text-muted-foreground">Loading README…</p>;
+	if (!snapshot) return <LoadingIndicator size="section" label="Loading README…" />;
 	if (snapshot.markdown === null) return <p className="text-sm text-muted-foreground">No README snapshot available. See the plugin source.</p>;
 	const source = { commit: snapshot.commit, path: snapshot.path };
 	const baseHref = communityReadmeBase(snapshot.repository, source);

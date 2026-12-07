@@ -3,6 +3,7 @@
 import { useContext, useState } from "react";
 import { ChatActionsContext } from "@/components/chat";
 import { DownloadIcon, MaximizeIcon } from "lucide-react";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { InvertDiscIcon } from "@/components/artifacts/invert-disc";
 import { Toggle } from "@/components/settings/controls";
 import { useSessionMermaid } from "@/components/session-overlay";
@@ -95,7 +96,11 @@ export function VisualOutputCard({
 			</div>
 		);
 	}
-	if (result.image && !snapshot.image) return <div className="my-4 text-sm text-muted-foreground" role="status">{snapshot.failed ? "Image snapshot could not be loaded." : "Loading image…"}</div>;
+	if (result.image && !snapshot.image) {
+		return snapshot.failed
+			? <div className="my-4 text-sm text-muted-foreground" role="status">Image snapshot could not be loaded.</div>
+			: <LoadingIndicator size="section" label="Loading image…" className="my-4" />;
+	}
 	return (
 		/* NO CARD CHROME (owner round, 2026-10-07): the figure is document
 		   material — no border, no padding box. Image first, then the CAPTION

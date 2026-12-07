@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { SidebarToggle } from "@/components/sidebar";
 
 /** Instant route-transition shell for /chat/new (eliminates stale-screen stickiness on tap). */
@@ -11,12 +12,7 @@ export default function NewChatLoading() {
 					<SidebarToggle />
 				</span>
 			</header>
-			<div className="flex flex-1 flex-col items-center justify-center px-6">
-				<div className="w-full max-w-[46rem] space-y-6">
-					<div className="mx-auto h-7 w-56 animate-pulse rounded-lg bg-muted/60" />
-					<div className="h-24 w-full animate-pulse rounded-2xl border border-border/50 bg-card/60" />
-				</div>
-			</div>
+			<LoadingIndicator size="page" label="Loading new session…" />
 		</div>
 	);
 }

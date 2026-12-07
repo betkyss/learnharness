@@ -3,6 +3,7 @@
 import { DownloadIcon, MaximizeIcon } from "lucide-react";
 import { useSessionMermaid } from "@/components/session-overlay";
 import { downloadFile } from "@/components/artifacts/download";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { ToolCallCard } from "@/components/artifacts/tool-call-card";
 import type { ArtifactPartProps, ImageSnapshot, ShowImageDetails } from "@/src/core";
 import { useImageSnapshot } from "./use-image-snapshot";
@@ -61,7 +62,11 @@ export function ImageCard({ part }: ArtifactPartProps) {
 
 function StoredImageCard({ details }: { details: ShowImageDetails }) {
 	const { image, failed } = useImageSnapshot(details.snapshotId);
-	if (!image) return <div className="my-4 text-sm text-muted-foreground" role="status">{failed ? "Image snapshot could not be loaded." : "Loading image…"}</div>;
+	if (!image) {
+		return failed
+			? <div className="my-4 text-sm text-muted-foreground" role="status">Image snapshot could not be loaded.</div>
+			: <LoadingIndicator size="section" label="Loading image…" className="my-4" />;
+	}
 	return <ImagePresentation image={{ ...image, path: details.path, caption: details.caption }} />;
 }
 

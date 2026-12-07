@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Hint } from "./ui/hint";
+import { LoadingIndicator } from "./braille-spinner";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SparklesIcon, XIcon } from "lucide-react";
 import {
 	CLAUDE_CODE_PROVIDER,
@@ -118,7 +119,7 @@ function SessionStatsCard({
 						{turnsExpanded && (
 							<ul className="flex max-h-48 flex-col gap-1.5 overflow-y-auto border-t border-border/50 px-4 py-2.5 text-xs">
 								{turns.length === 0 ? (
-									<li className="text-muted-foreground">Loading turns…</li>
+									<li><LoadingIndicator size="compact" label="Loading turns…" /></li>
 								) : (
 									turns.map((turn, i) => {
 										const c = pricing?.turnCosts[turn.id] ?? null;

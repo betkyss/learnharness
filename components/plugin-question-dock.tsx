@@ -2,6 +2,7 @@
 
 import { DockInputSettings, dockFieldActions, dockFieldFrame, dockFieldInput, DockFieldRow, dockSubmitButton } from "./dock-input-controls";
 import { composerSendAccent } from "./mobile-composer-layout";
+import { LoadingIndicator } from "./braille-spinner";
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
 import type { ChatInput } from "@/src/core";
@@ -185,7 +186,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 			<div className="space-y-3 px-4 py-3">
 				<div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{snapshot.input.type === "predict" ? "Prediction" : snapshot.label}</div>
 				<PluginQuestionPresentation snapshot={snapshot} chatId={chatId} registration={mountRegistration} failed={() => { setFailed(true); lease.current?.dispose(); }} />
-				{reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">Preparing question…</p>}
+				{reconciliation === "syncing" && <LoadingIndicator size="compact" label="Preparing question…" />}
 				{unavailable && <p role="status" className="text-sm text-muted-foreground">Question unavailable</p>}
 				<div ref={editor} className={unavailable || failed ? "hidden" : "min-w-0"} />
 			</div>

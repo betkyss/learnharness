@@ -8,6 +8,7 @@ import { renderMermaid, resolvedChartFont } from "@/components/mermaid-render";
 import { MermaidError } from "@/components/mermaid-error";
 import { Hint } from "@/components/ui/hint";
 import { SvgImage } from "@/components/artifacts/svg-image";
+import { LoadingIndicator } from "@/components/braille-spinner";
 import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
 
 /**
@@ -357,10 +358,7 @@ export function MermaidOverlay({
 						</div>
 					</>
 				) : (
-					<div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-						<span className="inline-block size-4 animate-spin rounded-full border border-current border-b-2" />
-						Rendering diagram…
-					</div>
+					<LoadingIndicator size="page" label="Rendering diagram…" />
 				)}
 			</div>
 		</div>
