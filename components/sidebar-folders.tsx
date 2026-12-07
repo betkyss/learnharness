@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronRightIcon, FolderIcon, FolderOpenIcon, MoreHorizontalIcon } from "lucide-react";
 import { canMoveFolder, type OrganizationAction, type SourceFolder, type SourceOrganization } from "@/src/core";
 import { EditableSourceName, SOURCE_DRAG_TYPE, SourceDragRow } from "@/components/source-folder-tree";
@@ -40,11 +40,12 @@ export function SidebarFolderRule({ depth, edge }: { depth: number; edge: "top" 
 }
 
 const OPEN_FOLDERS_KEY = "lh:sidebar-open-folders";
+const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /** The sidebar's own open/closed folders, remembered on this device. */
 export function useOpenFolders() {
 	const [openFolders, setOpenFolders] = useState<ReadonlySet<string>>(() => new Set());
-	useEffect(() => {
+	useIsoLayoutEffect(() => {
 		try {
 			const raw: unknown = JSON.parse(window.localStorage.getItem(OPEN_FOLDERS_KEY) ?? "[]");
 			if (Array.isArray(raw)) setOpenFolders(new Set(raw.filter((id): id is string => typeof id === "string")));
