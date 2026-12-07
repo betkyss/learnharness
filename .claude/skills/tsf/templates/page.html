@@ -1,0 +1,33 @@
+<!-- A page body using the kit. The agent writes these with pages_create; `tsf pages add --title "Build health" --file page.html` adds one by hand. -->
+<div class="stack">
+  <div class="spread">
+    <div>
+      <h1>Build health</h1>
+      <p class="muted">main, last 24 hours</p>
+    </div>
+    <button class="btn btn-primary" data-send="Refresh the Build health page">Refresh</button>
+  </div>
+
+  <div class="grid-4">
+    <div class="card stat"><div class="label">Runs</div><div class="value">48</div><div class="note">since yesterday</div></div>
+    <div class="card stat"><div class="label">Passing</div><div class="value ok">94%</div><div class="note">45 of 48</div></div>
+    <div class="card stat"><div class="label">Median</div><div class="value">6m 12s</div><div class="note">per run</div></div>
+    <div class="card stat accent"><div class="label">Flaky</div><div class="value warn">2</div><div class="note">tests to quarantine</div></div>
+  </div>
+
+  <div class="card">
+    <h3>Duration per run</h3>
+    <div class="chart" data-chart='{"type":"line","labels":["6a","9a","12p","3p","6p","9p"],"values":[5.8,6.1,7.4,6.0,6.3,5.9]}'></div>
+  </div>
+
+  <div class="card">
+    <h3>Failures</h3>
+    <table>
+      <thead><tr><th>Run</th><th>Step</th><th>Cause</th><th class="num">Age</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">#4812</td><td>e2e</td><td><span class="badge warn">flaky</span> checkout.spec timeout</td><td class="num">2h</td></tr>
+        <tr><td class="mono">#4807</td><td>lint</td><td><span class="badge bad">broken</span> unused import in api/routes.ts</td><td class="num">5h</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>

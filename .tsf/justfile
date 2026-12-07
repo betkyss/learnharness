@@ -1,0 +1,108 @@
+# Tiny Software Factory. From the codebase root: just tsf <recipe> (after /tsf install). From .tsf/: just <recipe>.
+set shell := ["bash", "-cu"]
+set positional-arguments := true
+
+# Run on a sandbox: exe.dev VM or a Mac/Linux box over ssh
+mod deploy 'just/deploy'
+
+# Free tests: types, shared, server on the faux model
+mod test 'just/test'
+
+tsf := "node --disable-warning=ExperimentalWarning apps/tsf-cli/src/main.ts"
+server := "apps/tsf-server"
+
+# List recipes
+default:
+    @just --list --list-submodules
+
+# Install every app and build the client
+install:
+    node -e 'const [m] = process.versions.node.split("."); if (+m < 24) { console.error(`Node 24 or newer is required (found ${process.version})`); process.exit(1) }'
+    for app in shared tsf-server tsf-client tsf-cli; do (cd apps/$app && npm ci --no-audit --no-fund --loglevel=error); done
+    just build
+
+# Build the web client
+build:
+    cd apps/tsf-client && npm run build --silent
+
+# Start the factory in the background and open it
+up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -f apps/tsf-client/dist/index.html ] || just build
+    mkdir -p {{server}}/.data/logs
+    pid={{server}}/.data/server.pid
+    if [ -f "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; then
+      echo "The factory is already running (pid $(cat "$pid"))."
+    else
+      cd {{server}}
+      nohup node --disable-warning=ExperimentalWarning src/main.ts >> .data/logs/server.log 2>&1 < /dev/null &
+      echo $! > .data/server.pid
+      cd - >/dev/null
+      {{tsf}} health --wait 30 >/dev/null || { echo "The factory did not start. Last log lines:"; tail -20 {{server}}/.data/logs/server.log; exit 1; }
+      echo "The factory is running (pid $(cat "$pid")). Logs: just tsf logs"
+    fi
+    {{tsf}} open
+
+# Stop the background factory
+down:
+    #!/usr/bin/env bash
+    pid=apps/tsf-server/.data/server.pid
+    if [ -f "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; then
+      kill "$(cat "$pid")"; for i in $(seq 1 40); do kill -0 "$(cat "$pid")" 2>/dev/null || break; sleep 0.25; done
+      echo "Stopped the factory."
+    else
+      echo "The factory is not running."
+    fi
+    rm -f "$pid"
+
+# Stop, then start
+restart: down up
+
+# Run the server in the foreground
+run:
+    cd {{server}} && node --disable-warning=ExperimentalWarning src/main.ts
+
+# Server and client with hot reload (open http://127.0.0.1:4901)
+dev:
+    #!/usr/bin/env bash
+    trap 'kill 0' EXIT
+    (cd apps/tsf-server && node --disable-warning=ExperimentalWarning --watch src/main.ts) &
+    (cd apps/tsf-client && npx vite --clearScreen false) &
+    sleep 3 && TSF_URL=http://127.0.0.1:${TSF_CLIENT_PORT:-4901} {{tsf}} open
+    wait
+
+# The free faux model instead of OpenRouter, in the foreground
+faux:
+    cd {{server}} && TSF_PROVIDER=faux node --disable-warning=ExperimentalWarning src/main.ts
+
+# What the agent is doing, model, cron, views, spend
+status:
+    @{{tsf}} status
+
+# Open the factory in a browser, signed in
+open:
+    @{{tsf}} open
+
+# Message the agent: just tsf send "check the build" --wait 120
+send *args:
+    @{{tsf}} send "$@"
+
+# Follow the agent live
+watch:
+    @{{tsf}} watch
+
+# Any tsf command: just tsf cli cron list
+cli *args:
+    @{{tsf}} "$@"
+
+# Follow the server log
+logs:
+    tail -n 80 -f {{server}}/.data/logs/server.log
+
+# Print the bearer token (never paste it into a chat)
+token:
+    @{{tsf}} token
+
+# Types and free tests for every app
+check: test::all

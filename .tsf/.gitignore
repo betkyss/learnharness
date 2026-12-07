@@ -1,0 +1,6 @@
+# Travels with .tsf/ into any codebase: dependencies, builds and the factory's runtime data stay out of git.
+node_modules/
+dist/
+.data/
+.env
+*.log

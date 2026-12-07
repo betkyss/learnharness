@@ -1,0 +1,38 @@
+// tsf-server: load the root .env, open the factory (settings, agent, cron, pages, traces), then serve the API and the
+// client on one port.   node src/main.ts   (TSF_PORT, TSF_HOST, TSF_PROVIDER=faux)
+import { loadConfig } from "./config.ts";
+import { openFactory } from "./factory/factory.ts";
+import { createHttpApp } from "./http/app.ts";
+import { createLogger } from "./log.ts";
+
+const log = createLogger();
+process.on("unhandledRejection", (error) => log.error("process.unhandled_rejection", { error: String((error as Error)?.stack ?? error) }));
+process.on("uncaughtException", (error) => log.error("process.uncaught_exception", { error: String(error?.stack ?? error) }));
+
+const config = loadConfig();
+for (const warning of config.warnings) log.warn("config.warning", { warning });
+const factory = await openFactory(config, log);
+const { http, hub } = createHttpApp(factory);
+const server = http.listen(config.port, config.host);
+await new Promise<void>((resolve, reject) => {
+  server.once("listening", resolve);
+  server.once("error", reject);
+});
+server.keepAliveTimeout = 65_000;
+const url = `http://${config.host === "0.0.0.0" ? "localhost" : config.host}:${config.port}`;
+log.info("server.listening", { url, provider: config.provider, envFiles: config.envFiles });
+console.log(`\n  ${factory.settings.get().name} is running at ${url}\n  Open it with: just tsf open\n`);
+
+let stopping = false;
+async function shutdown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  log.info("server.stopping", { signal, streams: hub.size });
+  hub.closeAll();
+  server.closeIdleConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await factory.close();
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
