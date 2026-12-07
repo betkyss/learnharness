@@ -3,10 +3,12 @@
 import { useLayoutEffect, useRef } from "react";
 import { useMobileViewport } from "./use-narrow-viewport";
 
-const EXPAND_DURATION_MS = 220;
-const COLLAPSE_DURATION_MS = 200;
-const RESIZE_DURATION_MS = 160;
-const EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+export const EXPAND_DURATION_MS = 340;
+export const COLLAPSE_DURATION_MS = 320;
+export const RESIZE_DURATION_MS = 220;
+export const MOBILE_COMPOSER_EASING = "cubic-bezier(0.22, 0.88, 0.32, 1)";
+const PILL_RADIUS_PX = 24;
+const EXPANDED_RADIUS_PX = 20;
 const EPSILON = 1;
 
 export interface ComposerRect {
@@ -30,6 +32,7 @@ export interface ComposerTransitionPlan {
 	duration: number;
 	easing: string;
 	rowHeight: { from: number; to: number } | null;
+	shellRadius: { from: number; to: number } | null;
 	editor: {
 		dx: number;
 		dy: number;
@@ -63,15 +66,21 @@ export function computeComposerTransition(input: ComposerTransitionInput): Compo
 
 	return {
 		duration,
-		easing: EASING,
+		easing: MOBILE_COMPOSER_EASING,
 		rowHeight: animateRow ? { from: beforeRow.height, to: afterRow.height } : null,
+		shellRadius: layoutChanged
+			? {
+				from: wasExpanded ? EXPANDED_RADIUS_PX : PILL_RADIUS_PX,
+				to: expanded ? EXPANDED_RADIUS_PX : PILL_RADIUS_PX,
+			}
+			: null,
 		editor: animateEditor
 			? {
 				dx,
 				dy,
 				rightClip,
 				bottomClip,
-				fromOpacity: layoutChanged ? (expanded ? 0.72 : 0.82) : 1,
+				fromOpacity: layoutChanged ? (expanded ? 0.84 : 0.88) : 1,
 			}
 			: null,
 	};
@@ -80,8 +89,15 @@ export function computeComposerTransition(input: ComposerTransitionInput): Compo
 interface ComposerAnimationState {
 	rowAnim: Animation | null;
 	editorAnim: Animation | null;
+	shellAnim: Animation | null;
 	targetExpanded: boolean | null;
 	targetEditorHeight: number;
+	/** Last settled geometry from before the current keystroke. Needed because
+	 *  contenteditable mutates its live DOM height BEFORE React's layout effect
+	 *  runs — reading getBoundingClientRect() after an input event would miss
+	 *  the true pre-keystroke height on line growth and multi-line collapse. */
+	lastRow: ComposerRect | null;
+	lastEditor: ComposerRect | null;
 	isRunning: () => boolean;
 	cancel: () => void;
 }
@@ -90,18 +106,23 @@ function createAnimationState(): ComposerAnimationState {
 	const state: ComposerAnimationState = {
 		rowAnim: null,
 		editorAnim: null,
+		shellAnim: null,
 		targetExpanded: null,
 		targetEditorHeight: 0,
+		lastRow: null,
+		lastEditor: null,
 		isRunning() {
 			const live = (anim: Animation | null) =>
 				Boolean(anim && anim.playState !== "finished" && anim.playState !== "idle");
-			return live(state.rowAnim) || live(state.editorAnim);
+			return live(state.rowAnim) || live(state.editorAnim) || live(state.shellAnim);
 		},
 		cancel() {
 			state.rowAnim?.cancel();
 			state.editorAnim?.cancel();
+			state.shellAnim?.cancel();
 			state.rowAnim = null;
 			state.editorAnim = null;
+			state.shellAnim = null;
 			state.targetExpanded = null;
 			state.targetEditorHeight = 0;
 		},
@@ -129,6 +150,8 @@ function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boo
 	const style = getComputedStyle(editor);
 	if (style.display === "none") {
 		anims.cancel();
+		anims.lastRow = null;
+		anims.lastEditor = null;
 		row.removeAttribute("data-composer-expanded");
 		return;
 	}
@@ -162,8 +185,17 @@ function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boo
 
 	const canAnimate = animate && !prefersReducedMotion() && typeof row.animate === "function" && typeof editor.animate === "function";
 	const wasExpanded = row.hasAttribute("data-composer-expanded");
-	const beforeRow = canAnimate ? toRect(row.getBoundingClientRect()) : null;
-	const beforeEditor = canAnimate ? toRect(editor.getBoundingClientRect()) : null;
+	const running = anims.isRunning();
+	// While an animation is in-flight, capture the live mid-flight visual rect so
+	// fast reversals glide seamlessly from the current frame. When settled, prefer
+	// the previous settled rect so contenteditable's synchronous DOM height change
+	// before React's layout effect doesn't hide multi-line growth/shrink deltas.
+	const beforeRow = canAnimate
+		? (running || !anims.lastRow ? toRect(row.getBoundingClientRect()) : anims.lastRow)
+		: null;
+	const beforeEditor = canAnimate
+		? (running || !anims.lastEditor ? toRect(editor.getBoundingClientRect()) : anims.lastEditor)
+		: null;
 
 	anims.cancel();
 	if (textarea) {
@@ -172,10 +204,13 @@ function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boo
 	}
 	row.toggleAttribute("data-composer-expanded", expanded);
 
-	if (!canAnimate || !beforeRow || !beforeEditor) return;
-
 	const afterRow = toRect(row.getBoundingClientRect());
 	const afterEditor = toRect(editor.getBoundingClientRect());
+	anims.lastRow = afterRow;
+	anims.lastEditor = afterEditor;
+
+	if (!canAnimate || !beforeRow || !beforeEditor) return;
+
 	const plan = computeComposerTransition({
 		beforeRow,
 		afterRow,
@@ -201,6 +236,22 @@ function fitEditor(row: HTMLElement, anims: ComposerAnimationState, animate: boo
 		rowAnim.onfinish = () => { if (anims.rowAnim === rowAnim) anims.rowAnim = null; };
 		rowAnim.oncancel = () => { if (anims.rowAnim === rowAnim) anims.rowAnim = null; };
 		row.dispatchEvent(new CustomEvent("lh:dock-animate", { bubbles: true, detail: { animation: rowAnim } }));
+	}
+
+	if (plan.shellRadius) {
+		const shell = row.closest<HTMLElement>("[data-attachment-composer]");
+		if (shell && typeof shell.animate === "function") {
+			const shellAnim = shell.animate(
+				[
+					{ borderRadius: `${plan.shellRadius.from}px` },
+					{ borderRadius: `${plan.shellRadius.to}px` },
+				],
+				{ duration: plan.duration, easing: plan.easing },
+			);
+			anims.shellAnim = shellAnim;
+			shellAnim.onfinish = () => { if (anims.shellAnim === shellAnim) anims.shellAnim = null; };
+			shellAnim.oncancel = () => { if (anims.shellAnim === shellAnim) anims.shellAnim = null; };
+		}
 	}
 
 	if (plan.editor) {
