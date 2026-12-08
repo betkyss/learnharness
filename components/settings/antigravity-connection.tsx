@@ -1,23 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AntigravityCommand, AntigravityStatus } from "@/src/core";
+import type { AntigravityStatus } from "@/src/core";
 import { useNotifyHub } from "@/components/server-events";
 import { notifySettingsSaved } from "@/components/settings-signal";
-import { Button } from "@/components/ui/button";
-import { Toggle } from "./controls";
 import { ExternalCliRow } from "./external-cli-row";
 
-const labels: Record<AntigravityStatus["state"], string> = {
-	disabled: "Disconnected", checking: "Checking connection…", connected: "Connected",
-	signing_in: "Waiting for Google sign-in", cli_missing: "Antigravity CLI not found",
-	acp_unsupported: "Antigravity CLI needs an update", auth_required: "Google sign-in required",
-	quota: "Antigravity quota reached", incompatible: "The CLI could not configure a Gemini session",
-	timeout: "The CLI timed out", unavailable: "Antigravity is unavailable",
-};
-const buttonStyle = "cursor-pointer max-md:min-h-9 max-md:px-3 disabled:cursor-not-allowed";
+const states: ReadonlySet<AntigravityStatus["state"]> = new Set([
+	"disabled", "checking", "connected", "signing_in", "cli_missing", "acp_unsupported", "auth_required",
+	"quota", "incompatible", "timeout", "unavailable",
+]);
+type ToggleCommand = { op: "connect" | "disconnect" };
 
-async function requestStatus(signal: AbortSignal, command?: AntigravityCommand): Promise<AntigravityStatus> {
+async function requestStatus(signal: AbortSignal, command?: ToggleCommand): Promise<AntigravityStatus> {
 	const response = await fetch("/api/antigravity", {
 		method: command ? "POST" : "GET", cache: "no-store", signal,
 		headers: { "x-learnharness-antigravity": "1", ...(command && { "Content-Type": "application/json" }) },
@@ -25,7 +20,7 @@ async function requestStatus(signal: AbortSignal, command?: AntigravityCommand):
 	});
 	if (!response.ok) throw new Error("Antigravity control unavailable");
 	const value = await response.json() as AntigravityStatus;
-	if (!value || !Object.hasOwn(labels, value.state) || typeof value.enabled !== "boolean"
+	if (!value || !states.has(value.state) || typeof value.enabled !== "boolean"
 		|| typeof value.allowBackgroundUse !== "boolean" || !Number.isSafeInteger(value.modelCount) || value.modelCount < 0) {
 		throw new Error("Invalid Antigravity status");
 	}
@@ -35,7 +30,7 @@ async function requestStatus(signal: AbortSignal, command?: AntigravityCommand):
 export function AntigravityConnection() {
 	const hub = useNotifyHub();
 	const [status, setStatus] = useState<AntigravityStatus>();
-	const [busy, setBusy] = useState<AntigravityCommand["op"]>();
+	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const previous = useRef<AntigravityStatus>(undefined);
 	const reader = useRef<AbortController>(undefined);
@@ -74,13 +69,13 @@ export function AntigravityConnection() {
 		return () => clearInterval(timer);
 	}, [status?.state, read]);
 
-	async function send(command: AntigravityCommand) {
+	async function send(command: ToggleCommand) {
 		if (writer.current) return;
 		reader.current?.abort();
 		const controller = new AbortController();
 		writer.current = controller;
 		setError(undefined);
-		setBusy(command.op);
+		setBusy(true);
 		try {
 			const next = await requestStatus(controller.signal, command);
 			if (controller.signal.aborted) return;
@@ -88,46 +83,17 @@ export function AntigravityConnection() {
 			setStatus(next);
 			notifySettingsSaved("keys");
 		} catch {
-			if (!controller.signal.aborted) setError("Could not update the Antigravity connection. Check its status and try again.");
+			if (!controller.signal.aborted) setError("Could not update the Antigravity connection. Try again.");
 			return;
 		} finally {
 			if (writer.current === controller) writer.current = undefined;
-			if (!controller.signal.aborted) setBusy(undefined);
+			if (!controller.signal.aborted) setBusy(false);
 		}
 		// Another browser can change the connection while this reply is in flight.
 		if (!controller.signal.aborted) void read();
 	}
 
-	const checking = busy === "connect" || busy === "refresh";
-	const label = checking || status?.state === "checking" ? "Checking…" : status?.state === "connected"
-		? `Connected · ${status.modelCount} Gemini model${status.modelCount === 1 ? "" : "s"}`
-		: status ? labels[status.state] : "";
 	return <ExternalCliRow name="Antigravity" testid="antigravity-connection"
-		enabled={status?.enabled === true} ready={!!status && !busy} switching={busy === "connect" || busy === "disconnect"} onToggle={enabled => void send({ op: enabled ? "connect" : "disconnect" })}
-		status={label} onCheck={status?.state === "signing_in" ? undefined : () => void send({ op: "refresh" })}
-		checkDisabled={!!busy} error={error} onRetry={read} actions={<>
-			{status?.state === "auth_required" && <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "login" })}>Sign in with Google</Button>}
-			{status?.state === "signing_in" && <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "cancel" })}>Cancel sign-in</Button>}
-		</>}>
-		{status?.state === "cli_missing" && <p className="text-xs text-muted-foreground">
-			Install Antigravity CLI on the machine running LearnHarness, then select Check again.{" "}
-			<a href="https://antigravity.google/docs/getting-started/" target="_blank" rel="noreferrer" className="underline">Installation guide</a>
-		</p>}
-		{(status?.state === "acp_unsupported" || status?.state === "incompatible") && <p className="text-xs text-muted-foreground">
-			Run <code>agy update</code> on the machine running LearnHarness, then select Check again.
-		</p>}
-		{status?.state === "auth_required" && <p className="text-xs text-muted-foreground">
-			Google sign-in opens on the machine running LearnHarness. To sign in from a terminal or over SSH, run <code>agy</code> there,
-			sign in with your personal Google account and select Check again here.{" "}
-			<a href="https://antigravity.google/docs/install/" target="_blank" rel="noreferrer" className="underline">Sign-in guide</a>
-		</p>}
-		{status?.state === "signing_in" && <p className="text-xs text-muted-foreground">
-			Finish Google sign-in in the browser on the machine running LearnHarness. If no browser opens, cancel sign-in and run <code>agy</code> in a terminal there.
-		</p>}
-		{status?.state === "quota" && <p className="text-xs text-muted-foreground">Select Check again after your Antigravity quota resets.</p>}
-		{status?.enabled && (status.state === "connected" || status.allowBackgroundUse) && <div className="flex items-center gap-2 text-xs text-foreground">
-			<Toggle label="Allow Antigravity background use" checked={status.allowBackgroundUse} disabled={!!busy} onChange={enabled => void send({ op: "consent", enabled })} />
-			<span>Allow background use <span className="block text-muted-foreground">Helper agents and automatic follow-ups can use your Antigravity quota.</span></span>
-		</div>}
-	</ExternalCliRow>;
+		enabled={status?.enabled === true} disabled={!status || busy} error={error} reload={read}
+		onToggle={enabled => void send({ op: enabled ? "connect" : "disconnect" })} />;
 }

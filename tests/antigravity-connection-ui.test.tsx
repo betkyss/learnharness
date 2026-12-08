@@ -31,11 +31,6 @@ afterEach(async () => {
 	host?.remove();
 	globalThis.fetch = originalFetch;
 });
-function button(text: string) {
-	const found = Array.from(host.querySelectorAll("button")).find(button => button.textContent === text);
-	assert.ok(found, `expected an action labelled ${text}`);
-	return found;
-}
 function providerSwitch(name: string) {
 	const control = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name}"]`);
 	assert.ok(control, `expected a switch for ${name}`);
@@ -67,49 +62,26 @@ function server(initial: AntigravityStatus, onCommand: (command: AntigravityComm
 	return commands;
 }
 
-test("Providers connects from a browser, refreshes the model menu, and requires a separate action for background use", async () => {
-	const commands = server(disabled, (command, current) => {
-		switch (command.op) {
-			case "connect": return connected;
-			case "consent": return { ...current, allowBackgroundUse: command.enabled };
-			case "disconnect": return disabled;
-			default: return assert.fail("unexpected browser command");
-		}
-	});
+test("switching access updates the catalog without granting background consent or opening sign-in", async () => {
+	const commands = server(disabled, command => command.op === "connect" ? connected : disabled);
 	await mount(<><AntigravityConnection /><Catalog /></>);
 	assert.deepEqual(commands, []);
 	await click(providerSwitch("Antigravity"));
 	assert.equal(host.querySelector("output")?.textContent, "gemini-fixture");
-	assert.match(host.querySelector('[role="status"]')?.textContent ?? "", /1 Gemini model$/);
-	const toggle = providerSwitch("Allow Antigravity background use");
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "true");
-	assert.equal(toggle.getAttribute("aria-checked"), "false");
-	await click(toggle);
-	assert.equal(toggle.getAttribute("aria-checked"), "true");
 	await click(providerSwitch("Antigravity"));
 	assert.equal(host.querySelector("output")?.textContent, "");
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "false");
-	assert.deepEqual(commands, [{ op: "connect" }, { op: "consent", enabled: true }, { op: "disconnect" }]);
+	assert.deepEqual(commands, [{ op: "connect" }, { op: "disconnect" }]);
 });
 
-test("Providers offers installation, then prompts for sign-in on the machine that runs LearnHarness and allows cancellation", async () => {
-	const missing: AntigravityStatus = { ...disabled, enabled: true, state: "cli_missing" };
-	const authRequired: AntigravityStatus = { ...missing, state: "auth_required" };
-	const commands = server(missing, (command, current) => {
-		if (command.op === "refresh" || command.op === "cancel") return authRequired;
-		if (command.op === "login") return { ...current, state: "signing_in" };
-		return assert.fail("unexpected browser command");
-	});
+for (const state of ["connected", "cli_missing", "auth_required", "signing_in", "checking", "quota", "timeout", "unavailable", "incompatible", "acp_unsupported"] as const) test(`enabled ${state} row remains just the name and one switch`, async () => {
+	const commands = server({ ...connected, state, allowBackgroundUse: true }, () => assert.fail("must not change account or consent on mount"));
 	await mount(<AntigravityConnection />);
-	assert.match(host.querySelector("a")?.href ?? "", /^https:\/\/antigravity\.google\/docs\//);
-	await click(button("Check again"));
-	assert.match(host.textContent!, /machine running LearnHarness/);
-	assert.equal(host.querySelector("code")?.textContent, "agy");
-	await click(button("Sign in with Google"));
-	assert.match(host.textContent!, /browser on the machine running LearnHarness/);
-	await click(button("Cancel sign-in"));
-	assert.ok(button("Sign in with Google"));
-	assert.deepEqual(commands, [{ op: "refresh" }, { op: "login" }, { op: "cancel" }]);
+	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "true");
+	assert.equal(host.textContent, "Antigravity");
+	assert.equal(host.querySelectorAll("button, a").length, 1);
+	assert.deepEqual(commands, []);
 });
 
 test("Settings Providers and first-run setup both offer the CLI connection without an API key", async () => {
@@ -128,20 +100,20 @@ test("Settings Providers and first-run setup both offer the CLI connection witho
 	}
 });
 
-test("a disconnect on another browser during a consent write wins over the older reply to this browser", async () => {
+test("a disconnect on another browser during a connect wins over the older reply to this browser", async () => {
 	const reply = Promise.withResolvers<Response>();
-	let saved = connected;
+	let saved = disabled;
 	let notify!: (payload: string) => void;
 	const connect = (): NotifySource => ({
 		close() {}, onOpen() {}, onEvent(type, listener) { if (type === "subscriptions-changed") notify = listener; },
 	});
 	globalThis.fetch = async (_url, init) => init?.method === "POST" ? reply.promise : Response.json(saved);
 	await mount(<ServerEventsProvider connect={connect}><AntigravityConnection /></ServerEventsProvider>);
-	await click(providerSwitch("Allow Antigravity background use"));
+	await click(providerSwitch("Antigravity"));
 	await act(async () => {
 		saved = disabled;
 		notify("{}");
-		reply.resolve(Response.json({ ...connected, allowBackgroundUse: true }));
+		reply.resolve(Response.json(connected));
 	});
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "false");
 	assert.equal(host.querySelector('[role="switch"][aria-label="Allow Antigravity background use"]'), null);
@@ -158,12 +130,13 @@ test("an in-flight enable cannot be repeated and a rejected connect leaves Antig
 	await mount(<AntigravityConnection />);
 	await click(providerSwitch("Antigravity"));
 	assert.equal(providerSwitch("Antigravity").disabled, true);
-	assert.equal(host.querySelector('[role="status"]')?.textContent, "Enabling…");
+	assert.equal(host.textContent, "Antigravity");
 	await act(async () => { reply.resolve(new Response(null, { status: 503 })); });
 	assert.equal(writes, 1);
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "false");
-	assert.ok(host.querySelector('[role="alert"]'));
-	await click(button("Retry"));
-	assert.equal(writes, 1, "retry reads status without enabling or starting sign-in");
-	assert.equal(host.querySelector('[role="alert"]'), null);
+	assert.ok(host.querySelector('[role="alert"].sr-only'));
+	assert.equal(host.querySelectorAll("button, a").length, 1);
+	await act(async () => { window.dispatchEvent(new window.Event("online")); });
+	assert.equal(writes, 1, "reconnect reads status without enabling or starting sign-in");
+	assert.equal(host.textContent, "Antigravity");
 });
