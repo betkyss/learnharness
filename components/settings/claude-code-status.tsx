@@ -1,26 +1,14 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeStatus, type UserSettings } from "@/src/core";
+import type { UserSettings } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { ExternalCliRow } from "./external-cli-row";
-
-export function claudeCodeStatusLabel(status: ClaudeCodeStatus | null): string {
-	switch (status?.state) {
-		case "not-found": return "Not found";
-		case "meets-minimum": return `Version ${status.version} · meets minimum`;
-		case "update-required": return `Version ${status.version} · update required`;
-		default: return "Version could not be checked";
-	}
-}
 
 export function ClaudeCodeInstallationStatus() {
 	const [enabled, setEnabled] = useState(false);
 	const [loaded, setLoaded] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [status, setStatus] = useState<ClaudeCodeStatus | null>(null);
-	const [busy, setBusy] = useState(false);
-	const request = useRef<AbortController | null>(null);
 	const settingsRead = useRef<AbortController | null>(null);
 	const settingsWrite = useRef<AbortController | null>(null);
 
@@ -71,38 +59,6 @@ export function ClaudeCodeInstallationStatus() {
 		}
 	};
 
-	const refresh = useCallback(async () => {
-		if (!enabled) return;
-		request.current?.abort();
-		const controller = new AbortController();
-		request.current = controller;
-		setBusy(true);
-		try {
-			const response = await fetch("/api/claude-code", { cache: "no-store", signal: controller.signal, headers: { "x-learnharness-claude-code": "1" } });
-			if (!response.ok) throw new Error("status unavailable");
-			const value = await response.json() as ClaudeCodeStatus;
-			if (!["not-found", "meets-minimum", "update-required", "version-unchecked"].includes(value.state)
-				|| value.minimumVersion !== CLAUDE_CODE_MINIMUM_VERSION
-				|| (value.version !== null && (typeof value.version !== "string" || !/^\d+\.\d+\.\d+$/.test(value.version)))) throw new Error("invalid status");
-			if (!controller.signal.aborted) setStatus(value);
-		} catch {
-			if (!controller.signal.aborted) setStatus(null);
-		} finally {
-			if (!controller.signal.aborted) setBusy(false);
-		}
-	}, [enabled]);
-	useEffect(() => {
-		if (enabled) void refresh();
-		else { request.current?.abort(); setStatus(null); setBusy(false); }
-		return () => request.current?.abort();
-	}, [enabled, refresh]);
-
 	return <ExternalCliRow name="Claude Code" testid="claude-code-installation"
-		enabled={enabled} ready={loaded} switching={saving} onToggle={save}
-		status={busy ? "Checking…" : claudeCodeStatusLabel(status)} onCheck={refresh}
-		checkDisabled={busy || saving} checkTestid="claude-code-check-again" error={error} onRetry={read}>
-		<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install and authenticate Claude Code in your terminal, then select a Claude Code model here.</strong> LearnHarness starts it when needed—no background process required.</p>
-		<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version only—not authentication, model access, or quota. Claude Code controls billing. Requires v{CLAUDE_CODE_MINIMUM_VERSION}+. <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Setup ↗</a></p>
-		<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
-	</ExternalCliRow>;
+		enabled={enabled} disabled={!loaded || saving} onToggle={save} error={error} reload={read} />;
 }
