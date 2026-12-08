@@ -31,6 +31,7 @@ const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
 const { desktopAPIHeaders } = require("./desktop-api.cjs");
+const { parsePreferredDesktopPort, resolveDesktopPort } = require("./desktop-port.cjs");
 const { repointDesktopEntries } = require("./desktop-entry.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { randomBytes } = require("node:crypto");
@@ -706,10 +707,12 @@ async function main() {
 	nativeTheme.themeSource = themeSourceFor(appearance.mode);
 
 	// Dev mode: point at a running `next dev` server (LH_DEV_URL) — no
-	// spawn, no packaging, full HMR. The rest of this shell still applies
-	// (guards, menu, single instance).
+	// spawn, no packaging, full HMR. Packaged mode prefers a deterministic
+	// localhost port so renderer localStorage (side-thread placement, sidebar
+	// state, cached tails) persists across restarts, falling back to an
+	// ephemeral port only when occupied.
 	const devUrl = process.env.LH_DEV_URL;
-	const url = devUrl ?? `http://127.0.0.1:${await freePort()}`;
+	const url = devUrl ?? `http://127.0.0.1:${await resolveDesktopPort({ preferredPort: parsePreferredDesktopPort(process.env) })}`;
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
 		const ownedOrigin = new URL(url).origin;

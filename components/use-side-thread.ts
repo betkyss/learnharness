@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { serializeCitation, sideSegmentId, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
 import { useServerEvent, useServerResync } from "./server-events";
+import { readSavedSideThreadMode, writeSavedSideThreadMode } from "./side-thread-float";
 
 export type SideThreadAnchor = { kind: "range"; range: Range } | { kind: "element"; element: HTMLElement } | { kind: "composer" };
 export interface SidePassage { text: string; sourceMessageId: string; selector?: Omit<TextSelector, "text"> }
@@ -28,7 +29,7 @@ export interface SideThreadState {
 	failedQuestion?: string;
 }
 export type SideThreadAction =
-	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; thread?: SideChatThread }
+	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; thread?: SideChatThread; preferredMode?: "popover" | "panel" }
 	| { type: "snapshot"; thread: SideChatThread; answering?: boolean; text?: string }
 	| { type: "start"; threadId: string }
 	| { type: "accepted"; threadId: string }
@@ -43,7 +44,7 @@ export function sideThreadReducer(state: SideThreadState | null, action: SideThr
 		const threadId = action.thread?.id ?? `side_${action.segmentId}`;
 		if (state?.threadId === threadId) return { ...state, ...(action.passage ? { pendingPassage: action.passage } : {}) };
 		return { threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "",
-			mode: state?.mode ?? "popover", anchor: action.anchor, pendingPassage: action.passage };
+			mode: state?.mode ?? action.preferredMode ?? "popover", anchor: action.anchor, pendingPassage: action.passage };
 	}
 	if (!state) return state;
 	if (action.type === "mode") return { ...state, mode: action.mode };
@@ -156,7 +157,8 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		const segmentId = sideSegmentId(messagesRef.current, source);
 		if (!segmentId) return;
 		const thread = threadsRef.current.find((entry) => entry.anchor.messageId === segmentId);
-		dispatch({ type: "open", segmentId, anchor, passage, thread });
+		const preferredMode = readSavedSideThreadMode() ?? undefined;
+		dispatch({ type: "open", segmentId, anchor, passage, thread, preferredMode });
 		if (thread) attach(thread);
 		else { connection.current?.controller.abort(); connection.current = null; }
 	}, [attach]);
@@ -208,8 +210,14 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		if (current) void fetch(`/api/chats/${chatId}/side-chats/${current.threadId}/stop`, { method: "POST" }).catch(() => {});
 	}, [chatId]);
 	return { state, threads, open, close, ask, stop, draftFor, saveDraft, currentSegmentId: sideSegmentId(messages),
-		expand: () => dispatch({ type: "mode", mode: "panel" }),
-		float: () => dispatch({ type: "mode", mode: "popover" }),
+		expand: () => {
+			writeSavedSideThreadMode("panel");
+			dispatch({ type: "mode", mode: "panel" });
+		},
+		float: () => {
+			writeSavedSideThreadMode("popover");
+			dispatch({ type: "mode", mode: "popover" });
+		},
 		hasHistory: (sourceMessageId: string) => {
 			const segmentId = sideSegmentId(messages, sourceMessageId);
 			return threads.some((thread) => thread.anchor.messageId === segmentId && thread.messages.length > 0);

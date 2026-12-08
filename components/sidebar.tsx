@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { preloadCachedTranscript, SessionPending } from "./session-pending";
 import { CHAT_REVEAL_FALLBACK_MS, isRouteContentReadyForReveal } from "./chat-open-transition";
+import { clampScrollTop, readSidebarScrollTop, writeSidebarScrollTop } from "./sidebar-scroll-persistence";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
@@ -844,6 +845,50 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 		if (kbdId === null) return;
 		listRef.current?.querySelector(`[data-session-id="${CSS.escape(kbdId)}"]`)?.scrollIntoView({ block: "nearest" });
 	}, [kbdId]);
+
+	// Remember and restore the sidebar session-list scroll position across reloads.
+	const restoredScrollRef = useRef(false);
+	const queryTrimmed = query.trim();
+	const queryRef = useRef(queryTrimmed);
+	queryRef.current = queryTrimmed;
+	useEffect(() => {
+		const el = listRef.current;
+		if (!el) return;
+		let raf = 0;
+		const saveNow = () => {
+			if (queryRef.current) return;
+			writeSidebarScrollTop(el.scrollTop);
+		};
+		const onScroll = () => {
+			if (queryRef.current) return;
+			if (raf) return;
+			raf = window.requestAnimationFrame(() => {
+				raf = 0;
+				saveNow();
+			});
+		};
+		el.addEventListener("scroll", onScroll, { passive: true });
+		window.addEventListener("pagehide", saveNow);
+		return () => {
+			if (raf) window.cancelAnimationFrame(raf);
+			el.removeEventListener("scroll", onScroll);
+			window.removeEventListener("pagehide", saveNow);
+			saveNow();
+		};
+	}, []);
+	useEffect(() => {
+		if (restoredScrollRef.current || rows === null || queryTrimmed) return;
+		const el = listRef.current;
+		if (!el) return;
+		const saved = readSidebarScrollTop();
+		if (saved === null || saved === 0) {
+			restoredScrollRef.current = true;
+			return;
+		}
+		if (el.scrollHeight <= el.clientHeight && rows.length > 0) return;
+		restoredScrollRef.current = true;
+		el.scrollTop = clampScrollTop(saved, el.scrollHeight, el.clientHeight);
+	}, [rows, open, queryTrimmed, kindFilter]);
 
 	useEffect(() => {
 		if (!open) return;
