@@ -2,8 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeStatus, type UserSettings } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
-import { Button } from "@/components/ui/button";
-import { Toggle } from "./controls";
+import { ExternalCliRow } from "./external-cli-row";
 
 export function claudeCodeStatusLabel(status: ClaudeCodeStatus | null): string {
 	switch (status?.state) {
@@ -98,20 +97,12 @@ export function ClaudeCodeInstallationStatus() {
 		return () => request.current?.abort();
 	}, [enabled, refresh]);
 
-	return <div className="space-y-2" data-testid="claude-code-installation">
-		<div className="flex items-center gap-3">
-			<span className="font-ui text-sm text-foreground">Claude Code</span>
-			<Toggle label="Claude Code" checked={enabled} disabled={!loaded || saving} onChange={(next) => void save(next)} />
-		</div>
-		{error && <p role="alert" className="text-xs text-error">{error}</p>}
-		{enabled && <>
-			<div className="flex flex-wrap items-center gap-3">
-				<span role="status" className="text-xs text-muted-foreground">{busy ? "Checking…" : claudeCodeStatusLabel(status)}</span>
-				<Button type="button" size="xs" variant="outline" className="cursor-pointer max-md:min-h-9 max-md:px-3 disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="claude-code-check-again">Check again</Button>
-			</div>
-			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install and authenticate Claude Code in your terminal, then select a Claude Code model here.</strong> LearnHarness starts it when needed—no background process required.</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version only—not authentication, model access, or quota. Claude Code controls billing. Requires v{CLAUDE_CODE_MINIMUM_VERSION}+. <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Setup ↗</a></p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
-		</>}
-	</div>;
+	return <ExternalCliRow name="Claude Code" testid="claude-code-installation"
+		enabled={enabled} ready={loaded} switching={saving} onToggle={save}
+		status={busy ? "Checking…" : claudeCodeStatusLabel(status)} onCheck={refresh}
+		checkDisabled={busy || saving} checkTestid="claude-code-check-again" error={error} onRetry={read}>
+		<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install and authenticate Claude Code in your terminal, then select a Claude Code model here.</strong> LearnHarness starts it when needed—no background process required.</p>
+		<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version only—not authentication, model access, or quota. Claude Code controls billing. Requires v{CLAUDE_CODE_MINIMUM_VERSION}+. <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Setup ↗</a></p>
+		<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
+	</ExternalCliRow>;
 }
