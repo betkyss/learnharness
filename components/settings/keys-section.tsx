@@ -38,8 +38,7 @@ import {
 import { SettingsGroup } from "./controls.tsx";
 import { LoadingIndicator } from "@/components/braille-spinner";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
-import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
-import { AntigravityConnection } from "./antigravity-connection.tsx";
+import { ExternalCliConnections } from "./external-cli-connections";
 import { ProviderMenuList } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
@@ -618,8 +617,7 @@ export function KeysSection({
 			</SettingsGroup>
 
 			<SettingsGroup label="External CLI" testid="group-external-cli">
-				<ClaudeCodeInstallationStatus />
-				<AntigravityConnection />
+				<ExternalCliConnections />
 			</SettingsGroup>
 
 			{(["Dictation", "Search"] as const).map((label) => <SettingsGroup key={label} label={label} testid={label === "Dictation" ? "group-dictation" : "group-search"}>

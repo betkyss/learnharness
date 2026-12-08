@@ -54,7 +54,7 @@ import { type ProviderKeyInfo, CUSTOM_PROVIDER_INFO, CustomEndpointSetup } from 
 import { ProviderMenuList } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess, SubscriptionConnections } from "@/components/settings/subscription-connections";
-import { AntigravityConnection } from "@/components/settings/antigravity-connection";
+import { ExternalCliConnections } from "@/components/settings/external-cli-connections";
 import { populateLevel, supportedThinkingLevel, THINKING_LABEL } from "@/components/thinking-default";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 
@@ -227,7 +227,7 @@ export function SetupKeysBody({
 			<div className="mt-2 border-t border-border/60 pt-4"><h3 className="mb-3 font-ui text-xs text-muted-foreground">Subscriptions</h3><SubscriptionConnections setup /></div>
 			<div className="mt-2 border-t border-border/60 pt-4">
 				<h3 className="mb-3 font-ui text-xs text-muted-foreground">External CLI</h3>
-				<AntigravityConnection />
+				<ExternalCliConnections />
 			</div>
 </div><div className="flex shrink-0 justify-end gap-2 border-t px-6 py-3">{onCancel && <button type="button" onClick={onCancel} className="px-3 py-1.5 text-xs text-muted-foreground">Cancel</button>}{!isCustom && <>
 							<button

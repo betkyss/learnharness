@@ -6,6 +6,7 @@ import { useNotifyHub } from "@/components/server-events";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
+import { ExternalCliRow } from "./external-cli-row";
 
 const labels: Record<AntigravityStatus["state"], string> = {
 	disabled: "Disconnected", checking: "Checking connection…", connected: "Connected",
@@ -98,23 +99,16 @@ export function AntigravityConnection() {
 	}
 
 	const checking = busy === "connect" || busy === "refresh";
-	return <div className="space-y-2" data-testid="antigravity-connection">
-		<div className="flex flex-wrap items-center gap-3">
-			{status?.enabled ? <>
-				<span className="font-ui text-sm text-foreground">Antigravity</span>
-				<span role="status" className="text-xs text-muted-foreground">
-					{checking ? labels.checking : labels[status.state]}
-					{!checking && status.state === "connected" && ` · ${status.modelCount} Gemini model${status.modelCount === 1 ? "" : "s"}`}
-				</span>
-				{status.state === "auth_required" && <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "login" })}>Sign in with Google</Button>}
-				{status.state === "signing_in"
-					? <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "cancel" })}>Cancel sign-in</Button>
-					: <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "refresh" })}>Check again</Button>}
-				<Button type="button" size="xs" variant="ghost" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "disconnect" })}>Disconnect</Button>
-			</> : <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!status || !!busy} onClick={() => void send({ op: "connect" })}>
-				{checking ? "Checking Antigravity…" : "Connect Antigravity"}
-			</Button>}
-		</div>
+	const label = checking || status?.state === "checking" ? "Checking…" : status?.state === "connected"
+		? `Connected · ${status.modelCount} Gemini model${status.modelCount === 1 ? "" : "s"}`
+		: status ? labels[status.state] : "";
+	return <ExternalCliRow name="Antigravity" testid="antigravity-connection"
+		enabled={status?.enabled === true} ready={!!status && !busy} switching={busy === "connect" || busy === "disconnect"} onToggle={enabled => void send({ op: enabled ? "connect" : "disconnect" })}
+		status={label} onCheck={status?.state === "signing_in" ? undefined : () => void send({ op: "refresh" })}
+		checkDisabled={!!busy} error={error} onRetry={read} actions={<>
+			{status?.state === "auth_required" && <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "login" })}>Sign in with Google</Button>}
+			{status?.state === "signing_in" && <Button type="button" size="xs" variant="outline" className={buttonStyle} disabled={!!busy} onClick={() => void send({ op: "cancel" })}>Cancel sign-in</Button>}
+		</>}>
 		{status?.state === "cli_missing" && <p className="text-xs text-muted-foreground">
 			Install Antigravity CLI on the machine running LearnHarness, then select Check again.{" "}
 			<a href="https://antigravity.google/docs/getting-started/" target="_blank" rel="noreferrer" className="underline">Installation guide</a>
@@ -135,8 +129,5 @@ export function AntigravityConnection() {
 			<Toggle label="Allow Antigravity background use" checked={status.allowBackgroundUse} disabled={!!busy} onChange={enabled => void send({ op: "consent", enabled })} />
 			<span>Allow background use <span className="block text-muted-foreground">Helper agents and automatic follow-ups can use your Antigravity quota.</span></span>
 		</div>}
-		{error && <p role="alert" className="text-xs text-error">
-			{error} <button type="button" className="underline" disabled={!!busy} onClick={() => void read()}>Retry</button>
-		</p>}
-	</div>;
+	</ExternalCliRow>;
 }
