@@ -3,7 +3,8 @@
 import { startTransition, useOptimistic, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { SessionPending } from "./session-pending";
+import { preloadCachedTranscript, SessionPending } from "./session-pending";
+import { CHAT_REVEAL_FALLBACK_MS, isRouteContentReadyForReveal } from "./chat-open-transition";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
@@ -1513,13 +1514,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	const [arrival, setArrival] = useState<ChatListItem | null>(null);
 	const routeContent = useRef<HTMLDivElement>(null);
 	const preview = destination ?? (arrival && pathname === `/chat/${encodeURIComponent(arrival.id)}` ? arrival : null);
-	// The URL can commit a frame before Next inserts the destination content.
-	// Keep the same preview through that empty interval, including on slower phones.
+	// Warm the lazy CachedTranscript module whenever the sidebar is open so
+	// tapping a cached session never flashes a Suspense loading fallback.
+	useEffect(() => {
+		if (open) preloadCachedTranscript();
+	}, [open]);
+	// Keep the single SessionPending overlay mounted continuously across the URL
+	// commit, Next's loading.tsx handoff, and Chat's pre-paint bottom-scroll &
+	// dock measurement so opening a session never flashes intermediate states.
 	useLayoutEffect(() => {
 		const root = routeContent.current;
 		if (!arrival || destination || !root) return;
 		const reveal = () => {
-			if (!preview || root.querySelector(":scope > :not(script, style, link, template, [hidden])")) {
+			if (!preview || isRouteContentReadyForReveal(root, arrival.id)) {
 				setArrival(null);
 				return true;
 			}
@@ -1527,10 +1534,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 		};
 		if (reveal()) return;
 		const observer = new MutationObserver(reveal);
-		observer.observe(root, { childList: true, attributes: true, subtree: true, attributeFilter: ["hidden"] });
-		return () => observer.disconnect();
+		observer.observe(root, {
+			childList: true,
+			attributes: true,
+			subtree: true,
+			attributeFilter: ["hidden", "data-chat-ready", "data-chat-id"],
+		});
+		const fallback = window.setTimeout(() => {
+			// If Next.js is still actively streaming loading.tsx, stay covered
+			// until the route resolves; otherwise fail open cleanly.
+			const stillLoadingRoute = Boolean(
+				root.querySelector('[data-testid="chat-route-loading"]') &&
+				!root.querySelector("[data-chat-ready]"),
+			);
+			if (!stillLoadingRoute) setArrival(null);
+		}, CHAT_REVEAL_FALLBACK_MS);
+		return () => {
+			window.clearTimeout(fallback);
+			observer.disconnect();
+		};
 	}, [arrival, destination, preview]);
 	const openSession = (chat: ChatListItem) => {
+		preloadCachedTranscript();
 		const href = `/chat/${encodeURIComponent(chat.id)}`;
 		startTransition(() => {
 			const next = pathname === href ? null : chat;

@@ -1603,3 +1603,43 @@ html:not(.lh-electron) .lh-floating-header {
 [data-side-scroll] {
 	overflow-anchor: none;
 }
+
+/* Native-feeling session-open choreography:
+   - Loading body delays its fade-in slightly (60ms) so fast transitions never
+     flash a spinner, while slower fetches settle into a calm loading state.
+   - Once Chat snaps to the bottom and measures its dock before first paint,
+     the transcript glides gently upward into view with no lingering transform. */
+@keyframes lh-session-loading-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+@keyframes lh-chat-reveal {
+	from {
+		opacity: 0;
+		transform: translate3d(0, 10px, 0);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+.lh-session-loading-body {
+	animation: lh-session-loading-in 160ms ease-out 60ms backwards;
+}
+
+.lh-chat-reveal {
+	animation: lh-chat-reveal 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.lh-session-loading-body,
+	.lh-chat-reveal {
+		animation: none;
+	}
+}
