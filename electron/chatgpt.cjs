@@ -40,6 +40,7 @@ const planScopes = (tokens) => !!tokens?.accessToken && SCOPES.every((scope) => 
 /** Reject the entire credential record when its schema is invalid. */
 function validateState(state) {
 	if (!state || state.version !== 1 || !nonempty(state.hostId) || !Array.isArray(state.registrations) || !(state.activeId === null || nonempty(state.activeId))) throw fail("storage");
+	for (const key of ["sessionRevision", "backgroundRevocation"]) if (Object.hasOwn(state, key) && !nonempty(state[key])) throw fail("storage");
 	if (Object.hasOwn(state, "allowBackgroundUse") && typeof state.allowBackgroundUse !== "boolean") throw fail("storage");
 	const ids = new Set(); const clients = new Set();
 	for (const r of state.registrations) {
@@ -57,6 +58,35 @@ function validateState(state) {
 /** Private, unencrypted JSON outside learning data. No OS credential-store access. */
 function fileStore(file) {
 	return {
+		// Single refresh/write owner per profile, including across Electron and
+		// standalone Node processes. SQLite holds only the kernel lock (no data,
+		// no credential copies). A killed process releases it; never steal a
+		// live lock based on a timeout or unlink its inode.
+		async exclusive(work) {
+			let db;
+			try {
+				const lock = `${file}.lock.sqlite`;
+				await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+				// Resolve in the Node runtime: Turbopack does not yet externalize node:sqlite.
+				const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+				db = new DatabaseSync(lock);
+				const deadline = Date.now() + 40000;
+				for (;;) {
+					try { db.exec("BEGIN IMMEDIATE"); break; }
+					catch (err) {
+						if (err.errcode !== 5 || Date.now() >= deadline) throw err;
+						await new Promise(resolve => setTimeout(resolve, 30));
+					}
+				}
+			} catch { db?.close(); throw fail("storage"); }
+			try { return await work(); } finally { db.close(); }
+		},
+		watch(change) {
+			// Atomic replacement is expected. Watch the pathname, not the inode.
+			const { watchFile, unwatchFile } = require("node:fs");
+			watchFile(file, { persistent: false, interval: 500 }, change);
+			return () => unwatchFile(file, change);
+		},
 		async read() {
 			try {
 				return validateState(JSON.parse(await fs.readFile(file, "utf8")));
@@ -103,6 +133,8 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 	let state;
 	let init;
 	let queue = Promise.resolve();
+	let unwatch;
+	let watchQueued = false;
 	let epoch = 0;
 	let revision = 0;
 	let authorityRevision = 0;
@@ -121,7 +153,12 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 	let transportAbort = new AbortController();
 	let backgroundAbort = new AbortController();
 	const serial = (fn) => {
-		const next = queue.then(fn, fn);
+		const run = store.exclusive ? () => store.exclusive(async () => {
+			if (closed) throw fail("disconnected");
+			await syncProfile();
+			return fn();
+		}) : fn;
+		const next = queue.then(run, run);
 		queue = next.catch(() => {});
 		return next;
 	};
@@ -158,8 +195,50 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 		catalogError = null;
 		notify("all");
 	}
+	// The JSON is authoritative. Re-read it *after* obtaining exclusivity,
+	// before deriving a mutation or contacting the provider with a refresh
+	// token. A watcher is only for prompt UI/stream invalidation, never for
+	// correctness of a lease. Both processes keep their existing IPC boundary.
+	async function syncProfile() {
+		let next;
+		try {
+			next = await store.read();
+			if (!next) {
+				if (state) throw fail("storage");
+				next = { version: 1, hostId: `urn:uuid:${crypto.randomUUID()}`, activeId: null, registrations: [] };
+				await store.write(next);
+			}
+		} catch (err) { denyStorage(err); throw err; }
+		const before = state;
+		state = next;
+		if (before) {
+			const identityChanged = before.hostId !== next.hostId || before.activeId !== next.activeId || before.sessionRevision !== next.sessionRevision;
+			const consentChanged = before.allowBackgroundUse !== next.allowBackgroundUse;
+			if (identityChanged) {
+				pending?.cancel(); retryRegistration = undefined;
+				stop();
+				suspended = false; lastError = null;
+				notify();
+			} else if (before.backgroundRevocation !== next.backgroundRevocation || (consentChanged && next.allowBackgroundUse === false)) stop(true);
+			else if (consentChanged) notify();
+		}
+		if (!unwatch && !closed) unwatch = store.watch(() => {
+			if (closed || watchQueued) return;
+			watchQueued = true;
+			// Coalesce queued reads, not changes that arrive during a read.
+			void serialWatchRead();
+		});
+	}
+	async function serialWatchRead() {
+		const run = async () => {
+			watchQueued = false;
+			if (!closed) await store.exclusive(async () => { if (!closed) await syncProfile(); });
+		};
+		queue = queue.then(run, run).catch(() => {});
+	}
 	async function ready() {
 		if (closed) throw fail("disconnected");
+		if (store.exclusive) return serial(() => {});
 		if (!init) init = (async () => {
 			const loaded = await store.read();
 			state = loaded ? validateState(loaded) : null;
@@ -174,7 +253,9 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 	function denyStorage(err) {
 		if (!storageDenied) { storageDenied = true; lastError = publicError(err); stop(); }
 	}
-	async function save(next) {
+	async function save(next, identityChanged = false) {
+		// The durable generation also detects A → B → A between two reads.
+		if (store.exclusive && identityChanged) next.sessionRevision = crypto.randomUUID();
 		try { validateState(next); await store.write(next); } catch (err) {
 			// A rotated token may already have invalidated its predecessor. Fail closed.
 			denyStorage(err);
@@ -332,9 +413,9 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 						next.registrations = next.registrations.filter((r) => r.id !== record.id).concat(record);
 						next.activeId = record.id;
 						const previous = structuredClone(state);
-						await save(next); // Active identity changes only AFTER validation and durable persistence.
+						await save(next, true); // Active identity changes only AFTER validation and durable persistence.
 						if (closed || abort.signal.aborted || epoch !== attemptEpoch) {
-							await save(previous);
+							await save(previous, true);
 							throw fail("cancelled");
 						}
 						stop();
@@ -388,7 +469,7 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 						const next = structuredClone(state);
 						delete next.registrations.find((r) => r.id === account.id).tokens;
 						next.activeId = null;
-						await save(next);
+						await save(next, true);
 						stop();
 						notify();
 					}
@@ -406,7 +487,7 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 					const record = restricted.registrations.find((r) => r.id === account.id);
 					record.reconnectRequired = true;
 					if (nonempty(body.refresh_token)) record.tokens.refreshToken = body.refresh_token;
-					await save(restricted);
+					await save(restricted, true);
 					lastError = publicError(fail("identity")); notify();
 					throw err;
 				}
@@ -473,8 +554,8 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 		await ready();
 		return serial(async () => {
 			const account = state.registrations.find((r) => r.id === id);
-			if (!account?.tokens) throw fail("disconnected");
-			await save({ ...state, activeId: id });
+			if (!account?.tokens || epoch !== selectionIntent || closed || paused || storageDenied) throw fail("disconnected");
+			await save({ ...state, activeId: id }, true);
 			if (epoch !== selectionIntent || closed || paused || storageDenied) throw fail("disconnected");
 			suspended = false;
 			lastError = null;
@@ -490,8 +571,9 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 		if (!enabled) stop(true); // Revoke all ChatGPT background streams only.
 		await ready();
 		return serial(async () => {
-			await save({ ...structuredClone(state), allowBackgroundUse: enabled });
-			if (backgroundIntent === intent && enabled) backgroundIntent = undefined;
+			await save({ ...structuredClone(state), allowBackgroundUse: enabled,
+				...(store.exclusive && !enabled ? { backgroundRevocation: crypto.randomUUID() } : {}) });
+			if (backgroundIntent === intent) backgroundIntent = undefined;
 			notify();
 			return snapshot();
 		});
@@ -534,7 +616,7 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 			const next = structuredClone(state);
 			next.registrations = next.registrations.filter((r) => !sameAccount(r, target));
 			if (activeGroup) next.activeId = null; // Never silently select another account.
-			await save(next);
+			await save(next, true);
 			if (members.some((r) => r.clientId === retryRegistration?.clientId)) retryRegistration = undefined;
 			if (stopped && !closed && epoch === disconnectEpoch) suspended = false;
 			lastError = revoked ? null : REVOCATION_WARNING;
@@ -554,14 +636,14 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 			delete next.registrations.find((r) => r.id === id).tokens;
 			if (next.activeId === id) next.activeId = null;
 			const logoutEpoch = epoch;
-			await save(next);
+			await save(next, true);
 			if (!closed && epoch === logoutEpoch) suspended = false;
 			lastError = revoked ? null : REVOCATION_WARNING;
 			notify();
 			return snapshot();
 		});
 	}
-	function close() { closed = true; pending?.cancel(); stop(); }
+	function close() { closed = true; unwatch?.(); pending?.cancel(); stop(); }
 	function pause() { paused = true; pending?.cancel(); stop(); notify(); }
 	function resume() { paused = false; if (!storageDenied) suspended = false; notify(); }
 	return { status, login, cancelLogin, lease, models, select, consent, disconnect, logout, close, pause, resume, stamp };

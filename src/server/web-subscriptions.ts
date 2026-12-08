@@ -1,6 +1,7 @@
 /** Persistent Node web/dev owner. Never imported by client code. Desktop keeps
  * its existing main-process owner; a broken desktop IPC channel cannot fall
- * back to these files. One server process must own each configured auth dir. */
+ * back to these files. ChatGPT serializes access with other processes using the
+ * same local profile; native subscriptions still require one owner. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
