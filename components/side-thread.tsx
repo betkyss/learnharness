@@ -15,7 +15,7 @@ import { HostDialog } from "./host-dialog";
 import { shouldCommitSheetDismiss } from "./mobile-session-sheet";
 import { attachOrientationScrollGuard } from "./scroll-anchor";
 import { isMobileSheetViewport } from "./use-narrow-viewport";
-import { fitResizableSideThreadFrame, parseSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_FRAME_KEY, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
+import { fitResizableSideThreadFrame, placeSideThread, readSavedSideThreadFrame, resizeSideThread, writeSavedSideThreadFrame, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
 import type { SelectionAction } from "./selection-toolbar";
 import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -500,11 +500,25 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 	// Keep the preference separate from the fitted frame: a temporary small
 	// window or zoom change must not permanently move or shrink the panel.
 	const preferredFrame = useRef<SideThreadFrame | null>(null);
+	const dirtyFrame = useRef(false);
 	const stateRef = useRef(state); stateRef.current = state;
-	useLayoutEffect(() => {
-		try { preferredFrame.current ??= parseSideThreadFrame(localStorage.getItem(SIDE_THREAD_FRAME_KEY)); }
-		catch { /* The position still survives viewport changes when storage is disabled. */ }
+	const flushSavedFrame = useCallback(() => {
+		if (!dirtyFrame.current || !preferredFrame.current) return;
+		dirtyFrame.current = false;
+		writeSavedSideThreadFrame(preferredFrame.current);
 	}, []);
+	useLayoutEffect(() => {
+		preferredFrame.current ??= readSavedSideThreadFrame();
+	}, []);
+	useEffect(() => {
+		window.addEventListener("pagehide", flushSavedFrame);
+		window.addEventListener("beforeunload", flushSavedFrame);
+		return () => {
+			window.removeEventListener("pagehide", flushSavedFrame);
+			window.removeEventListener("beforeunload", flushSavedFrame);
+			flushSavedFrame();
+		};
+	}, [flushSavedFrame]);
 	useLayoutEffect(() => {
 		let raf = 0;
 		const place = () => {
@@ -540,26 +554,34 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 	const track = (event: React.PointerEvent<HTMLElement>, nextFrame: (event: PointerEvent) => SideThreadFrame) => {
 		const handle = event.currentTarget;
 		const id = event.pointerId;
-		let changed = false;
-		handle.setPointerCapture(id);
+		let finished = false;
+		try { handle.setPointerCapture(id); } catch { /* Synthetic / touch pointers without capture still track on window. */ }
 		const move = (event: PointerEvent) => {
 			if (event.pointerId !== id) return;
-			changed = true;
 			const next = nextFrame(event);
 			preferredFrame.current = next;
+			dirtyFrame.current = true;
 			setFrame(next);
 		};
 		const end = (event: PointerEvent) => {
-			if (event.pointerId !== id) return;
+			if (event.pointerId !== id || finished) return;
+			finished = true;
 			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", end);
+			handle.removeEventListener("pointercancel", end);
 			handle.removeEventListener("lostpointercapture", end);
-			if (changed) {
-				try { localStorage.setItem(SIDE_THREAD_FRAME_KEY, JSON.stringify(preferredFrame.current)); }
-				catch { /* Storage is optional. */ }
-			}
+			window.removeEventListener("pointermove", move);
+			window.removeEventListener("pointerup", end);
+			window.removeEventListener("pointercancel", end);
+			flushSavedFrame();
 		};
 		handle.addEventListener("pointermove", move);
+		handle.addEventListener("pointerup", end);
+		handle.addEventListener("pointercancel", end);
 		handle.addEventListener("lostpointercapture", end);
+		window.addEventListener("pointermove", move);
+		window.addEventListener("pointerup", end);
+		window.addEventListener("pointercancel", end);
 	};
 	const currentFrame = (): SideThreadFrame => { const rect = boxRef.current!.getBoundingClientRect(); return { x: rect.left, y: rect.top, width: rect.width, height: rect.height }; };
 	const startDrag = (event: React.PointerEvent<HTMLElement>) => {
