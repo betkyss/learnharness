@@ -136,6 +136,7 @@ export function MenuShell({
 	onClose,
 	ownerId,
 	pending,
+	highlightOptions = true,
 }: {
 	anchorRef?: RefObject<HTMLElement | null>;
 	anchorTestid?: string;
@@ -154,6 +155,9 @@ export function MenuShell({
 	ownerId?: string;
 	/** Option buttons may be disabled temporarily while their value saves. */
 	pending?: boolean;
+	/** General content popovers (e.g. quotation cards) use the shell's
+	 * placement but must not inherit dropdown option styling. */
+	highlightOptions?: boolean;
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
 	const rememberFocus = useMenuSaveFocus(pending);
@@ -270,6 +274,7 @@ export function MenuShell({
 				ref={menuRef}
 				data-testid={testid}
 				data-lh-menu=""
+				data-lh-menu-options={highlightOptions ? "" : undefined}
 				style={{ position: "fixed", left: 0, top: 0, visibility: "hidden", maxWidth: "calc(100vw - 16px)" }}
 				className={menuClass}
 			>
@@ -283,6 +288,7 @@ export function MenuShell({
 			ref={menuRef}
 			data-testid={testid}
 			data-lh-menu=""
+			data-lh-menu-options={highlightOptions ? "" : undefined}
 			tabIndex={-1}
 			onFocusCapture={pending === undefined ? undefined : rememberFocus}
 			onKeyDown={onBodyKeyDown}

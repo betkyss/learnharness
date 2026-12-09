@@ -52,6 +52,7 @@ import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
 import { parseQuestionInput } from "./tool-parts.ts";
 import { quizDraftTextParts, settledDraftTextState, withoutQuizDraft } from "./quiz-draft.ts";
 import { expandCitationsForModel } from "./citations.ts";
+import { randomHex } from "./random-id.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
 
 /** The hard-invariant wording for an aborted turn's unanswered calls —
@@ -373,9 +374,7 @@ export function failedOutputCallIds(messages: readonly LhMessage[]): ReadonlySet
 
 /** The app-wide message id shape (same as the UIMessage-era mint). */
 export function newMessageId(): string {
-	// The client also creates optimistic messages on a phone's LAN HTTP origin.
-	const random = crypto.getRandomValues(new Uint32Array(1))[0]!;
-	return `msg_${Date.now().toString(36)}_${random.toString(16).padStart(8, "0")}`;
+	return `msg_${Date.now().toString(36)}_${randomHex(4)}`;
 }
 
 // ─── constructors (the input-event → native append mapping lives in
@@ -462,7 +461,7 @@ export function newPlanBlockMessage(
 	block: unknown,
 ): LhMarkerMessage {
 	return {
-		id: `pb_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
+		id: `pb_${Date.now().toString(36)}_${randomHex(4)}`,
 		role: "custom",
 		customType: "plan-block",
 		content: "",

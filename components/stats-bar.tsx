@@ -1,13 +1,14 @@
 "use client";
 
 import { ShortControls } from "@/components/short-controls";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
-import { MenuShell } from "@/components/menu-shell";
 import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model-picker";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
+import { useInteractionLayers } from "@/components/interaction-layers";
 
 export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
 	const numerator = tokens === null ? "?" : formatTokens(tokens);
@@ -55,6 +56,7 @@ export function StatsBar({
 	onModelChange,
 	onOpenDetail,
 	shortControls,
+	portalHostRef,
 }: {
 	turns: TurnUsage[];
 	shortControls?: ReactNode;
@@ -70,6 +72,9 @@ export function StatsBar({
 	onModelChange?: (model: string | undefined) => void;
 	/** Lazy per-turn refresh when opening the stats popover after a compact tail read. */
 	onOpenDetail?: () => void;
+	/** In a session, the unclipped page body keeps the panel in the same
+	 * paint and interaction stratum as the dock and newer session views. */
+	portalHostRef?: RefObject<HTMLElement | null>;
 	/** The dictation strip (STT wave, 2026-09-17): the row's middle is dead
 	 *  space between the session data and the model control — the mic
 	 *  button lives there, and while recording the meter unfurls to fill
@@ -89,7 +94,11 @@ export function StatsBar({
 	// Same dropdown discipline as the model control (owner, df4433f treatment,
 	// stats round 1): close on any pointerdown outside the bar or on Escape.
 	const barRef = useRef<HTMLDivElement>(null);
-	usePopoverDismiss(barRef, open && !!(chatId || turns.length), () => setOpen(false), { panelTestid: "stats-detail" });
+	const panelRef = useRef<HTMLDivElement>(null);
+	const controller = useInteractionLayers();
+	const popupLayer = usePopoverDismiss(barRef, open && !!(chatId || turns.length), () => setOpen(false), { layerRootRef: panelRef, insideRef: panelRef });
+	const anchorName = `--lh-stats-${popupLayer.id.replace(/[^a-zA-Z0-9-]/g, "")}`;
+	const portal = open ? (portalHostRef ? portalHostRef.current : controller.getPortalContainer(barRef.current)) : null;
 	// The picker reports its effective selection. CLI windows are session-
 	// scoped; unknown metadata always means usage-only, never a guessed maximum.
 	const { catalog } = useModelCatalog();
@@ -139,7 +148,7 @@ export function StatsBar({
 			{/* The left side: the session-data summary — only once a session
 			    exists (turns). Pre-chat renders nothing (see the header). */}
 			{(chatId || turns.length > 0) && (
-			<div ref={barRef} className="relative">
+			<div ref={barRef} style={{ anchorName }}>
 				{/* No tooltip — the numbers describe themselves and the popover
 			    speaks on click (owner, subtlety round 2026-09-25). */}
 			<button
@@ -161,10 +170,12 @@ export function StatsBar({
 				<span aria-hidden>·</span>
 				<span data-testid="stats-cost">{costLabel}</span>
 			</button>
-				{open && (
-					<MenuShell anchorRef={barRef} preferredSide="up" align="left"
-						testid="stats-detail" onClose={() => { setOpen(false); return "closed"; }}
-						menuClass="w-72 rounded-xl border lh-menu-surface p-3 text-xs shadow-xl"
+				{portal && createPortal(
+					<div
+						ref={panelRef}
+						data-testid="stats-detail"
+						style={{ positionAnchor: anchorName, zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
+						className="lh-stats-detail lh-menu-surface mb-1.5 rounded-xl border p-3 text-xs text-muted-foreground shadow-xl"
 					>
 						<div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 							Session stats
@@ -220,7 +231,8 @@ export function StatsBar({
 								</ul>
 							</>
 						)}
-					</MenuShell>
+					</div>,
+					portal,
 				)}
 			</div>
 			)}

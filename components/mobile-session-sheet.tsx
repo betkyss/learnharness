@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Hint } from "./ui/hint";
 import { LoadingIndicator } from "./braille-spinner";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SparklesIcon, XIcon } from "lucide-react";
@@ -377,6 +377,7 @@ export function MobileSessionControl({
 	pricing,
 	onModelChange,
 	onOpenDetail,
+	statsPortalHostRef: _statsPortalHostRef,
 	children,
 }: {
 	children?: React.ReactNode;
@@ -388,6 +389,7 @@ export function MobileSessionControl({
 	pricing?: SessionPricing;
 	onModelChange?: (model: string | undefined) => void;
 	onOpenDetail?: () => void;
+	statsPortalHostRef?: RefObject<HTMLElement | null>;
 }) {
 	const narrow = useNarrowViewport();
 	const [open, setOpen] = useState(false);

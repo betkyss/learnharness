@@ -17,7 +17,7 @@
 
 import { useSyncExternalStore } from "react";
 import { activeProblemOf, pendingPluginQuestionOf, pendingQuestionOf } from "@/src/core";
-import type { ChatListItem, ChatSettings, LhMessage, Phase3, PlanTree, SessionPricing, SourceDirectory, UserSettings } from "@/src/core";
+import type { ChatListItem, ChatSettings, DictationEngineId, LhMessage, Phase3, PlanTree, SessionPricing, SourceDirectory, UserSettings } from "@/src/core";
 
 const STORAGE_PREFIX = "lh:swr:v1:";
 const MAX_STORAGE_ENTRY_CHARS = 192_000;
@@ -293,6 +293,7 @@ export function useCachedSourceDirectory() {
 export interface SettingsApiPayload {
 	settings: UserSettings | null;
 	fileAccessError?: string | null;
+	dictationEngine?: DictationEngineId | null;
 }
 
 /** Shared deduplicated GET /api/settings reader used across Settings, ModelPicker, Dictation & CoverageRing. */
@@ -300,7 +301,7 @@ export function fetchSettingsSwr(options?: { force?: boolean; freshMs?: number }
 	return fetchSwr<SettingsApiPayload>(
 		SWR_KEYS.settings,
 		async () => {
-			const res = await fetch("/api/settings");
+			const res = await fetch("/api/settings", options?.force ? { cache: "no-store" } : undefined);
 			if (!res.ok) throw new Error(`status ${res.status}`);
 			return (await res.json()) as SettingsApiPayload;
 		},

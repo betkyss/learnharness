@@ -32,18 +32,20 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 		this.count = 0;
 		this.bucketSum = 0;
 		this.bucketFill = 0;
+		this.finished = false;
 		this.port.onmessage = (event) => {
-			if (event && event.data && event.data.type === "flush") {
-				this.flush();
-			}
+			if (event.data?.type !== "flush" || this.finished) return;
+			this.finished = true;
+			this.flush();
+			this.port.postMessage({ type: "flushed" });
 		};
 	}
 
 	pushSample(sample) {
 		const s = Math.max(-1, Math.min(1, sample));
-		this.frame[this.count++] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+		this.frame[this.count++] = s < 0 ? s * 0x8000 : s * 0x7fff;
 		if (this.count === this.frame.length) {
-			this.port.postMessage({ type: "audio", buffer: this.frame.buffer }, [this.frame.buffer]);
+			this.port.postMessage({ type: "audio", buffer: this.frame }, [this.frame.buffer]);
 			this.frame = new Int16Array(2048);
 			this.count = 0;
 		}
@@ -58,11 +60,12 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 		if (this.count > 0) {
 			const tail = this.frame.slice(0, this.count);
 			this.count = 0;
-			this.port.postMessage({ type: "audio", buffer: tail.buffer }, [tail.buffer]);
+			this.port.postMessage({ type: "audio", buffer: tail }, [tail.buffer]);
 		}
 	}
 
 	process(inputs) {
+		if (this.finished) return false;
 		const channel = inputs[0] && inputs[0][0];
 		if (!channel || channel.length === 0) return true; // no input yet — stay alive
 
