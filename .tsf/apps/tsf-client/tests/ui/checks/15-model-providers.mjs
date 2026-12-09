@@ -14,7 +14,19 @@ export async function run(t) {
     if (!providersText?.includes("OpenAI Codex") || !providersText?.includes("Google Antigravity")) fails.push("Providers card missing Codex or Antigravity");
     if (/[|·]/.test(providersText ?? "")) fails.push("Providers card uses forbidden separator | or ·");
     const openrouterRow = p.locator(".provider-row", { hasText: "OpenRouter" });
-    if (await openrouterRow.getByRole("button", { name: "Refresh" }).count()) fails.push("OpenRouter row must not show a Refresh button");
+    if (await openrouterRow.count()) fails.push("Disconnected OpenRouter should not appear in Providers list");
+
+    // Add OpenRouter on demand via Add provider, verify no Refresh button, then remove its key so it hides again.
+    await p.getByRole("button", { name: "Add provider" }).click();
+    await p.getByRole("tab", { name: "OpenRouter" }).click();
+    await p.getByLabel("OpenRouter API key", { exact: true }).fill("sk-or-ui-test-1234");
+    await p.locator(".provider-form button[type='submit']").click();
+    await openrouterRow.waitFor();
+    if (await openrouterRow.getByRole("button", { name: "Refresh models" }).count())
+      fails.push("OpenRouter row must not show a Refresh button");
+    await openrouterRow.getByRole("button", { name: "Actions for OpenRouter" }).click();
+    await openrouterRow.getByRole("menuitem", { name: "Remove key" }).click();
+    await p.waitForFunction(() => !document.querySelector(".provider-list")?.textContent?.includes("OpenRouter"));
 
     // Add, edit, key-manage and delete a relay provider through the UI without ever leaking the secret.
     const secretToken = "sk-ui-relay-secret-9999";
@@ -38,16 +50,19 @@ export async function run(t) {
     if (JSON.stringify(afterAddSettings).includes(secretToken)) fails.push("Secret token leaked into settings.json");
 
     // Remove stored key, then edit to use an env variable, then delete the relay.
-    await relayRow.getByRole("button", { name: "Remove key" }).click();
+    await relayRow.getByRole("button", { name: "Actions for My Test Relay" }).click();
+    await relayRow.getByRole("menuitem", { name: "Remove key" }).click();
     await p.waitForFunction(() => !document.querySelector(".provider-list")?.textContent?.includes("Key saved"));
-    await relayRow.getByRole("button", { name: "Edit My Test Relay" }).click();
+    await relayRow.getByRole("button", { name: "Actions for My Test Relay" }).click();
+    await relayRow.getByRole("menuitem", { name: "Edit My Test Relay" }).click();
     await p.getByLabel("Provider name", { exact: true }).fill("Renamed Relay");
     await p.getByLabel("API key or env variable", { exact: true }).fill("MY_RELAY_KEY");
     await p.locator(".provider-form button[type='submit']").click();
     const renamedRow = p.locator(".provider-row", { hasText: "Renamed Relay" });
     await renamedRow.waitFor();
     if (!((await renamedRow.textContent()) ?? "").includes("MY_RELAY_KEY")) fails.push("Edited relay did not show env variable");
-    await renamedRow.getByRole("button", { name: "Delete Renamed Relay" }).click();
+    await renamedRow.getByRole("button", { name: "Actions for Renamed Relay" }).click();
+    await renamedRow.getByRole("menuitem", { name: "Delete Renamed Relay" }).click();
     await p.waitForFunction(() => !document.querySelector(".provider-list")?.textContent?.includes("Renamed Relay"));
     await toggle.click();
     const model = p.getByLabel("Model for A", { exact: true });

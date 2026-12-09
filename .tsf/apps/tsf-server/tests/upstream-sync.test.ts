@@ -230,8 +230,8 @@ test("upstream auto-deploy enforces upstream-only + ancestor guardrails and noti
 
     await f.factory.telegram.notifyAskApproval(up.id);
     const questionMsg = tg.sent.at(-1)!;
-    assert.match(questionMsg.text, /Нужны ответы по слиянию/);
-    assert.deepEqual(questionMsg.buttons, [[{ text: "Ответить", data: `gate:${up.id}:needs` }]]);
+    assert.match(questionMsg.text, /Ждёт ответа:/);
+    assert.deepEqual(questionMsg.buttons, [[{ text: "Answer questions", data: `gate:${up.id}:needs` }]]);
 
     // Attempting approve callback on a question gate is safely refused.
     tg.pushCallback(OWNER, `gate:${up.id}:approve`);
@@ -239,15 +239,16 @@ test("upstream auto-deploy enforces upstream-only + ancestor guardrails and noti
     assert.match(tg.sent.at(-1)!.text, /ждёт твоих ответов, а не апрува/);
     assert.equal(mergeCalls, 0);
 
-    // Clicking "Ответить" then sending answers resumes the ticket to in_progress.
+    // Clicking "Answer questions" then sending answers returns the ticket to Queue with status "answered".
     tg.pushCallback(OWNER, `gate:${up.id}:needs`);
     await f.factory.telegram.pollOnce();
     assert.match(tg.sent.at(-1)!.text, /Пришли ответы по тикету/);
     tg.pushMessage(OWNER, "Q1: да, берём upstream.");
     await f.factory.telegram.pollOnce();
-    assert.match(tg.sent.at(-1)!.text, /Передал твои ответы агенту/);
+    assert.match(tg.sent.at(-1)!.text, /Ответы отправлены по тикету/);
     const resumed = f.factory.tickets.get(up.id)!;
-    assert.equal(resumed.status, "in_progress");
+    assert.equal(resumed.status, "queue");
+    assert.equal(resumed.gate?.status, "answered");
     assert.equal(resumed.gate?.note, "Q1: да, берём upstream.");
 
     // 4. Verified upstream-sync ticket auto-merges, deploys to MacBook, closes ticket, and notifies Telegram.

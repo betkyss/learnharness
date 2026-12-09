@@ -4,6 +4,9 @@ import {
   DEFAULT_STACK,
   DEFAULT_TOOL_SUMMARY,
   GRADES,
+  TICKET_STATUS_LABELS,
+  formatGateAnswers,
+  formatGateQuestions,
   gradeOf,
   isActionableTicket,
   isModelProvider,
@@ -102,11 +105,50 @@ test("cron and page inputs render with their source, not the wrapper the model s
   assert.equal(items.length, 3);
   assert.deepEqual(items[1], { kind: "user", id: 2, text: "Check the repo", source: { type: "cron", label: "Pulse", id: "pulse" } });
   assert.deepEqual(items[2], { kind: "user", id: 3, text: "Approved commit abc1234", source: { type: "answer", label: "Fix scroll", id: "fix-scroll" } });
+  assert.equal(TICKET_STATUS_LABELS.review, "Waiting for Human");
   assert.equal(isActionableTicket({ status: "queue" }), true);
   assert.equal(isActionableTicket({ status: "review", gateStatus: "pending" }), false);
   assert.equal(isActionableTicket({ status: "review", gateStatus: "needs_work" }), true);
+  assert.equal(isActionableTicket({ status: "review", gateStatus: "answered" }), true);
   assert.equal(isActionableTicket({ status: "pending_deploy" }), false);
   assert.equal(isActionableTicket({ status: "done" }), false);
+
+  const questions = [
+    {
+      id: "q1",
+      prompt: "Which theme?",
+      options: [
+        { id: "a", label: "Dark", description: "Default OLED" },
+        { id: "b", label: "Light" },
+      ],
+    },
+    {
+      id: "q2",
+      prompt: "Extra targets?",
+      multiSelect: true,
+      options: [
+        { id: "web", label: "Web" },
+        { id: "tg", label: "Telegram" },
+      ],
+    },
+  ];
+  const formattedQ = formatGateQuestions({ question: "Need two calls.", questions });
+  assert.match(formattedQ, /Need two calls\./);
+  assert.match(formattedQ, /Q1: Which theme\?/);
+  assert.match(formattedQ, /A\) Dark — Default OLED/);
+  assert.match(formattedQ, /Q2: Extra targets\? \(можно несколько\)/);
+
+  const formattedA = formatGateAnswers(
+    questions,
+    [
+      { questionId: "q1", selected: ["a"] },
+      { questionId: "q2", selected: ["web"], custom: "CLI too" },
+    ],
+    "Ship ASAP",
+  );
+  assert.match(formattedA, /Q1 \(Which theme\?\): A\) Dark/);
+  assert.match(formattedA, /Q2 \(Extra targets\?\): A\) Web; Custom: CLI too/);
+  assert.match(formattedA, /Note: Ship ASAP/);
 });
 
 test("small helpers", () => {

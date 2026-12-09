@@ -8,7 +8,7 @@ export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   queue: "Queue",
   plan: "Plan",
   in_progress: "In Progress",
-  review: "Review",
+  review: "Waiting for Human",
   pending_deploy: "Pending Deploy",
   done: "Done",
 };
@@ -40,15 +40,41 @@ export interface TicketProof {
   caption: string;
 }
 
-export type GateDecision = "approved" | "needs_work";
+export type GateDecision = "approved" | "needs_work" | "answered";
 export type GateStatus = "pending" | GateDecision;
 export type TicketGateKind = "approval" | "question";
 
+export interface TicketQuestionOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface TicketQuestion {
+  id: string;
+  prompt: string;
+  options: TicketQuestionOption[];
+  multiSelect?: boolean;
+}
+
+export interface TicketQuestionAnswer {
+  questionId: string;
+  /** Selected option ids from the question's options list. */
+  selected: string[];
+  /** Optional custom answer written by the human for this question. */
+  custom?: string;
+}
+
 export interface TicketGate {
-  /** approval: Approve & Deploy or Needs work; question: developer answers required before merge (Approve disabled). */
+  /** approval: Approve & Deploy or Needs work; question: structured questions with options (Approve disabled). */
   kind?: TicketGateKind;
   status: GateStatus;
+  /** Approval summary, or optional context shown above structured questions (or legacy freeform questions text). */
   question: string;
+  /** Structured questions with selectable options for kind === "question". */
+  questions?: TicketQuestion[];
+  /** Structured answers submitted by the human for kind === "question". */
+  answers?: TicketQuestionAnswer[];
   /** Exact branch HEAD commit SHA when the agent asked; merge refuses if the branch moved. */
   commit: string;
   askedAt: number;
@@ -142,6 +168,58 @@ export const isTicketPriority = (v: unknown): v is TicketPriority =>
 /** Whether the board cron job should wake the agent for this ticket. */
 export function isActionableTicket(t: Pick<TicketMeta, "status" | "gateStatus">): boolean {
   if (t.status === "queue" || t.status === "plan" || t.status === "in_progress") return true;
-  if (t.status === "review" && t.gateStatus === "needs_work") return true;
+  if (t.status === "review" && (t.gateStatus === "needs_work" || t.gateStatus === "answered")) return true;
   return false;
+}
+
+const OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+export const optionLetter = (index: number): string => OPTION_LETTERS[index] ?? String(index + 1);
+
+/** Format a question gate's summary and structured questions for plain-text surfaces (notes, Telegram, CLI, agent). */
+export function formatGateQuestions(gate: Pick<TicketGate, "question" | "questions">): string {
+  const blocks: string[] = [];
+  const intro = gate.question.trim();
+  if (intro) blocks.push(intro);
+  if (gate.questions?.length) {
+    gate.questions.forEach((q, qi) => {
+      const lines = [`Q${qi + 1}: ${q.prompt}${q.multiSelect ? " (можно несколько)" : ""}`];
+      q.options.forEach((opt, oi) => {
+        lines.push(`  ${optionLetter(oi)}) ${opt.label}${opt.description ? ` — ${opt.description}` : ""}`);
+      });
+      blocks.push(lines.join("\n"));
+    });
+  }
+  return blocks.join("\n\n");
+}
+
+/** Format structured human answers + optional additional note into clean readable text for the agent, notes and Telegram. */
+export function formatGateAnswers(
+  questions: readonly TicketQuestion[] | undefined,
+  answers: readonly TicketQuestionAnswer[] | undefined,
+  note?: string,
+): string {
+  const lines: string[] = [];
+  if (questions?.length && answers?.length) {
+    const byId = new Map(answers.map((a) => [a.questionId, a]));
+    questions.forEach((q, qi) => {
+      const ans = byId.get(q.id);
+      if (!ans) return;
+      const parts: string[] = [];
+      for (const optId of ans.selected) {
+        const idx = q.options.findIndex((o) => o.id === optId);
+        if (idx >= 0) {
+          parts.push(`${optionLetter(idx)}) ${q.options[idx].label}`);
+        } else {
+          parts.push(optId);
+        }
+      }
+      if (ans.custom?.trim()) parts.push(`Custom: ${ans.custom.trim()}`);
+      if (parts.length) lines.push(`Q${qi + 1} (${q.prompt}): ${parts.join("; ")}`);
+    });
+  }
+  const cleanNote = note?.trim();
+  if (cleanNote) {
+    lines.push(lines.length ? `Note: ${cleanNote}` : cleanNote);
+  }
+  return lines.join("\n");
 }

@@ -125,13 +125,20 @@ test("telegram bootstrap, allowlist, board commands and the create wizard", asyn
     await f.factory.telegram.pollOnce();
     assert.equal(fake.sent.length, before, "a stranger is ignored");
 
+    // /start opens an interactive menu with inline buttons (no wall of slash commands).
     fake.message("/start", USER);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /\/board/);
-    assert.match(fake.last, /\/new/);
+    assert.match(fake.last, /LearnHarness Factory/);
+    assert.match(fake.last, /Ждёт ответа:/);
+    const menuData = fake.sent.at(-1)?.buttons?.flat().map((b) => b.data) ?? [];
+    assert.ok(menuData.includes("m:board"));
+    assert.ok(menuData.includes("m:tickets"));
+    assert.ok(menuData.includes("m:new"));
+    assert.ok(menuData.includes("m:deploy"));
+    assert.ok(menuData.includes("m:probe"));
 
     // The create wizard: title, details, priority button.
-    fake.message("/new", USER);
+    fake.callback("m:new", USER);
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /Как назвать/);
     fake.message("Fix login", USER);
@@ -141,7 +148,7 @@ test("telegram bootstrap, allowlist, board commands and the create wizard", asyn
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /Приоритет/);
     assert.deepEqual(
-      fake.sent.at(-1)?.buttons?.flat().map((b) => b.data),
+      fake.sent.at(-1)?.buttons?.[0].map((b) => b.data),
       ["prio:low", "prio:normal", "prio:high"],
     );
     fake.callback("prio:high", USER);
@@ -153,22 +160,28 @@ test("telegram bootstrap, allowlist, board commands and the create wizard", asyn
     assert.equal(ticket.priority, "high");
     assert.equal(ticket.description, "Кнопка входа пропадает");
 
-    // Board, list, one card, an empty status.
-    fake.message("/board", USER);
+    // Board, interactive status picker, clickable ticket card, and slash commands still work.
+    fake.callback("m:board", USER);
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /Очередь: 1/);
+    assert.match(fake.last, /Ждёт ответа: 0/);
     assert.match(fake.last, /MacBook:/);
 
-    fake.message("/tickets", USER);
+    fake.callback("m:tickets", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /Выбери колонку доски/);
+    fake.callback("m:s:queue", USER);
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /- fix-login \[высокий\] Fix login/);
-    fake.message("/tickets готово", USER);
-    await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /тикетов нет/);
-    fake.message("/ticket fix-login", USER);
+    assert.ok(fake.sent.at(-1)?.buttons?.flat().some((b) => b.data === "m:open:fix-login"));
+    fake.callback("m:open:fix-login", USER);
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /Статус: Очередь/);
     assert.match(fake.last, /Приоритет: высокий/);
+
+    fake.message("/tickets готово", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /тикетов нет/);
     fake.message("/ticket missing", USER);
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /Нет тикета missing/);
@@ -204,8 +217,11 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     assert.ok(request);
     assert.match(request.text, /Нужен апрув: Fix login/);
     assert.deepEqual(
-      request.buttons?.flat().map((b) => b.data),
-      ["gate:fix-login:approve", "gate:fix-login:needs"],
+      request.buttons?.flat().map((b) => [b.text, b.data]),
+      [
+        ["Approve", "gate:fix-login:approve"],
+        ["Needs work", "gate:fix-login:needs"],
+      ],
     );
 
     fake.callback("gate:fix-login:approve", USER);
@@ -218,7 +234,7 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     assert.equal(executor.deploys, 1);
     await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
 
-    // Needs work: the button asks for a reason, the reason returns the ticket to the agent.
+    // Needs work: the button asks for a reason, the reason returns the ticket to Queue and wakes the agent.
     f.factory.tickets.create({ title: "Tune header" });
     f.factory.tickets.askGate("tune-header", { question: "Ready?", commit: "1111111111111111111111111111111111111111" });
     fake.callback("gate:tune-header:needs", USER);
@@ -230,7 +246,79 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     const reworked = f.factory.tickets.get("tune-header")!;
     assert.equal(reworked.gate?.status, "needs_work");
     assert.equal(reworked.gate?.note, "Поправь отступы");
-    assert.equal(reworked.status, "in_progress");
+    assert.equal(reworked.status, "queue");
+
+    // Structured Q&A wizard in Telegram: single-select option, multi-select + custom answer, optional comment, Send my answers.
+    f.factory.tickets.create({ title: "Redesign modal" });
+    f.factory.tickets.askGate("redesign-modal", {
+      kind: "question",
+      question: "Нужно уточнить две детали.",
+      commit: "1111111111111111111111111111111111111111",
+      questions: [
+        {
+          id: "q1",
+          prompt: "Где кнопка?",
+          options: [{ id: "top", label: "Сверху" }, { id: "bottom", label: "Снизу" }],
+        },
+        {
+          id: "q2",
+          prompt: "Какие режимы?",
+          multiSelect: true,
+          options: [{ id: "dark", label: "Dark" }, { id: "light", label: "Light" }],
+        },
+      ],
+    });
+    await f.factory.telegram.notifyAskApproval("redesign-modal");
+    assert.match(fake.last, /Ждёт ответа: Redesign modal/);
+    assert.deepEqual(fake.sent.at(-1)?.buttons, [[{ text: "Answer questions", data: "gate:redesign-modal:answer" }]]);
+
+    fake.callback("gate:redesign-modal:answer", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /Вопрос 1 из 2/);
+    assert.ok(fake.sent.at(-1)?.buttons?.flat().some((b) => b.text === "Custom answer" && b.data === "qa:c:0"));
+
+    // Pick option A on single-select Q1 -> auto-advances to Q2
+    fake.callback("qa:o:0:0", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /Вопрос 2 из 2/);
+
+    // Toggle Dark on multi-select Q2 + add custom answer + Next -> review screen
+    fake.callback("qa:o:1:0", USER);
+    await f.factory.telegram.pollOnce();
+    fake.callback("qa:c:1", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /Напиши свой вариант ответа для вопроса 2/);
+    fake.message("OLED тоже", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /Свой вариант: OLED тоже/);
+    fake.callback("qa:next", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /Проверь ответы: Redesign modal/);
+    assert.ok(fake.sent.at(-1)?.buttons?.flat().some((b) => b.text === "Send my answers" && b.data === "qa:send"));
+
+    // Add optional comment and send answers -> moves ticket to Queue with status "answered"
+    fake.callback("qa:note", USER);
+    await f.factory.telegram.pollOnce();
+    fake.message("Делай аккуратно", USER);
+    await f.factory.telegram.pollOnce();
+    fake.callback("qa:send", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /Карточка перенесена в Queue/);
+    const answered = f.factory.tickets.get("redesign-modal")!;
+    assert.equal(answered.status, "queue");
+    assert.equal(answered.gate?.status, "answered");
+    assert.deepEqual(answered.gate?.answers, [
+      { questionId: "q1", selected: ["top"] },
+      { questionId: "q2", selected: ["dark"], custom: "OLED тоже" },
+    ]);
+    assert.equal(answered.gate?.note, "Делай аккуратно");
+
+    // Even after a question-answered ticket is deployed to done, /tickets готово never shows "(правки)"
+    f.factory.tickets.markDeployed(["redesign-modal"], "4444444444444444444444444444444444444444");
+    fake.message("/tickets готово", USER);
+    await f.factory.telegram.pollOnce();
+    assert.match(fake.last, /- redesign-modal Redesign modal/);
+    assert.doesNotMatch(fake.last, /правки/);
 
     // A stale button (the gate is already answered) changes nothing and does not crash the poll loop.
     const settled = fake.sent.length;
@@ -259,6 +347,14 @@ test("telegram announces a MacBook that returns, reports a board deploy, and the
     await f.factory.deploy.probe();
     assert.equal(fake.sent.length, 0);
 
+    // Repeated notifyBoardDeploy with the same pending state is deduplicated (no 2-minute cron spam).
+    await f.factory.telegram.notifyBoardDeploy();
+    const afterFirstWarn = fake.sent.length;
+    assert.match(fake.last, /Деплой не завершён: ждут 1\./);
+    await f.factory.telegram.notifyBoardDeploy();
+    await f.factory.telegram.notifyBoardDeploy();
+    assert.equal(fake.sent.length, afterFirstWarn, "identical pending deploy alerts must not repeat");
+
     online.value = true;
     await f.factory.deploy.probe();
     assert.match(fake.last, /MacBook снова онлайн/);
@@ -268,6 +364,9 @@ test("telegram announces a MacBook that returns, reports a board deploy, and the
     await f.factory.telegram.notifyBoardDeploy();
     assert.match(fake.last, /Деплой готов/);
     assert.equal(f.factory.tickets.get("pending-one")!.status, "done");
+    const afterSuccess = fake.sent.length;
+    await f.factory.telegram.notifyBoardDeploy();
+    assert.equal(fake.sent.length, afterSuccess, "identical success notification must not repeat");
 
     // The agent's half is wired: the extension and its tool show up in the factory.
     const state = await f.api.call<FactoryState>("state");

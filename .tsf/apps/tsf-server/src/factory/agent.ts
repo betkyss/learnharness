@@ -17,6 +17,7 @@ import {
   THINKING_LEVELS,
   TIER_OF,
   describeCron,
+  formatGateAnswers,
   messageText,
   providerOf,
   toPolicy,
@@ -321,11 +322,14 @@ export class AgentService {
   async sendAnswer(ticket: Ticket, decision: GateDecision, note?: string): Promise<{ submissionId: number; queued: boolean }> {
     const commit = ticket.gate?.commit ?? "unknown";
     const isQuestion = ticket.gate?.kind === "question";
+    const detail = isQuestion
+      ? formatGateAnswers(ticket.gate?.questions, ticket.gate?.answers, note ?? ticket.gate?.note)
+      : (note ?? ticket.gate?.note)?.trim();
     const summary = isQuestion
-      ? `Developer answers on commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`
+      ? `Developer answers on commit ${commit.slice(0, 9)}${detail ? `:\n${detail}` : ""}`
       : decision === "approved"
-        ? `Approved commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`
-        : `Needs work on commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`;
+        ? `Approved commit ${commit.slice(0, 9)}${detail ? ` — ${detail}` : ""}`
+        : `Needs work on commit ${commit.slice(0, 9)}${detail ? ` — ${detail}` : ""}`;
     const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_answer.md", {
       ticket_id: ticket.id,
       title: ticket.title,
@@ -339,7 +343,7 @@ export class AgentService {
         content,
         whenBusy: "followUp",
         requestId: `answer:${ticket.id}:${Date.now()}`,
-        entry: { kind: "tsf.answer", data: { ticketId: ticket.id, title: ticket.title, decision, commit, text: summary } },
+        entry: { kind: "tsf.answer", data: { ticketId: ticket.id, title: ticket.title, decision: isQuestion ? "answered" : decision, commit, text: summary } },
       },
       this.ctx,
     );

@@ -137,7 +137,7 @@ export default defineJob({
         note: (r) =>
           r.blocked
             ? r.waiting
-              ? `Paused: ${r.ticketId} is waiting for developer answers in Review`
+              ? `Paused: ${r.ticketId} is waiting for developer answers in Waiting for Human`
               : `Skipped: ${r.ticketId} is already active (${r.status})`
             : "No active upstream-sync ticket blocking a new run",
       },
@@ -150,7 +150,7 @@ export default defineJob({
         upstreamSha: fetched.upstreamSha,
         newCommits: fetched.commits.length,
         summary: active.waiting
-          ? `Upstream sync ticket ${active.ticketId} is still waiting for developer input in Review.`
+          ? `Upstream sync ticket ${active.ticketId} is still waiting for developer input in Waiting for Human.`
           : `Upstream sync ticket ${active.ticketId} is already in ${active.status}.`,
       };
     }
@@ -274,17 +274,17 @@ export default defineJob({
         "   - **If there are ambiguous conflicts or design/UX questions that require the developer's decision**:",
         `     - Abort any unresolved merge state (\`cd .worktrees/${ticket.id} && git merge --abort\`) so the worktree stays clean.`,
         "     - Add a clear Russian breakdown note on the ticket listing conflicted/overlapping files and concrete options.",
-        "     - Call `kanban_ask_questions` with numbered questions (`Q1`, `Q2`, ...) in Russian and stop immediately without merging.",
+        "     - Call `kanban_ask_questions` with structured `summary` and `questions` in Russian (each question with a clear `prompt` and 2-6 concrete `options`; do not add an 'Other' option since the UI and Telegram bot provide Custom answer automatically) and stop immediately without merging.",
         "   - **If the merge is clean or every conflict/duplicate resolution is 100% unambiguous under the Merge Rules**:",
         `     - Finish conflict resolution and remove any fork duplicate replaced by upstream inside \`.worktrees/${ticket.id}\`.`,
         "     - If `DEP_FILES_CHANGED` is `yes`, run `npm install` and `npm run plugins:setup` inside the worktree.",
         "     - Run full verification inside the worktree: `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build`.",
-        "     - If any check fails and cannot be fixed cleanly without guessing, record the exact failure, keep the worktree clean, and call `kanban_ask_questions`.",
+        "     - If any check fails and cannot be fixed cleanly without guessing, record the exact failure, keep the worktree clean, and call `kanban_ask_questions` with structured options.",
         "     - When all checks are green: commit cleanly inside the worktree, check off subtasks, add a concise verification note, and call `kanban_upstream_auto_deploy` with `ticket_id`, `upstream_commit: UPSTREAM_SHA`, and a concise Russian `summary` of upstream changes merged (plus any retired fork duplicates).",
         "",
         "## Definition Of Done",
         "",
-        "- Either `TICKET` was verified, committed, and auto-deployed via `kanban_upstream_auto_deploy` (now `done` or `pending_deploy`), OR paused cleanly in `review` via `kanban_ask_questions` with numbered developer questions.",
+        "- Either `TICKET` was verified, committed, and auto-deployed via `kanban_upstream_auto_deploy` (now `done` or `pending_deploy`), OR paused cleanly in `Waiting for Human` (`review`) via `kanban_ask_questions` with structured developer questions.",
         "- Reply in one or two concise sentences summarizing the outcome.",
       ].join("\n"),
     );

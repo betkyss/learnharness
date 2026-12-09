@@ -26,8 +26,11 @@ import {
   TICKET_STATUSES,
   TICKET_STATUS_LABELS,
   ago,
+  optionLetter,
   type GateDecision,
   type TicketPriority,
+  type TicketQuestion,
+  type TicketQuestionAnswer,
   type TicketStatus,
 } from "@tsf/shared";
 import BarPulse from "./BarPulse.vue";
@@ -61,6 +64,8 @@ const specDraft = ref("");
 const newSubtask = ref("");
 const noteDraft = ref("");
 const gateNote = ref("");
+const selectedOptions = ref<Record<string, string[]>>({});
+const customAnswers = ref<Record<string, string>>({});
 const gateBusy = ref(false);
 const deployBusy = ref(false);
 const proofCaption = ref("");
@@ -68,14 +73,73 @@ const proofInput = ref<HTMLInputElement>();
 const lightboxUrl = ref<string | null>(null);
 
 watch(
-  () => active.value?.id,
-  () => {
-    editingTitle.value = false;
-    editingSpec.value = false;
+  () => [active.value?.id, active.value?.gate?.askedAt] as const,
+  ([id], [prevId]) => {
+    if (id !== prevId) {
+      editingTitle.value = false;
+      editingSpec.value = false;
+      noteDraft.value = "";
+      newSubtask.value = "";
+    }
     gateNote.value = "";
-    noteDraft.value = "";
-    newSubtask.value = "";
+    selectedOptions.value = {};
+    customAnswers.value = {};
   },
+);
+
+const pendingQuestions = computed<TicketQuestion[]>(() =>
+  active.value?.gate?.status === "pending" && active.value.gate.kind === "question" ? (active.value.gate.questions ?? []) : [],
+);
+
+function isOptionSelected(questionId: string, optionId: string): boolean {
+  return (selectedOptions.value[questionId] ?? []).includes(optionId);
+}
+
+function selectOption(q: TicketQuestion, optionId: string) {
+  const cur = selectedOptions.value[q.id] ?? [];
+  if (q.multiSelect) {
+    const next = cur.includes(optionId) ? cur.filter((id) => id !== optionId) : [...cur, optionId];
+    selectedOptions.value = { ...selectedOptions.value, [q.id]: next };
+  } else {
+    selectedOptions.value = { ...selectedOptions.value, [q.id]: [optionId] };
+    if (customAnswers.value[q.id]) {
+      customAnswers.value = { ...customAnswers.value, [q.id]: "" };
+    }
+  }
+}
+
+function onCustomInput(q: TicketQuestion, value: string) {
+  customAnswers.value = { ...customAnswers.value, [q.id]: value };
+  if (!q.multiSelect && value.trim()) {
+    selectedOptions.value = { ...selectedOptions.value, [q.id]: [] };
+  }
+}
+
+function isQuestionAnswered(q: TicketQuestion): boolean {
+  return (selectedOptions.value[q.id]?.length ?? 0) > 0 || Boolean(customAnswers.value[q.id]?.trim());
+}
+
+const answeredCount = computed(() => pendingQuestions.value.filter(isQuestionAnswered).length);
+const allQuestionsAnswered = computed(
+  () => pendingQuestions.value.length > 0 && answeredCount.value === pendingQuestions.value.length,
+);
+
+function resolvedAnswerText(q: TicketQuestion): string {
+  const ans = active.value?.gate?.answers?.find((a) => a.questionId === q.id);
+  if (!ans) return "";
+  const parts: string[] = [];
+  for (const id of ans.selected) {
+    const idx = q.options.findIndex((o) => o.id === id);
+    parts.push(idx >= 0 ? `${optionLetter(idx)}) ${q.options[idx].label}` : id);
+  }
+  if (ans.custom?.trim()) parts.push(`Custom: ${ans.custom.trim()}`);
+  return parts.join("; ");
+}
+
+const isResolvedAnswerGate = computed(
+  () =>
+    active.value?.gate?.status === "answered" ||
+    (active.value?.gate?.kind === "question" && active.value.gate.status === "needs_work"),
 );
 
 const specHtml = computed(() => markdown(active.value?.description || "_No spec written yet._"));
@@ -188,22 +252,40 @@ async function removeProof(proofId: string) {
 async function answerGate(decision: GateDecision) {
   if (!active.value || gateBusy.value) return;
   const isQuestion = active.value.gate?.kind === "question";
-  if (decision === "needs_work" && !gateNote.value.trim()) {
-    toast(isQuestion ? "Add your answers before sending" : "Add a short note explaining what needs work", "warn");
+  const structured = isQuestion ? pendingQuestions.value : [];
+  let answersPayload: TicketQuestionAnswer[] | undefined;
+
+  if (isQuestion && structured.length > 0) {
+    const missing = structured.findIndex((q) => !isQuestionAnswered(q));
+    if (missing >= 0) {
+      toast(`Select an option or enter a custom answer for question ${missing + 1}`, "warn");
+      return;
+    }
+    answersPayload = structured.map((q) => {
+      const selected = selectedOptions.value[q.id] ?? [];
+      const custom = customAnswers.value[q.id]?.trim();
+      return { questionId: q.id, selected, ...(custom ? { custom } : {}) };
+    });
+  } else if (decision !== "approved" && !gateNote.value.trim()) {
+    toast(isQuestion ? "Write your answers before sending" : "Add a short note explaining what needs work", "warn");
     return;
   }
+
+  const finalDecision: GateDecision = isQuestion ? "answered" : decision;
   gateBusy.value = true;
-  const res = await answerTicketGate(active.value.id, decision, gateNote.value.trim() || undefined);
+  const res = await answerTicketGate(active.value.id, finalDecision, gateNote.value.trim() || undefined, answersPayload);
   gateBusy.value = false;
   if (res) {
     gateNote.value = "";
+    selectedOptions.value = {};
+    customAnswers.value = {};
     ui.layout.agent = true;
     toast(
       isQuestion
-        ? "Answers sent — agent is resuming"
+        ? "Answers sent — moved to Queue"
         : decision === "approved"
           ? "Approved — agent is merging and deploying"
-          : "Sent back for changes",
+          : "Sent back to Queue",
       "ok",
     );
   }
@@ -236,10 +318,18 @@ async function removeTicket() {
   if (ok) await deleteTicket(active.value.id);
 }
 
-function workNow() {
+async function workNow() {
   if (!active.value) return;
+  const ticketId = active.value.id;
+  if (
+    active.value.status === "review" ||
+    active.value.status === "queue" ||
+    active.value.status === "plan"
+  ) {
+    await updateTicket(ticketId, { status: "in_progress" });
+  }
   ui.layout.agent = true;
-  void send(`Work on ticket ${active.value.id} now.`);
+  void send(`Work on ticket ${ticketId} now.`);
 }
 </script>
 
@@ -296,18 +386,73 @@ function workNow() {
         <section v-if="active.gate && active.gate.status === 'pending'" class="ticket-banner gate-pending">
           <div class="banner-head">
             <ShieldAlert :size="18" class="warn" />
-            <strong>{{ active.gate.kind === "question" ? "Developer answers needed" : "Approval requested" }}</strong>
+            <strong>{{ active.gate.kind === "question" ? "Waiting for your answers" : "Approval requested" }}</strong>
+            <span v-if="pendingQuestions.length > 1" class="chip" :class="{ ok: allQuestionsAnswered }">
+              {{ answeredCount }}/{{ pendingQuestions.length }} answered
+            </span>
             <span class="chip mono">commit {{ active.gate.commit.slice(0, 9) }}</span>
             <span class="spacer" />
             <span class="faint">{{ ago(active.gate.askedAt) }}</span>
           </div>
-          <p class="gate-question" style="white-space: pre-wrap">{{ active.gate.question }}</p>
+
+          <p v-if="active.gate.question" class="gate-question">{{ active.gate.question }}</p>
+
+          <!-- Structured questions with selectable options + per-question custom answer -->
+          <div v-if="pendingQuestions.length" class="question-list">
+            <article v-for="(q, qi) in pendingQuestions" :key="q.id" class="question-card" :class="{ answered: isQuestionAnswered(q) }">
+              <header class="question-head">
+                <span class="question-index">{{ qi + 1 }}</span>
+                <span class="question-prompt">{{ q.prompt }}</span>
+                <span class="question-mode faint">{{ q.multiSelect ? "Select one or more" : "Select one" }}</span>
+              </header>
+
+              <div class="option-list" :role="q.multiSelect ? 'group' : 'radiogroup'" :aria-label="q.prompt">
+                <button
+                  v-for="(opt, oi) in q.options"
+                  :key="opt.id"
+                  type="button"
+                  class="option-btn"
+                  :class="{ on: isOptionSelected(q.id, opt.id), multi: q.multiSelect }"
+                  :aria-pressed="isOptionSelected(q.id, opt.id)"
+                  @click="selectOption(q, opt.id)"
+                >
+                  <span class="option-mark" :class="{ multi: q.multiSelect, on: isOptionSelected(q.id, opt.id) }">
+                    <Check v-if="isOptionSelected(q.id, opt.id)" :size="12" :stroke-width="2.75" />
+                  </span>
+                  <span class="option-letter mono">{{ optionLetter(oi) }}</span>
+                  <span class="option-body">
+                    <span class="option-label">{{ opt.label }}</span>
+                    <span v-if="opt.description" class="option-desc">{{ opt.description }}</span>
+                  </span>
+                </button>
+              </div>
+
+              <label class="custom-answer-row" :class="{ on: Boolean(customAnswers[q.id]?.trim()) }">
+                <span class="custom-answer-label">Custom answer</span>
+                <input
+                  type="text"
+                  class="input custom-answer-input"
+                  :value="customAnswers[q.id] ?? ''"
+                  :placeholder="q.multiSelect ? 'Optional custom answer (can combine with options above)' : 'Write your own answer instead of options above'"
+                  @input="onCustomInput(q, ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+            </article>
+          </div>
+
           <textarea
             v-model="gateNote"
             class="textarea"
-            rows="3"
-            :placeholder="active.gate.kind === 'question' ? 'Write your answers to the questions above' : 'Optional note for Approve, or required feedback for Needs work'"
+            :rows="pendingQuestions.length ? 2 : 3"
+            :placeholder="
+              pendingQuestions.length
+                ? 'Additional note (optional)'
+                : active.gate.kind === 'question'
+                  ? 'Write your answers to the questions above'
+                  : 'Optional note for Approve, or required feedback for Needs work'
+            "
           />
+
           <div class="gate-actions">
             <button
               v-if="active.gate.kind !== 'question'"
@@ -318,24 +463,37 @@ function workNow() {
               <ShieldCheck :size="15" />Approve and Deploy
             </button>
             <button
+              v-if="active.gate.kind === 'question'"
+              class="btn primary"
+              :disabled="gateBusy || (pendingQuestions.length > 0 && !allQuestionsAnswered)"
+              @click="answerGate('answered')"
+            >
+              Send my answers
+            </button>
+            <button
+              v-else
               class="btn"
-              :class="{ primary: active.gate.kind === 'question' }"
               :disabled="gateBusy"
               @click="answerGate('needs_work')"
             >
-              {{ active.gate.kind === "question" ? "Send answers" : "Needs work" }}
+              Needs work
             </button>
           </div>
         </section>
 
-        <section v-else-if="active.gate" class="ticket-banner" :class="active.gate.status === 'approved' ? 'gate-approved' : 'gate-rejected'">
+        <section
+          v-else-if="active.gate"
+          class="ticket-banner"
+          :class="active.gate.status === 'approved' ? 'gate-approved' : isResolvedAnswerGate ? 'gate-answered' : 'gate-rejected'"
+        >
           <div class="banner-head">
             <ShieldCheck v-if="active.gate.status === 'approved'" :size="16" class="ok" />
+            <CheckCircle2 v-else-if="isResolvedAnswerGate" :size="16" class="accent" />
             <ShieldAlert v-else :size="16" class="bad" />
             <strong>{{
               active.gate.status === "approved"
                 ? "Approved"
-                : active.gate.kind === "question"
+                : isResolvedAnswerGate
                   ? "Answers sent"
                   : "Needs work"
             }}</strong>
@@ -352,6 +510,13 @@ function workNow() {
               <RefreshCw v-else :size="14" />
               Retry merge and deploy
             </button>
+          </div>
+
+          <div v-if="isResolvedAnswerGate && active.gate.questions?.length && active.gate.answers?.length" class="qa-summary">
+            <div v-for="(q, qi) in active.gate.questions" :key="q.id" class="qa-summary-row">
+              <span class="qa-summary-q">{{ qi + 1 }}. {{ q.prompt }}</span>
+              <span class="qa-summary-a">{{ resolvedAnswerText(q) }}</span>
+            </div>
           </div>
           <p v-if="active.gate.note" class="gate-question">{{ active.gate.note }}</p>
         </section>

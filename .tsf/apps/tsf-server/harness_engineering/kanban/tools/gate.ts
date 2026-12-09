@@ -9,7 +9,7 @@ export function askApprovalTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "kanban_ask_approval",
     description:
-      "Request engineer approval to merge and deploy a ticket. Verifies the ticket's worktree is clean, pins the request to the branch's exact HEAD commit SHA, moves the ticket to Review, and returns immediately without blocking.",
+      "Request engineer approval to merge and deploy a ticket. Verifies the ticket's worktree is clean, pins the request to the branch's exact HEAD commit SHA, moves the ticket to Waiting for Human, and returns immediately without blocking.",
     parameters: Type.Object({
       ticket_id: Type.String({ description: "Ticket id." }),
       question: Type.String({ description: "Short summary of what changed, checks passed, and what you are asking to merge & deploy." }),
@@ -28,9 +28,9 @@ export function askApprovalTool(deps: FactoryDeps) {
         }
         const updated = deps.tickets.askGate(ticket.id, { question: args.question, commit: info.head });
         deps.ui({ action: "focus", id: updated.id });
-        deps.ui({ action: "toast", text: `Review ready: ${updated.title}`, tone: "info" });
+        deps.ui({ action: "toast", text: `Waiting for approval: ${updated.title}`, tone: "info" });
         return toolText(
-          `Requested engineer approval on ticket ${updated.id} pinned to commit ${info.head.slice(0, 9)}. Moved to Review. Do not wait; move on to other work or finish your turn.`,
+          `Requested engineer approval on ticket ${updated.id} pinned to commit ${info.head.slice(0, 9)}. Moved to Waiting for Human. Do not wait; move on to other work or finish your turn.`,
         );
       } catch (err) {
         return toolError((err as Error).message);
@@ -40,19 +40,61 @@ export function askApprovalTool(deps: FactoryDeps) {
 }
 
 export function askQuestionsTool(deps: FactoryDeps) {
+  const OptionSchema = Type.Object({
+    id: Type.Optional(Type.String({ description: "Short stable option id (optional; defaults to o1, o2, ...)." })),
+    label: Type.String({ description: "Concise option label shown as a selectable choice." }),
+    description: Type.Optional(Type.String({ description: "Optional short trade-off or detail for this option." })),
+  });
+  const QuestionSchema = Type.Object({
+    id: Type.Optional(Type.String({ description: "Short stable question id (optional; defaults to q1, q2, ...)." })),
+    prompt: Type.String({ description: "Clear, specific question for the human (in the ticket's language; never include calendar dates)." }),
+    options: Type.Array(OptionSchema, {
+      minItems: 2,
+      maxItems: 10,
+      description: "Concrete selectable answer options (2-10). The UI and Telegram bot automatically add a Custom answer field per question, so do not add an 'Other' option.",
+    }),
+    multi_select: Type.Optional(Type.Boolean({ description: "Set true when the human may pick multiple options for this question." })),
+  });
+
   return defineAppTool({
     name: "kanban_ask_questions",
     description:
-      "Pause a ticket in Review to ask the developer numbered conflict/design questions before merging. Unlike kanban_ask_approval, this hides and blocks Approve so an unresolved branch can never be merged by accident. Keeps the worktree clean (run git merge --abort first if needed) and returns immediately without blocking.",
+      "Move any ticket to Waiting for Human with one or more structured questions and selectable answer options (the UI and Telegram bot add a Custom answer field to each question plus an optional final note). Use whenever requirements, UX, architecture, scope, or upstream-sync conflicts are ambiguous — never guess. Keeps Approve disabled until answered, verifies any existing worktree is clean, and returns immediately without blocking.",
     parameters: Type.Object({
       ticket_id: Type.String({ description: "Ticket id." }),
-      questions: Type.String({
-        description: "Clear conflict/overlap summary and numbered questions (Q1, Q2, ...) for the developer. Never include calendar dates.",
+      summary: Type.Optional(
+        Type.String({
+          description: "Optional brief context shown above the questions (e.g. conflict summary or scope background). Never include calendar dates.",
+        }),
+      ),
+      questions: Type.Array(QuestionSchema, {
+        minItems: 1,
+        maxItems: 12,
+        description: "One or more structured questions, each with a clear prompt and 2-10 concrete options.",
       }),
     }),
     example: {
-      ticket_id: "upstream-sync-f3622a8",
-      questions: "Upstream changed X which overlaps with fork feature Y.\nQ1: Keep fork Y or switch to upstream X?",
+      ticket_id: "settings-redesign",
+      summary: "Перед реализацией нужно уточнить два момента по UX.",
+      questions: [
+        {
+          id: "layout",
+          prompt: "Где показывать переключатель темы?",
+          options: [
+            { label: "В верхней панели", description: "Всегда под рукой в один клик" },
+            { label: "В настройках", description: "Не загромождает верхнюю панель" },
+          ],
+        },
+        {
+          id: "targets",
+          prompt: "На какие экраны применить обновление?",
+          multi_select: true,
+          options: [
+            { label: "Веб-интерфейс" },
+            { label: "Мобильная версия" },
+          ],
+        },
+      ],
     },
     execute: async (args) => {
       try {
@@ -65,11 +107,16 @@ export function askQuestionsTool(deps: FactoryDeps) {
           );
         }
         const commit = info.head ?? (await gitHead(deps.config.paths.rootDir));
-        const updated = deps.tickets.askGate(ticket.id, { question: args.questions, commit, kind: "question" });
+        const updated = deps.tickets.askGate(ticket.id, {
+          question: args.summary ?? "",
+          questions: args.questions,
+          commit,
+          kind: "question",
+        });
         deps.ui({ action: "focus", id: updated.id });
-        deps.ui({ action: "toast", text: `Questions waiting: ${updated.title}`, tone: "info" });
+        deps.ui({ action: "toast", text: `Waiting for answers: ${updated.title}`, tone: "info" });
         return toolText(
-          `Posted developer questions on ticket ${updated.id} (paused in Review with Approve disabled). Do not wait; finish your turn and resume when the developer replies.`,
+          `Posted ${updated.gate?.questions?.length ?? 1} structured question(s) on ticket ${updated.id} (moved to Waiting for Human with Approve disabled). Do not wait; move on to other work or finish your turn.`,
         );
       } catch (err) {
         return toolError((err as Error).message);

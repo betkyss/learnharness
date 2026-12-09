@@ -71,10 +71,19 @@ async function submit() {
 }
 
 function badgeFor(t: TicketMeta): { text: string; tone: string } | undefined {
-  if (t.gateStatus === "pending") return { text: "Needs approval", tone: "warn" };
-  if (t.gateStatus === "needs_work") return { text: "Needs work", tone: "bad" };
+  if (t.status === "done") {
+    return t.deployedCommit ? { text: `Deployed ${t.deployedCommit.slice(0, 7)}`, tone: "ok" } : undefined;
+  }
   if (t.status === "pending_deploy") return { text: "Waiting MacBook", tone: "warn" };
-  if (t.deployedCommit) return { text: `Deployed ${t.deployedCommit.slice(0, 7)}`, tone: "ok" };
+  if (t.gateStatus === "pending") {
+    return t.gateKind === "question"
+      ? { text: "Waiting for answers", tone: "warn" }
+      : { text: "Needs approval", tone: "warn" };
+  }
+  if (t.gateStatus === "answered" || (t.gateKind === "question" && t.gateStatus === "needs_work")) {
+    return { text: "Answered", tone: "accent" };
+  }
+  if (t.gateStatus === "needs_work") return { text: "Needs work", tone: "bad" };
   return undefined;
 }
 </script>

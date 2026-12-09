@@ -15,6 +15,7 @@ import {
   type SettingsPatch,
   type SubagentSpec,
   type TicketPriority,
+  type TicketQuestionAnswer,
   type TicketStatus,
   type TraceSource,
   type TraceStatus,
@@ -332,12 +333,13 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
     ticketAnswer: async (req, res) => {
       const b = body(req);
       const decision = str(b, "decision", 32);
-      if (decision !== "approved" && decision !== "needs_work") {
-        throw invalid('decision must be "approved" or "needs_work"');
+      if (decision !== "approved" && decision !== "needs_work" && decision !== "answered") {
+        throw invalid('decision must be "approved", "needs_work", or "answered"');
       }
       const note = str(b, "note", 4000);
-      const ticket = factory.tickets.answerGate(param(req.params.id), decision as GateDecision, note);
-      const submission = await agent().sendAnswer(ticket, decision as GateDecision, note);
+      const answers = Array.isArray(b.answers) ? (b.answers as TicketQuestionAnswer[]) : undefined;
+      const ticket = factory.tickets.answerGate(param(req.params.id), decision as GateDecision, note, answers);
+      const submission = await agent().sendAnswer(ticket, (ticket.gate?.status ?? decision) as GateDecision, note);
       res.json({ ticket, submission });
     },
     ticketMerge: async (req, res) => {

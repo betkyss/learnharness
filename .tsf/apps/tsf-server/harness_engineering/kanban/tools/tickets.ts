@@ -1,11 +1,49 @@
 // kanban_tickets: CRUD for tickets, plan subtasks, notes and proofs — parity with the Kanban Board & Ticket UI.
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { StringEnum, Type } from "@earendil-works/pi-ai";
-import { TICKET_PRIORITIES, TICKET_STATUSES, type Ticket } from "@tsf/shared";
+import { TICKET_PRIORITIES, TICKET_STATUSES, formatGateAnswers, formatGateQuestions, type Ticket } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
-import { IMAGE_FILE, imagesDir } from "../../../src/images/index.ts";
+import { IMAGE_FILE, imagesDir, saveUpload } from "../../../src/images/index.ts";
+import { duplicateProofWarning } from "./screenshot.ts";
+
+const within = (child: string, parent: string) => {
+  const rel = relative(parent, child);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+};
+
+/** Resolve an external proof path: only real files under /tmp, the OS temp dir, or <root>/.worktrees/<id>/ are allowed. */
+export function resolveExternalProof(raw: string, rootDir: string): string {
+  const abs = isAbsolute(raw) ? raw : resolve(rootDir, raw);
+  let real: string;
+  try {
+    real = realpathSync(abs);
+  } catch {
+    throw new Error(`Proof file "${raw}" does not exist.`);
+  }
+  const roots = ["/tmp", "/private/tmp", tmpdir()].flatMap((r) => {
+    try {
+      return [realpathSync(r)];
+    } catch {
+      return [];
+    }
+  });
+  let worktrees: string | undefined;
+  try {
+    worktrees = realpathSync(join(rootDir, ".worktrees"));
+  } catch {}
+  let realRoot = rootDir;
+  try {
+    realRoot = realpathSync(rootDir);
+  } catch {}
+  const inWorktree = worktrees !== undefined && within(real, worktrees) && relative(worktrees, real).includes("/");
+  // Inside the checkout only .worktrees/<id>/ counts, even when the checkout itself sits under a temp dir.
+  const ok = within(real, realRoot) ? inWorktree : inWorktree || roots.some((r) => within(real, r));
+  if (!ok) throw new Error(`Proof file "${raw}" must live under /tmp or .worktrees/<ticket-id>/.`);
+  return real;
+}
 
 const ACTIONS = [
   "list",
@@ -17,6 +55,7 @@ const ACTIONS = [
   "add_note",
   "attach_proof",
   "delete_proof",
+  "clear_proofs",
   "delete",
 ] as const;
 
@@ -29,9 +68,11 @@ function formatTicket(t: Ticket): string {
   if (t.deployedCommit) lines.push(`deployedCommit: ${t.deployedCommit}`);
   if (t.deployError) lines.push(`deployError: ${t.deployError}`);
   if (t.gate) {
-    lines.push(
-      `gate: ${t.gate.status} on ${t.gate.commit.slice(0, 9)} — ${t.gate.question}${t.gate.note ? ` (note: ${t.gate.note})` : ""}`,
-    );
+    const qText = t.gate.kind === "question" ? formatGateQuestions(t.gate) : t.gate.question;
+    const aText = t.gate.kind === "question" ? formatGateAnswers(t.gate.questions, t.gate.answers, t.gate.note) : t.gate.note;
+    lines.push(`gate: ${t.gate.status} (${t.gate.kind ?? "approval"}) on ${t.gate.commit.slice(0, 9)}`);
+    if (qText) lines.push(qText);
+    if (aText) lines.push(`answer:\n${aText}`);
   }
   if (t.description) lines.push("", "## Spec", t.description);
   if (t.plan.length) {
@@ -50,7 +91,7 @@ export function ticketsTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "kanban_tickets",
     description:
-      "Manage tickets on the Kanban board: list, get, create, update fields/status, set_plan (subtask checklist), toggle_subtask, add_note, attach_proof, delete_proof, or delete. Note: human gate answers (Approve / Needs work) are engineer-only.",
+      "Manage tickets on the Kanban board: list, get, create, update fields/status, set_plan (subtask checklist), toggle_subtask, add_note, attach_proof, delete_proof, clear_proofs (remove every proof on the ticket), or delete. Note: human gate answers (Approve / Needs work) are engineer-only.",
     parameters: Type.Object({
       action: StringEnum(ACTIONS, { description: "Operation to perform." }),
       id: Type.Optional(Type.String({ description: "Ticket id (kebab-case)." })),
@@ -71,7 +112,7 @@ export function ticketsTool(deps: FactoryDeps) {
       subtask_id: Type.Optional(Type.String({ description: "toggle_subtask: subtask id." })),
       done: Type.Optional(Type.Boolean({ description: "toggle_subtask: checked state (default toggles)." })),
       note: Type.Optional(Type.String({ description: "add_note: progress or verification summary." })),
-      file: Type.Optional(Type.String({ description: "attach_proof: image file name in .data/images/." })),
+      file: Type.Optional(Type.String({ description: "attach_proof: image name in .data/images/, or a png/jpg/webp/gif path under /tmp or .worktrees/<ticket-id>/ (copied into .data/images/)." })),
       caption: Type.Optional(Type.String({ description: "attach_proof: short caption describing the screenshot." })),
       proof_id: Type.Optional(Type.String({ description: "delete_proof: proof id to remove." })),
     }),
@@ -146,12 +187,35 @@ export function ticketsTool(deps: FactoryDeps) {
           return toolText(`Added note to ${t.id} (${t.notes.length} notes).`);
         }
         if (args.action === "attach_proof") {
-          if (!args.file || !IMAGE_FILE.test(args.file)) return toolError("attach_proof needs a valid image file name in .data/images/.");
-          if (!existsSync(join(imagesDir(deps.config.paths.dataDir), args.file))) {
-            return toolError(`Image "${args.file}" not found in .data/images/. Capture one with kanban_screenshot first.`);
+          if (!args.file) return toolError("attach_proof needs file: an image name in .data/images/ or a path under /tmp or .worktrees/<ticket-id>/.");
+          if (!deps.tickets.get(args.id)) return toolError(`No ticket "${args.id}".`);
+          const dir = imagesDir(deps.config.paths.dataDir);
+          let file = args.file;
+          let bytes: Buffer;
+          let copied = "";
+          if (IMAGE_FILE.test(file) && existsSync(join(dir, file))) {
+            bytes = readFileSync(join(dir, file));
+          } else if (file.includes("/")) {
+            const src = resolveExternalProof(file, deps.config.paths.rootDir);
+            bytes = readFileSync(src);
+            const warningPre = duplicateProofWarning(deps, args.id, bytes);
+            file = saveUpload(dir, bytes, "proof").file;
+            copied = ` (copied from ${src})`;
+            const t = deps.tickets.addProof(args.id, { file, caption: args.caption ?? "" }, "agent");
+            return toolText([`Attached proof ${file}${copied} to ${t.id} (${t.proofCount} proofs).`, warningPre].filter(Boolean).join("\n"));
+          } else {
+            return toolError(`Image "${args.file}" not found in .data/images/. Capture one with kanban_screenshot, or pass a path under /tmp or .worktrees/<ticket-id>/.`);
           }
-          const t = deps.tickets.addProof(args.id, { file: args.file, caption: args.caption ?? "" }, "agent");
-          return toolText(`Attached proof ${args.file} to ${t.id} (${t.proofCount} proofs).`);
+          const warning = duplicateProofWarning(deps, args.id, bytes);
+          const t = deps.tickets.addProof(args.id, { file, caption: args.caption ?? "" }, "agent");
+          return toolText([`Attached proof ${file} to ${t.id} (${t.proofCount} proofs).`, warning].filter(Boolean).join("\n"));
+        }
+        if (args.action === "clear_proofs") {
+          const cur = deps.tickets.get(args.id);
+          if (!cur) return toolError(`No ticket "${args.id}".`);
+          if (!cur.proofs.length) return toolText(`${args.id} has no proofs.`);
+          for (const p of cur.proofs) deps.tickets.deleteProof(args.id, p.id);
+          return toolText(`Removed all ${cur.proofs.length} proofs from ${args.id}.`);
         }
         if (args.action === "delete_proof") {
           if (!args.proof_id) return toolError("delete_proof needs proof_id.");

@@ -161,6 +161,64 @@ test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing
     f.factory.tickets.answerGate(t3.id, "approved");
     await assert.rejects(f.factory.deploy.mergeAndDeploy(t3.id), (e: Error) => e.name === "TicketError" && /Branch moved/.test(e.message));
 
+    // 6b. Structured questions: options + multi-select + custom answer + move to Queue on submit
+    const tq = await f.api.call<Ticket>("ticketCreate", { body: { title: "Clarify UX options" } });
+    const askedQ = f.factory.tickets.askGate(tq.id, {
+      kind: "question",
+      question: "Need two UX choices before implementing.",
+      commit: "aaaa11112222",
+      questions: [
+        {
+          id: "placement",
+          prompt: "Where should the button live?",
+          options: [
+            { id: "top", label: "Top bar", description: "Always visible" },
+            { id: "modal", label: "Settings modal" },
+          ],
+        },
+        {
+          id: "targets",
+          prompt: "Which clients?",
+          multiSelect: true,
+          options: [{ id: "web", label: "Web UI" }, { id: "tg", label: "Telegram" }],
+        },
+      ],
+    });
+    assert.equal(askedQ.status, "review");
+    assert.equal(askedQ.gateKind, "question");
+    assert.equal(askedQ.gate?.questions?.length, 2);
+
+    // Rejects missing answer for Q2 and rejects Approve on question gates
+    await assert.rejects(
+      f.api.call("ticketAnswer", { params: { id: tq.id }, body: { decision: "approved" } }),
+      (e: TsfError) => e.status === 400,
+    );
+    await assert.rejects(
+      f.api.call("ticketAnswer", {
+        params: { id: tq.id },
+        body: { decision: "answered", answers: [{ questionId: "placement", selected: ["top"] }] },
+      }),
+      (e: TsfError) => e.status === 400 && /question 2/i.test(e.message),
+    );
+
+    // Valid structured answers + optional note -> gate.status = "answered", card returns to Queue
+    const answeredQ = await f.api.call<{ ticket: Ticket }>("ticketAnswer", {
+      params: { id: tq.id },
+      body: {
+        decision: "answered",
+        note: "Keep it minimal",
+        answers: [
+          { questionId: "placement", selected: [], custom: "Inside ticket header" },
+          { questionId: "targets", selected: ["web", "tg"] },
+        ],
+      },
+    });
+    assert.equal(answeredQ.ticket.status, "queue");
+    assert.equal(answeredQ.ticket.gate?.status, "answered");
+    assert.equal(answeredQ.ticket.gate?.answers?.length, 2);
+    assert.equal(answeredQ.ticket.gate?.answers?.[0].custom, "Inside ticket header");
+    await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
+
     // 7. Kanban settings validation + hand-edit preservation
     const updatedCfg = await f.api.call<Settings>("settingsPatch", { body: { kanban: { probeIntervalSec: 30, pushOnMerge: false } } });
     assert.equal(updatedCfg.kanban.probeIntervalSec, 30);

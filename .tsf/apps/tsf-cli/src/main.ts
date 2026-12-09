@@ -14,6 +14,8 @@ import {
   ago,
   clip,
   duration,
+  formatGateAnswers,
+  formatGateQuestions,
   modelLabel,
   newRequestId,
   qualifiedModelId,
@@ -966,7 +968,20 @@ async function main() {
             ...(t.mergedCommit ? [`merged: ${t.mergedCommit}`] : []),
             ...(t.deployedCommit ? [`deployed: ${t.deployedCommit}`] : []),
             ...(t.deployError ? [`deployError: ${t.deployError}`] : []),
-            ...(t.gate ? [`gate: ${t.gate.status} (${t.gate.commit.slice(0, 9)}) ${t.gate.question}${t.gate.note ? ` — ${t.gate.note}` : ""}`] : []),
+            ...(t.gate
+              ? [
+                  `gate: ${t.gate.status} (${t.gate.kind ?? "approval"}, ${t.gate.commit.slice(0, 9)})`,
+                  ...(t.gate.kind === "question" ? [formatGateQuestions(t.gate)] : [t.gate.question]),
+                  ...(t.gate.kind === "question"
+                    ? (() => {
+                        const ans = formatGateAnswers(t.gate.questions, t.gate.answers, t.gate.note);
+                        return ans ? [`answers:\n${ans}`] : [];
+                      })()
+                    : t.gate.note
+                      ? [`note: ${t.gate.note}`]
+                      : []),
+                ]
+              : []),
             ...(t.description ? ["", t.description] : []),
             ...(t.plan.length ? ["", "Plan:", ...t.plan.map((s) => `  [${s.done ? "x" : " "}] ${s.text}`)] : []),
             ...(t.proofs.length ? ["", "Proofs:", ...t.proofs.map((p) => `  ${p.url}  ${p.caption}`)] : []),
@@ -1014,12 +1029,12 @@ async function main() {
         const t = await api.call<Ticket>("ticketNote", { params: { id }, body: { text } });
         return out(t, () => `Added note to ${t.id}.`);
       }
-      if (sub === "approve" || sub === "reject") {
+      if (sub === "approve" || sub === "reject" || sub === "answer") {
         const id = rest[0] ?? fail(`Usage: tsf tickets ${sub} <id> [--note "<text>"]`);
-        const decision = sub === "approve" ? "approved" : "needs_work";
+        const decision = sub === "approve" ? "approved" : sub === "answer" ? "answered" : "needs_work";
         const note = str(flags.note) ?? (rest.slice(1).join(" ") || undefined);
         const res = await api.call<{ ticket: Ticket }>("ticketAnswer", { params: { id }, body: { decision, note } });
-        return out(res, () => `${sub === "approve" ? "Approved" : "Sent back"} ${res.ticket.id}.`);
+        return out(res, () => `${sub === "approve" ? "Approved" : sub === "answer" ? "Answered" : "Sent back"} ${res.ticket.id} (${res.ticket.status}).`);
       }
       if (sub === "merge") {
         const id = rest[0] ?? fail("Usage: tsf tickets merge <id>");

@@ -34,6 +34,7 @@ import {
   type Snippet,
   type Ticket,
   type TicketPriority,
+  type TicketQuestionAnswer,
   type TicketStatus,
   type TicketSubtask,
   type TraceDetail,
@@ -560,10 +561,37 @@ export function openJobRun(id: number) {
 
 // ------------------------------------------------------------------ kanban & deploy
 
+function cacheTicket(t: Ticket) {
+  tickets.set(t.id, t);
+  if (factory.value) {
+    const meta = {
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      priority: t.priority,
+      position: t.position,
+      planDone: t.planDone,
+      planTotal: t.planTotal,
+      proofCount: t.proofCount,
+      ...(t.branch ? { branch: t.branch } : {}),
+      ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
+      ...(t.gateKind ? { gateKind: t.gateKind } : {}),
+      ...(t.mergedCommit ? { mergedCommit: t.mergedCommit } : {}),
+      ...(t.deployedCommit ? { deployedCommit: t.deployedCommit } : {}),
+      ...(t.hasDeployError ? { hasDeployError: true } : {}),
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+    };
+    const idx = factory.value.tickets.findIndex((x) => x.id === t.id);
+    const next = idx >= 0 ? factory.value.tickets.map((x, i) => (i === idx ? meta : x)) : [...factory.value.tickets, meta];
+    factory.value = { ...factory.value, tickets: next };
+  }
+}
+
 export const createTicket = (input: { title: string; description?: string; status?: TicketStatus; priority?: TicketPriority; plan?: { text: string; done?: boolean }[] }) =>
   attempt(() => api.call<Ticket>("ticketCreate", { body: input })).then((t) => {
     if (t) {
-      tickets.set(t.id, t);
+      cacheTicket(t);
       openTicket(t.id);
     }
     return t;
@@ -574,7 +602,7 @@ export const updateTicket = (
   change: { title?: string; description?: string; status?: TicketStatus; priority?: TicketPriority; position?: number; plan?: TicketSubtask[] },
 ) =>
   attempt(() => api.call<Ticket>("ticketUpdate", { params: { id }, body: change })).then((t) => {
-    if (t) tickets.set(t.id, t);
+    if (t) cacheTicket(t);
     return t;
   });
 
@@ -582,6 +610,7 @@ export const deleteTicket = (id: string) =>
   attempt(() => api.call("ticketDelete", { params: { id } })).then((ok) => {
     if (ok) {
       tickets.delete(id);
+      if (factory.value) factory.value = { ...factory.value, tickets: factory.value.tickets.filter((x) => x.id !== id) };
       if (ui.activeTicket === id) ui.activeTicket = null;
     }
     return ok;
@@ -589,7 +618,7 @@ export const deleteTicket = (id: string) =>
 
 export const addTicketNote = (id: string, text: string) =>
   attempt(() => api.call<Ticket>("ticketNote", { params: { id }, body: { text } })).then((t) => {
-    if (t) tickets.set(t.id, t);
+    if (t) cacheTicket(t);
     return t;
   });
 
@@ -601,20 +630,30 @@ export async function uploadTicketProof(id: string, file: File, caption = ""): P
     reader.readAsDataURL(file);
   });
   return attempt(() => api.call<Ticket>("ticketProof", { params: { id }, body: { data, caption } })).then((t) => {
-    if (t) tickets.set(t.id, t);
+    if (t) cacheTicket(t);
     return t;
   });
 }
 
 export const deleteTicketProof = (id: string, proofId: string) =>
   attempt(() => api.call<Ticket>("ticketProofDelete", { params: { id, proofId } })).then((t) => {
-    if (t) tickets.set(t.id, t);
+    if (t) cacheTicket(t);
     return t;
   });
 
-export const answerTicketGate = (id: string, decision: GateDecision, note?: string) =>
-  attempt(() => api.call<{ ticket: Ticket }>("ticketAnswer", { params: { id }, body: { decision, note } })).then((res) => {
-    if (res?.ticket) tickets.set(res.ticket.id, res.ticket);
+export const answerTicketGate = (
+  id: string,
+  decision: GateDecision,
+  note?: string,
+  answers?: TicketQuestionAnswer[],
+) =>
+  attempt(() =>
+    api.call<{ ticket: Ticket }>("ticketAnswer", {
+      params: { id },
+      body: { decision, ...(note ? { note } : {}), ...(answers ? { answers } : {}) },
+    }),
+  ).then((res) => {
+    if (res?.ticket) cacheTicket(res.ticket);
     return res;
   });
 

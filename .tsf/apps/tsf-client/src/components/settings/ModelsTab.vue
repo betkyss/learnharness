@@ -2,8 +2,8 @@
 // Model, one of the core four: the tier the agent runs on now with its thinking level, and the stack of tiers and grades.
 // With Full Model Names off (the default), real model names never show; turn it on to see and change them. Agent
 // settings has the same switch.
-import { computed, ref, watch } from "vue";
-import { Eye, EyeOff, ExternalLink, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ChevronDown, ChevronRight, Eye, EyeOff, ExternalLink, KeyRound, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import {
   DEFAULT_STACK,
   providerLabel,
@@ -85,6 +85,9 @@ const RELAY_API_OPTIONS: { id: RelayApi; label: string; placeholder: string }[] 
 ];
 
 const formOpen = ref(false);
+const formMode = ref<"relay" | "openrouter">("relay");
+const openrouterKey = ref("");
+const showOpenrouterKey = ref(false);
 const editingId = ref<string | null>(null);
 const idTouched = ref(false);
 const showFormKey = ref(false);
@@ -93,6 +96,42 @@ const form = ref({ name: "", id: "", api: "openai-completions" as RelayApi, base
 const keyEditId = ref<string | null>(null);
 const keyDraft = ref("");
 const showRowKey = ref(false);
+
+const menuOpenId = ref<string | null>(null);
+const expandedId = ref<string | null>(null);
+
+const openrouterStatus = computed(() => providerInfo.value.get("openrouter"));
+const openrouterUsed = computed(() => s.value.models.stack.some((r) => providerOf(r) === "openrouter"));
+const openrouterVisible = computed(() => {
+  const p = openrouterStatus.value;
+  return !!p && (p.configured || p.hasStoredKey || openrouterUsed.value);
+});
+const visibleProviders = computed(() =>
+  state.value.providers.filter((p) => p.id !== "openrouter" || openrouterVisible.value),
+);
+
+function onWindowClick() {
+  if (menuOpenId.value) menuOpenId.value = null;
+}
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && menuOpenId.value) menuOpenId.value = null;
+}
+onMounted(() => {
+  window.addEventListener("click", onWindowClick);
+  window.addEventListener("keydown", onWindowKeydown);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("click", onWindowClick);
+  window.removeEventListener("keydown", onWindowKeydown);
+});
+
+function toggleMenu(id: string) {
+  menuOpenId.value = menuOpenId.value === id ? null : id;
+}
+
+function toggleExpand(id: string) {
+  expandedId.value = expandedId.value === id ? null : id;
+}
 
 const slugifyId = (name: string) =>
   name
@@ -127,10 +166,14 @@ function onIdInput(value: string) {
 
 function openAddProvider() {
   editingId.value = null;
+  formMode.value = "relay";
+  openrouterKey.value = "";
+  showOpenrouterKey.value = false;
   idTouched.value = false;
   showFormKey.value = false;
   keyEditId.value = null;
   keyDraft.value = "";
+  menuOpenId.value = null;
   form.value = { name: "", id: "", api: "openai-completions", baseUrl: "", keyInput: "" };
   formOpen.value = true;
 }
@@ -139,10 +182,12 @@ function openEditProvider(id: string) {
   const cfg = s.value.providers.find((p) => p.id === id);
   if (!cfg) return;
   editingId.value = id;
+  formMode.value = "relay";
   idTouched.value = true;
   showFormKey.value = false;
   keyEditId.value = null;
   keyDraft.value = "";
+  menuOpenId.value = null;
   // Never prefill a secret token; only an env var name from settings.json is shown.
   form.value = { name: cfg.name, id: cfg.id, api: cfg.api, baseUrl: cfg.baseUrl, keyInput: cfg.apiKeyEnv ?? "" };
   formOpen.value = true;
@@ -152,10 +197,23 @@ function closeForm() {
   formOpen.value = false;
   editingId.value = null;
   form.value.keyInput = "";
+  openrouterKey.value = "";
+}
+
+function saveOpenRouter() {
+  return authAction(async () => {
+    const key = openrouterKey.value.trim();
+    if (!key) return;
+    const saved = await setProviderKey("openrouter", key);
+    if (!saved) return;
+    closeForm();
+    toast("Added OpenRouter", "ok");
+  });
 }
 
 function openRowKey(id: string) {
   formOpen.value = false;
+  menuOpenId.value = null;
   keyEditId.value = id;
   keyDraft.value = "";
   showRowKey.value = false;
@@ -350,13 +408,50 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
           <button v-if="!formOpen" class="btn small" :disabled="busy" @click="openAddProvider"><Plus :size="13" /> Add provider</button>
         </div>
 
-        <form v-if="formOpen" class="auth-box provider-form" @submit.prevent="saveProvider">
+        <form v-if="formOpen" class="auth-box provider-form" @submit.prevent="formMode === 'openrouter' ? saveOpenRouter() : saveProvider()">
           <div class="auth-box-head">
-            <strong>{{ editingId ? `Edit ${form.name || editingId}` : "Add relay provider" }}</strong>
+            <strong>{{ editingId ? `Edit ${form.name || editingId}` : "Add provider" }}</strong>
+            <div v-if="!editingId && !openrouterVisible" class="segmented provider-mode-switch" role="tablist" aria-label="Provider type">
+              <button type="button" role="tab" :aria-selected="formMode === 'relay'" :class="{ on: formMode === 'relay' }" @click="formMode = 'relay'">
+                Custom API
+              </button>
+              <button type="button" role="tab" :aria-selected="formMode === 'openrouter'" :class="{ on: formMode === 'openrouter' }" @click="formMode = 'openrouter'">
+                OpenRouter
+              </button>
+            </div>
             <span class="spacer" />
             <button type="button" class="btn small ghost" :disabled="busy" @click="closeForm">Cancel</button>
           </div>
-          <div class="provider-form-grid">
+
+          <div v-if="formMode === 'openrouter'" class="provider-form-grid">
+            <label class="provider-field provider-field-wide">
+              <span class="faint">OpenRouter API key</span>
+              <div class="provider-key-row">
+                <input
+                  v-model="openrouterKey"
+                  class="input mono"
+                  :type="showOpenrouterKey ? 'text' : 'password'"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="OpenRouter API key"
+                  placeholder="sk-or-..."
+                  required
+                />
+                <button
+                  type="button"
+                  class="btn small ghost"
+                  :aria-label="showOpenrouterKey ? 'Hide key' : 'Show key'"
+                  @click="showOpenrouterKey = !showOpenrouterKey"
+                >
+                  <EyeOff v-if="showOpenrouterKey" :size="13" />
+                  <Eye v-else :size="13" />
+                </button>
+              </div>
+              <span class="faint provider-hint">Saved privately in .data/auth.json (or set <span class="mono">OPENROUTER_API_KEY</span> in .env).</span>
+            </label>
+          </div>
+
+          <div v-else class="provider-form-grid">
             <label class="provider-field">
               <span class="faint">Name</span>
               <input
@@ -420,15 +515,28 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
                 </button>
               </div>
               <span class="faint provider-hint">
-                <template v-if="formKeyMode === 'env'">Reads from environment variable <span class="mono">{{ form.keyInput.trim() }}</span> in .env.</template>
-                <template v-else-if="formKeyMode === 'secret'">Saves token privately in .data/auth.json (never written to settings.json).</template>
-                <template v-else-if="editingId && providerInfo.get(editingId)?.hasStoredKey">Leave blank to keep the stored key in .data/auth.json.</template>
-                <template v-else>Paste an API token (saved to .data/auth.json) or an env variable name (read from .env).</template>
+                <template v-if="formKeyMode === 'env'">Reads <span class="mono">{{ form.keyInput.trim() }}</span> from .env.</template>
+                <template v-else-if="formKeyMode === 'secret'">Saved privately in .data/auth.json.</template>
+                <template v-else-if="editingId && providerInfo.get(editingId)?.hasStoredKey">Leave blank to keep stored key.</template>
+                <template v-else>Paste a token (saved to .data/auth.json) or an env var name.</template>
               </span>
             </label>
           </div>
           <div class="provider-form-actions">
-            <button type="submit" class="btn small primary" :disabled="busy || !form.name.trim() || !form.id.trim() || !form.baseUrl.trim()">
+            <button
+              v-if="formMode === 'openrouter'"
+              type="submit"
+              class="btn small primary"
+              :disabled="busy || !openrouterKey.trim()"
+            >
+              Add OpenRouter
+            </button>
+            <button
+              v-else
+              type="submit"
+              class="btn small primary"
+              :disabled="busy || !form.name.trim() || !form.id.trim() || !form.baseUrl.trim()"
+            >
               {{ editingId ? "Save changes" : "Add provider" }}
             </button>
             <button type="button" class="btn small ghost" :disabled="busy" @click="closeForm">Cancel</button>
@@ -436,44 +544,102 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
         </form>
 
         <div class="provider-list">
-          <div v-for="p in state.providers" :key="p.id">
+          <div v-for="p in visibleProviders" :key="p.id" class="provider-item">
             <div class="provider-row">
-              <div>
+              <div class="provider-info">
                 <div class="provider-title">
-                  {{ p.name }}
-                  <span v-if="p.hasStoredKey" class="chip ok provider-key-chip">Key saved</span>
+                  <span class="provider-name">{{ p.name }}</span>
+                  <span v-if="p.status && p.status !== 'ok'" class="chip provider-key-chip" :class="statusClass(p.status)" :title="p.reason">
+                    {{ p.status }}
+                  </span>
+                  <span v-else-if="p.hasStoredKey" class="chip ok provider-key-chip">Key saved</span>
+                  <span v-else-if="p.configured" class="chip ok provider-key-chip">Connected</span>
+                  <span v-else class="chip provider-key-chip">Disconnected</span>
+                  <button
+                    v-if="p.models?.length || p.reason"
+                    type="button"
+                    class="provider-expand-btn"
+                    :aria-expanded="expandedId === p.id"
+                    @click="toggleExpand(p.id)"
+                  >
+                    <ChevronDown v-if="expandedId === p.id" :size="12" />
+                    <ChevronRight v-else :size="12" />
+                    <template v-if="p.models?.length">{{ p.models.length }} model{{ p.models.length === 1 ? "" : "s" }}</template>
+                    <template v-else>Details</template>
+                  </button>
                 </div>
-                <div class="faint provider-sub">
-                  <template v-if="p.configured">Connected via {{ p.source ?? p.name }}</template>
-                  <template v-else-if="p.hasStoredKey">Key saved in auth.json</template>
-                  <template v-else-if="p.keyEnv">Set {{ p.keyEnv }} in .env or save a key</template>
-                  <template v-else-if="p.isRelay">No API key saved</template>
-                  <template v-else>Subscription disconnected</template>
-                </div>
-                <div v-if="p.status" class="faint provider-sub">
-                  <span class="chip" :class="statusClass(p.status)">{{ p.status }}</span> {{ p.reason }}
-                </div>
-                <div v-if="p.models?.length" class="faint provider-sub">
-                  {{ p.models.length }} model{{ p.models.length === 1 ? "" : "s" }}: {{ p.models.slice(0, 6).map((m) => m.id).join(", ") }}<template v-if="p.models.length > 6">, +{{ p.models.length - 6 }} more</template>
-                </div>
+                <div v-if="p.isSubscription && p.configured && p.source" class="faint provider-sub">{{ p.source }}</div>
+                <div v-else-if="!p.isSubscription && !p.hasStoredKey && p.keyEnv" class="faint provider-sub mono">{{ p.keyEnv }}</div>
               </div>
               <div class="provider-actions">
-                <button v-if="!p.isSubscription" class="btn small" :disabled="busy || state.provider === 'faux'" title="One tiny chat with the real key" @click="authAction(() => runTest(p.id))">Test</button>
-                <button v-if="p.isRelay" class="btn small" :disabled="busy || state.provider === 'faux'" title="Re-probe the endpoint and rediscover models" @click="authAction(() => refreshProviderModels(p.id))"><RefreshCw :size="13" /> Refresh</button>
-                <template v-if="p.isRelay">
-                  <button class="btn small" :disabled="busy" @click="openRowKey(p.id)"><KeyRound :size="13" /> {{ p.hasStoredKey ? "Replace key" : "Set key" }}</button>
-                  <button v-if="p.hasStoredKey" class="btn small ghost" :disabled="busy" @click="removeRowKey(p.id)">Remove key</button>
-                  <button class="btn small ghost" :disabled="busy" :aria-label="`Edit ${p.name}`" @click="openEditProvider(p.id)"><Pencil :size="13" /> Edit</button>
-                  <button class="btn small ghost" :disabled="busy" :aria-label="`Delete ${p.name}`" @click="deleteProvider(p.id)"><Trash2 :size="13" /> Delete</button>
-                </template>
+                <button
+                  v-if="!p.isSubscription"
+                  class="btn small"
+                  :disabled="busy || state.provider === 'faux'"
+                  title="Send a tiny test request"
+                  @click="authAction(() => runTest(p.id))"
+                >
+                  Test
+                </button>
+                <button
+                  v-if="p.isRelay"
+                  class="btn small icon-btn"
+                  :disabled="busy || state.provider === 'faux'"
+                  aria-label="Refresh models"
+                  title="Re-probe endpoint and rediscover models"
+                  @click="authAction(() => refreshProviderModels(p.id))"
+                >
+                  <RefreshCw :size="13" />
+                </button>
+                <div v-if="p.isRelay || p.id === 'openrouter'" class="provider-menu-wrap" @click.stop>
+                  <button
+                    type="button"
+                    class="btn small ghost icon-btn"
+                    :disabled="busy"
+                    :aria-label="`Actions for ${p.name}`"
+                    :aria-expanded="menuOpenId === p.id"
+                    @click="toggleMenu(p.id)"
+                  >
+                    <MoreHorizontal :size="14" />
+                  </button>
+                  <div v-if="menuOpenId === p.id" class="provider-menu" role="menu">
+                    <button type="button" role="menuitem" class="provider-menu-item" @click="openRowKey(p.id)">
+                      <KeyRound :size="13" /> {{ p.hasStoredKey ? "Replace key" : "Set key" }}
+                    </button>
+                    <button v-if="p.hasStoredKey" type="button" role="menuitem" class="provider-menu-item" @click="menuOpenId = null; removeRowKey(p.id)">
+                      <Trash2 :size="13" /> Remove key
+                    </button>
+                    <button v-if="p.isRelay" type="button" role="menuitem" class="provider-menu-item" :aria-label="`Edit ${p.name}`" @click="openEditProvider(p.id)">
+                      <Pencil :size="13" /> Edit
+                    </button>
+                    <button v-if="p.isRelay" type="button" role="menuitem" class="provider-menu-item danger" :aria-label="`Delete ${p.name}`" @click="menuOpenId = null; deleteProvider(p.id)">
+                      <Trash2 :size="13" /> Delete
+                    </button>
+                  </div>
+                </div>
                 <template v-if="p.isSubscription && p.configured">
-                  <button v-if="p.id === 'antigravity'" class="btn small" :disabled="busy" @click="authAction(() => refreshProviderModels(p.id))"><RefreshCw :size="13" /> Refresh</button>
+                  <button
+                    v-if="p.id === 'antigravity'"
+                    class="btn small icon-btn"
+                    :disabled="busy"
+                    aria-label="Refresh models"
+                    title="Refresh models"
+                    @click="authAction(() => refreshProviderModels(p.id))"
+                  >
+                    <RefreshCw :size="13" />
+                  </button>
                   <button class="btn small ghost" :disabled="busy" @click="authAction(() => logoutProvider(p.id))">Sign out</button>
                 </template>
                 <template v-else-if="p.isSubscription">
                   <button class="btn small primary" :disabled="busy || pending || state.provider === 'faux'" @click="signIn(p.id, 'browser')">Sign in</button>
                   <button v-if="p.id === 'openai-codex'" class="btn small" :disabled="busy || pending || state.provider === 'faux'" @click="signIn(p.id, 'device_code')">Device code</button>
                 </template>
+              </div>
+            </div>
+            <div v-if="expandedId === p.id && (p.models?.length || p.reason)" class="provider-details">
+              <div v-if="p.reason" class="faint provider-detail-reason">{{ p.reason }}</div>
+              <div v-if="p.models?.length" class="provider-model-chips">
+                <span v-for="m in p.models" :key="m.id" class="provider-model-chip mono">{{ m.id }}</span>
               </div>
             </div>
             <form v-if="keyEditId === p.id" class="auth-box" @submit.prevent="saveRowKey(p.id)">

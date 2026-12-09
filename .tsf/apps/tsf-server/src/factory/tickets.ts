@@ -5,6 +5,8 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   TICKET_PRIORITIES,
   TICKET_STATUSES,
+  formatGateAnswers,
+  formatGateQuestions,
   isActionableTicket,
   isTicketPriority,
   isTicketStatus,
@@ -17,6 +19,9 @@ import {
   type TicketNote,
   type TicketPriority,
   type TicketProof,
+  type TicketQuestion,
+  type TicketQuestionAnswer,
+  type TicketQuestionOption,
   type TicketStatus,
   type TicketSubtask,
 } from "@tsf/shared";
@@ -126,6 +131,90 @@ function sanitizePlan(raw: unknown): TicketSubtask[] {
     seen.add(id);
     return { id, text: text.slice(0, 240), done: rec.done === true };
   });
+}
+
+function sanitizeQuestions(raw: unknown): TicketQuestion[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new TicketError("questions must be a non-empty array.");
+  if (raw.length > 12) throw new TicketError("At most 12 questions per request.");
+  const seenQ = new Set<string>();
+  return raw.map((item, qi) => {
+    if (!item || typeof item !== "object") throw new TicketError(`Question ${qi + 1} must be an object.`);
+    const rec = item as { id?: unknown; prompt?: unknown; options?: unknown; multiSelect?: unknown; multi_select?: unknown };
+    const prompt = typeof rec.prompt === "string" ? rec.prompt.trim().slice(0, 500) : "";
+    if (!prompt) throw new TicketError(`Question ${qi + 1} needs a non-empty prompt.`);
+    let id = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim().slice(0, 32) : `q${qi + 1}`;
+    while (seenQ.has(id)) id = `q${qi + 1}-${SHORT_ID().slice(0, 4)}`;
+    seenQ.add(id);
+
+    if (!Array.isArray(rec.options) || rec.options.length < 2) {
+      throw new TicketError(`Question "${prompt}" needs at least 2 options.`);
+    }
+    if (rec.options.length > 10) throw new TicketError(`Question "${prompt}" can have at most 10 options.`);
+    const seenOpt = new Set<string>();
+    const options: TicketQuestionOption[] = rec.options.map((rawOpt, oi) => {
+      if (typeof rawOpt === "string") {
+        const label = rawOpt.trim().slice(0, 160);
+        if (!label) throw new TicketError(`Question "${prompt}" option ${oi + 1} cannot be empty.`);
+        let optId = `o${oi + 1}`;
+        while (seenOpt.has(optId)) optId = `o${oi + 1}-${SHORT_ID().slice(0, 4)}`;
+        seenOpt.add(optId);
+        return { id: optId, label };
+      }
+      if (!rawOpt || typeof rawOpt !== "object") throw new TicketError(`Question "${prompt}" option ${oi + 1} must be a string or object.`);
+      const orec = rawOpt as { id?: unknown; label?: unknown; description?: unknown };
+      const label = typeof orec.label === "string" ? orec.label.trim().slice(0, 160) : "";
+      if (!label) throw new TicketError(`Question "${prompt}" option ${oi + 1} needs a non-empty label.`);
+      let optId = typeof orec.id === "string" && orec.id.trim() ? orec.id.trim().slice(0, 32) : `o${oi + 1}`;
+      while (seenOpt.has(optId)) optId = `o${oi + 1}-${SHORT_ID().slice(0, 4)}`;
+      seenOpt.add(optId);
+      const description = typeof orec.description === "string" && orec.description.trim() ? orec.description.trim().slice(0, 240) : undefined;
+      return { id: optId, label, ...(description ? { description } : {}) };
+    });
+
+    const multiSelect = rec.multiSelect === true || rec.multi_select === true;
+    return { id, prompt, options, ...(multiSelect ? { multiSelect: true } : {}) };
+  });
+}
+
+function sanitizeAnswers(questions: readonly TicketQuestion[], raw: unknown): TicketQuestionAnswer[] {
+  if (!Array.isArray(raw)) throw new TicketError("answers must be an array.");
+  const byId = new Map<string, { selected: string[]; custom?: string }>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") throw new TicketError("Each answer must be an object.");
+    const rec = item as { questionId?: unknown; selected?: unknown; custom?: unknown };
+    const questionId = typeof rec.questionId === "string" ? rec.questionId.trim() : "";
+    if (!questionId) throw new TicketError("Each answer needs a questionId.");
+    const selected = Array.isArray(rec.selected)
+      ? [...new Set(rec.selected.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim()))]
+      : [];
+    const custom = typeof rec.custom === "string" && rec.custom.trim() ? rec.custom.trim().slice(0, 1500) : undefined;
+    byId.set(questionId, { selected, ...(custom ? { custom } : {}) });
+  }
+
+  return questions.map((q, qi) => {
+    const entry = byId.get(q.id);
+    const validIds = new Set(q.options.map((o) => o.id));
+    const selected = (entry?.selected ?? []).filter((optId) => {
+      if (!validIds.has(optId)) throw new TicketError(`Unknown option "${optId}" for question ${qi + 1}.`);
+      return true;
+    });
+    if (!q.multiSelect && selected.length > 1) {
+      throw new TicketError(`Question ${qi + 1} allows only one option.`);
+    }
+    const custom = entry?.custom;
+    if (selected.length === 0 && !custom) {
+      throw new TicketError(`Please answer question ${qi + 1}: "${q.prompt}".`);
+    }
+    return { questionId: q.id, selected, ...(custom ? { custom } : {}) };
+  });
+}
+
+export interface AskGateQuestionInput {
+  id?: string;
+  prompt: string;
+  options: (string | { id?: string; label: string; description?: string })[];
+  multiSelect?: boolean;
+  multi_select?: boolean;
 }
 
 export interface CreateTicketInput {
@@ -273,20 +362,32 @@ export class TicketStore {
     return this.changed(id);
   }
 
-  /** Record a non-blocking approval or question gate pinned to a commit SHA and move the ticket to Review. */
-  askGate(id: string, input: { question: string; commit: string; kind?: TicketGateKind }): Ticket {
+  /** Record a non-blocking approval or question gate pinned to a commit SHA and move the ticket to Waiting for Human. */
+  askGate(id: string, input: { question?: string; questions?: AskGateQuestionInput[]; commit: string; kind?: TicketGateKind }): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
-    const question = input.question?.trim();
-    if (!question) throw new TicketError("A gate request needs a question.");
+    const kind: TicketGateKind = input.kind === "question" ? "question" : "approval";
+    const question = (input.question ?? "").trim();
+    const questions = input.questions?.length ? sanitizeQuestions(input.questions) : undefined;
+    if (kind === "approval" && !question) throw new TicketError("An approval request needs a summary question.");
+    if (kind === "question" && !question && !questions?.length) {
+      throw new TicketError("A question gate needs structured questions or question text.");
+    }
     const commit = input.commit?.trim();
     if (!commit || !COMMIT_SHA.test(commit)) throw new TicketError(`Invalid commit SHA "${input.commit ?? ""}".`);
-    const kind: TicketGateKind = input.kind === "question" ? "question" : "approval";
-    const gate: TicketGate = { kind, status: "pending", question: question.slice(0, 3500), commit, askedAt: Date.now() };
+    const gate: TicketGate = {
+      kind,
+      status: "pending",
+      question: question.slice(0, 3500),
+      ...(questions ? { questions } : {}),
+      commit,
+      askedAt: Date.now(),
+    };
     const notePrefix = kind === "question" ? "Asked developer questions" : "Requested approval";
+    const bodyText = kind === "question" ? formatGateQuestions(gate) : gate.question;
     const notes: TicketNote[] = [
       ...cur.notes,
-      { id: SHORT_ID(), at: Date.now(), by: "agent" as const, text: `${notePrefix} on commit ${commit.slice(0, 9)}: ${gate.question}` },
+      { id: SHORT_ID(), at: Date.now(), by: "agent" as const, text: `${notePrefix} on commit ${commit.slice(0, 9)}:\n${bodyText}` },
     ].slice(-100);
     this.db
       .prepare("UPDATE tickets SET status = 'review', gate = ?, notes = ?, updated_at = ? WHERE id = ?")
@@ -295,7 +396,7 @@ export class TicketStore {
   }
 
   /** Human-only decision on a pending approval or question gate. */
-  answerGate(id: string, decision: GateDecision, note?: string): Ticket {
+  answerGate(id: string, decision: GateDecision, note?: string, answers?: TicketQuestionAnswer[]): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
     if (!cur.gate || cur.gate.status !== "pending") throw new TicketError(`Ticket "${id}" has no pending gate request.`);
@@ -303,22 +404,34 @@ export class TicketStore {
     if (kind === "question" && decision === "approved") {
       throw new TicketError(`Ticket "${id}" is waiting for developer answers, not merge approval. Send your answers instead.`);
     }
-    const cleanNote = note?.trim().slice(0, 4000);
-    if (kind === "question" && !cleanNote) {
-      throw new TicketError(`Please include your answers for ticket "${id}".`);
+    if (kind === "approval" && decision === "answered") {
+      throw new TicketError(`Ticket "${id}" is waiting for merge approval ("approved" or "needs_work").`);
     }
+    const cleanNote = note?.trim().slice(0, 4000) || undefined;
+    let cleanAnswers: TicketQuestionAnswer[] | undefined;
+    if (kind === "question") {
+      if (cur.gate.questions?.length && answers !== undefined) {
+        cleanAnswers = sanitizeAnswers(cur.gate.questions, answers);
+      } else if (!cleanNote) {
+        throw new TicketError(`Please include your answers for ticket "${id}".`);
+      }
+    }
+    const savedStatus: GateDecision = kind === "question" ? "answered" : decision;
     const gate: TicketGate = {
       ...cur.gate,
       kind,
-      status: decision,
+      status: savedStatus,
       answeredAt: Date.now(),
+      ...(cleanAnswers ? { answers: cleanAnswers } : {}),
       ...(cleanNote ? { note: cleanNote } : {}),
     };
-    const nextStatus: TicketStatus = decision === "needs_work" ? "in_progress" : cur.status;
+    // Answered questions and Needs work return the card to Queue while waking the agent immediately.
+    const nextStatus: TicketStatus = savedStatus === "approved" ? cur.status : "queue";
+    const formattedAnswers = kind === "question" ? formatGateAnswers(cur.gate.questions, cleanAnswers, cleanNote) : cleanNote;
     const summary =
       kind === "question"
-        ? `Developer answered questions on commit ${gate.commit.slice(0, 9)}: ${cleanNote}`
-        : decision === "approved"
+        ? `Developer answered questions on commit ${gate.commit.slice(0, 9)}:\n${formattedAnswers}`
+        : savedStatus === "approved"
           ? `Approved merge & deploy for commit ${gate.commit.slice(0, 9)}${cleanNote ? `: ${cleanNote}` : ""}`
           : `Needs work on commit ${gate.commit.slice(0, 9)}${cleanNote ? `: ${cleanNote}` : ""}`;
     const notes: TicketNote[] = [...cur.notes, { id: SHORT_ID(), at: Date.now(), by: "user" as const, text: summary }].slice(-100);
