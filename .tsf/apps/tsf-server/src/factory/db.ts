@@ -73,6 +73,7 @@ const MIGRATIONS = [
      updated_at INTEGER NOT NULL,
      by TEXT NOT NULL
    );`,
+  // LearnHarness Kanban SDLC tickets (user_version 3 on upgraded v1 databases).
   `CREATE TABLE tickets (
      id TEXT PRIMARY KEY,
      title TEXT NOT NULL,
@@ -89,6 +90,102 @@ const MIGRATIONS = [
      merged_commit TEXT,
      deployed_commit TEXT,
      deploy_error TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );`,
+  // Level 2: model calls outside agent runs, specialized subagents, durable jobs, user preferences and tool summaries.
+  `CREATE TABLE aux_calls (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     kind TEXT NOT NULL,
+     caller TEXT NOT NULL,
+     model TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     ms INTEGER NOT NULL DEFAULT 0,
+     cost REAL NOT NULL DEFAULT 0,
+     detail TEXT NOT NULL DEFAULT ''
+   );
+   CREATE INDEX aux_calls_at ON aux_calls (at);
+   CREATE TABLE subagents (
+     n INTEGER PRIMARY KEY AUTOINCREMENT,
+     id TEXT NOT NULL UNIQUE,
+     request TEXT NOT NULL UNIQUE,
+     name TEXT NOT NULL,
+     conversation_id INTEGER NOT NULL,
+     submission_id INTEGER,
+     status TEXT NOT NULL,
+     stop_reason TEXT,
+     spec TEXT NOT NULL,
+     parent TEXT NOT NULL,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     result TEXT,
+     warned INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE TABLE job_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     job_id TEXT NOT NULL,
+     job_name TEXT NOT NULL,
+     trigger TEXT NOT NULL,
+     request TEXT UNIQUE,
+     status TEXT NOT NULL,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     input TEXT,
+     result TEXT,
+     summary TEXT,
+     error TEXT
+   );
+   CREATE TABLE job_steps (
+     run_id INTEGER NOT NULL,
+     key TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     status TEXT NOT NULL,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     note TEXT,
+     cost REAL NOT NULL DEFAULT 0,
+     value TEXT,
+     subagent_id TEXT,
+     PRIMARY KEY (run_id, key)
+   );
+   ALTER TABLE cron_runs ADD COLUMN job_run_id INTEGER;
+   CREATE TABLE preferences (
+     n INTEGER PRIMARY KEY AUTOINCREMENT,
+     id TEXT NOT NULL UNIQUE,
+     text TEXT NOT NULL,
+     weight INTEGER NOT NULL,
+     load TEXT NOT NULL,
+     condition TEXT,
+     source TEXT NOT NULL,
+     page_id TEXT,
+     page_title TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE TABLE tool_summaries (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     conversation_id INTEGER NOT NULL,
+     call_ids TEXT NOT NULL,
+     first_call TEXT NOT NULL UNIQUE,
+     text TEXT NOT NULL,
+     model TEXT NOT NULL,
+     cost REAL NOT NULL DEFAULT 0,
+     at INTEGER NOT NULL
+   );
+   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  // A job run the agent started reports back to it when it ends.
+  `ALTER TABLE job_runs ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;`,
+  // Pages that work as a running factory's list (reports, briefs): a tag chip, a headline, the run that made it. And the
+  // component stash: page-kit snippets the agent reuses.
+  `ALTER TABLE pages ADD COLUMN tag TEXT;
+   ALTER TABLE pages ADD COLUMN headline TEXT;
+   ALTER TABLE pages ADD COLUMN origin_run INTEGER;
+   ALTER TABLE pages ADD COLUMN origin_job_run INTEGER;
+   CREATE TABLE components (
+     name TEXT PRIMARY KEY,
+     description TEXT NOT NULL,
+     html TEXT NOT NULL,
+     by TEXT NOT NULL,
      created_at INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
    );`,

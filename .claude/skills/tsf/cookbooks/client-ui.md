@@ -76,13 +76,13 @@ A Running Factory usually swaps the list (pages and folders) and the center (the
 
 ## Verify a UI change
 
-**In the Empty Factory: `just tsf test ui`.** It boots a throwaway factory on the faux model (free) with its own port, data dir, default settings, token and codebase root, then checks the template's UI in Chromium: every nav item fits its bar, the context bar's room, the empty state, prompt history, dropped images, the traces pager, the cron cards, Esc, panels that stay closed after a reload the collapsed cron kick-off and the Show Cron Runs switch. When you change one of those, update or add its check in `.tsf/apps/tsf-client/tests/ui/checks/` ([README](../../../../.tsf/apps/tsf-client/tests/ui/README.md)). The checks know the template's list and center, so they are for the template only: specialize deletes `tests/ui/` and the `ui` recipe.
+**In the Empty Factory: `just tsf test ui`.** It boots a throwaway factory on the faux model (free) with its own port, data dir, default settings, token and codebase root, then checks the template's UI in Chromium: every nav item fits its bar, the context bar's room, the empty state, prompt history, dropped images, the traces pager, the cron cards, Esc, panels that stay closed after a reload the collapsed cron kick-off and the Show Cron Runs switch. When you change one of those, update or add its check in `.tsf/apps/tsf-client/tests/ui/checks/` ([README](../../../../.tsf/apps/tsf-client/tests/ui/README.md)). The checks know the template's list and center, so they are for the template only: configure deletes `tests/ui/` and the `ui` recipe.
 
 **In a Running Factory**, or for anything the checks do not cover, run a throwaway factory by hand. Free, and it never touches the live factory or its data: the faux model, a spare port (not 4910 or 4911, which deploy tunnels use), its own data dir, settings copy, token and codebase root. `TSF_ROOT` matters once the factory has services that work in the codebase (a scan, worktrees): point it at an empty dir, or at a copy of the codebase, never the real one.
 
 ```bash
 just tsf build
-P=4977 D=$(mktemp -d) && cp .tsf/settings.json $D/ && mkdir $D/root && openssl rand -hex 24 > $D/token && chmod 600 $D/token
+P=4977; while lsof -iTCP:$P -sTCP:LISTEN >/dev/null 2>&1; do P=$((P+1)); done; D=$(mktemp -d) && cp .tsf/settings.json $D/ && mkdir $D/root && openssl rand -hex 24 > $D/token && chmod 600 $D/token
 (cd .tsf/apps/tsf-server && TSF_PORT=$P TSF_PROVIDER=faux TSF_DATA_DIR=$D TSF_SETTINGS=$D/settings.json TSF_ROOT=$D/root \
   TSF_TOKEN="$(cat $D/token)" TSF_ENV_FILE=none nohup node src/main.ts > $D/server.log 2>&1 &)
 export P D TSF_URL=http://127.0.0.1:$P TSF_TOKEN="$(cat $D/token)"

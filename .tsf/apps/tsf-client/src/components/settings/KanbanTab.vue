@@ -11,6 +11,9 @@ const cfg = computed(() => factory.value?.settings.kanban);
 const form = ref({
   baseBranch: "main-fork",
   remote: "origin",
+  upstreamRemote: "upstream",
+  upstreamUrl: "https://github.com/amosblomqvist/learnharness.git",
+  upstreamBranch: "main",
   pushOnMerge: true,
   sshHost: "macbook",
   remoteAppPath: "/Applications/LearnHarness.app",
@@ -104,6 +107,22 @@ async function save() {
           <label for="k-remote">Git remote</label>
           <input id="k-remote" v-model="form.remote" class="input mono" />
         </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="k-upstream-remote">Upstream remote</label>
+          <input id="k-upstream-remote" v-model="form.upstreamRemote" class="input mono" />
+        </div>
+        <div class="field">
+          <label for="k-upstream-branch">Upstream branch</label>
+          <input id="k-upstream-branch" v-model="form.upstreamBranch" class="input mono" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="k-upstream-url">Upstream repository URL</label>
+        <input id="k-upstream-url" v-model="form.upstreamUrl" class="input mono" />
       </div>
 
       <div class="card-head" style="margin-top: 6px">

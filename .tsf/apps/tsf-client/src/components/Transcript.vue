@@ -3,10 +3,12 @@
 // A compaction that starts shows as a divider where the conversation stood, until the compacted context replaces it.
 // Sticks to the bottom while new work streams in, unless you scrolled up to read.
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { ArrowDown, Brain, CalendarClock, ChevronRight, LayoutDashboard, LoaderCircle, ShieldCheck } from "@lucide/vue";
+import { ArrowDown, Brain, CalendarClock, ChevronRight, GitFork, LayoutDashboard, LoaderCircle, ShieldCheck, Workflow } from "@lucide/vue";
+import { sourceLabel, type InputSource, type ToolCallView, type ToolSummary } from "@tsf/shared";
 import ToolCall from "./ToolCall.vue";
+import ToolSummaryRow from "./ToolSummaryRow.vue";
 import { markdown } from "../lib/markdown";
-import { agent, factory } from "../lib/store";
+import { agent, factory, summaries } from "../lib/store";
 
 const scroller = ref<HTMLElement>();
 const inner = ref<HTMLElement>();
@@ -14,6 +16,27 @@ const inner = ref<HTMLElement>();
 const atBottom = ref(true);
 const items = computed(() => agent.value.items);
 const keyOf = (item: { kind: string; id: unknown }) => `${item.kind}:${item.id}`;
+
+const SOURCE_ICON = { cron: CalendarClock, page: LayoutDashboard, subagent: GitFork, job: Workflow, answer: ShieldCheck } as const;
+/** Inputs from a schedule, a job or a subagent carry long prompts: they start collapsed to their first line. */
+const collapses = (source?: InputSource) => !!source && source.type !== "page" && source.type !== "answer";
+
+// Tool Summary: a finished summary stands in for the calls it covers, at the place of its first call.
+const summarizing = computed(() => factory.value?.extensions.some((e) => e.name === "tool-summary" && e.enabled) ?? false);
+const callViews = computed(() => {
+  const map = new Map<string, ToolCallView>();
+  for (const item of items.value) {
+    if (item.kind === "tool") map.set(item.call.callId, item.call);
+    else if (item.kind === "assistant") for (const b of item.blocks) if (b.type === "tool") map.set(b.call.callId, b.call);
+  }
+  return map;
+});
+const ready = (s: ToolSummary) => s.callIds.every((id) => ["done", "error"].includes(callViews.value.get(id)?.status ?? "done"));
+const summaryFor = (callId: string) => {
+  const s = summarizing.value ? summaries.get(callId) : undefined;
+  return s && ready(s) ? s : undefined;
+};
+const summaryCalls = (s: ToolSummary) => s.callIds.map((id) => callViews.value.get(id)).filter((c): c is ToolCallView => !!c);
 
 // Each running compaction is marked after the item that was last when it started.
 const startedAfter = ref(new Map<number, string | undefined>());
@@ -108,13 +131,11 @@ onUnmounted(() => observer?.disconnect());
         <div v-if="item.kind === 'user'" class="msg user" :class="{ 'from-source': item.source }">
           <div v-if="item.source" class="source">
             <span class="chip accent">
-              <CalendarClock v-if="item.source.type === 'cron'" :size="13" />
-              <ShieldCheck v-else-if="item.source.type === 'answer'" :size="13" />
-              <LayoutDashboard v-else :size="13" />
-              {{ item.source.type === "cron" ? "Cron" : item.source.type === "answer" ? "Answer" : "Page" }} {{ item.source.label }}
+              <component :is="SOURCE_ICON[item.source.type]" :size="13" />
+              {{ sourceLabel(item.source) }}
             </span>
           </div>
-          <template v-if="item.source?.type === 'cron'">
+          <template v-if="collapses(item.source)">
             <button
               class="cron-entry"
               :aria-expanded="openCron.has(keyOf(item))"
@@ -144,7 +165,10 @@ onUnmounted(() => observer?.disconnect());
               <summary><Brain :size="13" /><span class="label">Thinking</span></summary>
               <div class="body">{{ block.text }}</div>
             </details>
-            <ToolCall v-else-if="block.type === 'tool'" :call="block.call" />
+            <template v-else-if="block.type === 'tool'">
+              <ToolSummaryRow v-if="summaryFor(block.call.callId)?.callIds[0] === block.call.callId" :summary="summaryFor(block.call.callId)!" :calls="summaryCalls(summaryFor(block.call.callId)!)" />
+              <ToolCall v-else-if="!summaryFor(block.call.callId)" :call="block.call" />
+            </template>
           </template>
           <div v-if="item.error" class="error">{{ item.error }}</div>
         </div>

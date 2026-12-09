@@ -24,18 +24,34 @@ export const TIER_OF: Record<Grade, Tier> = {
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Thinking = (typeof THINKING_LEVELS)[number];
 
+/** The providers built into the factory. Settings may add more (settings.json `providers`). */
 export const MODEL_PROVIDERS = ["openrouter", "openai-codex", "antigravity"] as const;
-export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+/** A provider id: a built-in one, or a relay configured in settings.json. */
+export type ModelProvider = string;
 export const DEFAULT_MODEL_PROVIDER: ModelProvider = "openrouter";
-export const isModelProvider = (value: unknown): value is ModelProvider => MODEL_PROVIDERS.includes(value as ModelProvider);
+export const isModelProvider = (value: unknown, known: readonly string[] = MODEL_PROVIDERS): value is ModelProvider =>
+  typeof value === "string" && known.includes(value);
+
+export const PROVIDER_LABELS: Record<string, string> = {
+  openrouter: "OpenRouter",
+  "openai-codex": "OpenAI Codex",
+  antigravity: "Google Antigravity",
+};
+/** A provider's display name: the configured name when there is one, else its built-in label, else its id. */
+export const providerLabel = (provider: ModelProvider, name?: string): string => name || PROVIDER_LABELS[provider] || provider;
+/** Prefix every provider but OpenRouter so traces, CLI, and UI identify the exact provider+model pair. */
+export const qualifiedModelId = (model: string, provider?: ModelProvider): string =>
+  provider && provider !== DEFAULT_MODEL_PROVIDER ? `${provider}:${model}` : model;
 
 export interface StackModel {
   grade: Grade;
-  /** Rows in older settings files use OpenRouter. */
+  /** Upstream provider: "openrouter" (default when omitted), "openai-codex", "antigravity", or a configured relay. */
   provider?: ModelProvider;
   model: string;
   /** Thinking level applied when this grade is picked. */
   thinking: Thinking;
+  /** Pin one OpenRouter endpoint by its tag, such as "azure/eu": requests go there only, with no fallback (OpenRouter rows only). */
+  openrouterProvider?: string;
 }
 
 export const providerOf = (row: Pick<StackModel, "provider">): ModelProvider => row.provider ?? DEFAULT_MODEL_PROVIDER;
@@ -57,7 +73,8 @@ export const DEFAULT_STACK: readonly StackModel[] = [
   // model-stack:end
 ];
 
-export const DEFAULT_GRADE: Grade = "A";
+/** The factory agent's grade: SOTA S. Subagents default to Workhorse A (subagents.ts), Tool Summary to Lightweight C+. */
+export const DEFAULT_GRADE: Grade = "S";
 
 export const isGrade = (value: unknown): value is Grade => GRADES.includes(value as Grade);
 export const isThinking = (value: unknown): value is Thinking => THINKING_LEVELS.includes(value as Thinking);
@@ -82,17 +99,27 @@ export interface ModelView extends StackModel {
   cost: { input: number; output: number };
   /** Thinking levels this model accepts. */
   thinkingLevels: Thinking[];
-  /** False when the provider doesn't list the model. */
+  /** False when the provider does not list the model. */
   available: boolean;
+  /** True when the model matched no built-in catalog entry and its numbers are the conservative defaults. */
+  estimated?: boolean;
 }
 
 /** The grade a model id belongs to in a stack, for labeling traces. */
 export function gradeOf(stack: readonly StackModel[], model: string | undefined): Grade | undefined {
   if (!model) return undefined;
-  const parts = /^(openrouter|openai-codex|codex|antigravity|faux)[:/](.+)$/.exec(model);
+  const parts = /^([a-z0-9][a-z0-9-]*)([:/])(.+)$/.exec(model);
   if (!parts) return stack.find((row) => row.model === model)?.grade;
-  const provider = parts[1] === "codex" ? "openai-codex" : parts[1];
-  const qualified = stack.find((row) => row.model === parts[2] && (provider === "faux" || providerOf(row) === provider));
+  const [, prefix, sep, rest] = parts;
+  // OpenRouter models use vendor/model ids; an exact OpenRouter row wins over a relay whose id happens to equal that vendor.
+  if (sep === "/") {
+    const exactOpenRouter = stack.find((row) => providerOf(row) === DEFAULT_MODEL_PROVIDER && row.model === model);
+    if (exactOpenRouter) return exactOpenRouter.grade;
+  }
+  const provider = prefix === "codex" ? "openai-codex" : prefix;
+  // Only a prefix that names a provider in the stack qualifies the id; anything else is part of the model id.
+  const known = provider === "faux" || stack.some((row) => providerOf(row) === provider);
+  const qualified = known ? stack.find((row) => row.model === rest && (provider === "faux" || providerOf(row) === provider)) : undefined;
   // OpenRouter also lists vendor/model IDs whose vendor is literally "openrouter".
   return qualified?.grade ?? stack.find((row) => row.model === model)?.grade;
 }

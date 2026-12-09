@@ -4,12 +4,12 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { DeployTargetStatus, KanbanSettings, Ticket } from "@tsf/shared";
+import { UPSTREAM_TICKET_PREFIX, type DeployTargetStatus, type KanbanSettings, type Ticket } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
 import type { Bus } from "./bus.ts";
 import type { SettingsStore } from "./settings.ts";
 import { TicketError, type TicketStore } from "./tickets.ts";
-import { gitHead, mergePinnedCommit, type MergePinnedOptions, type MergePinnedResult } from "./worktree.ts";
+import { git, gitHead, mergePinnedCommit, worktreeStatus, type MergePinnedOptions, type MergePinnedResult, type WorktreeInfo } from "./worktree.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -24,6 +24,8 @@ export interface DeployExecutor {
   merge(rootDir: string, opts: MergePinnedOptions): Promise<MergePinnedResult>;
   build(rootDir: string): Promise<void>;
   deploy(rootDir: string, tsfDir: string, cfg: KanbanSettings): Promise<DeployScriptOutcome>;
+  worktreeStatus?(rootDir: string, ticketId: string): Promise<WorktreeInfo>;
+  isAncestor?(rootDir: string, ancestor: string, descendant: string): Promise<boolean>;
 }
 
 export interface MergeDeployOutcome {
@@ -63,6 +65,15 @@ const DEFAULT_EXECUTOR: DeployExecutor = {
   },
   gitHead,
   merge: mergePinnedCommit,
+  worktreeStatus,
+  async isAncestor(rootDir, ancestor, descendant) {
+    try {
+      await git(rootDir, ["merge-base", "--is-ancestor", ancestor, descendant]);
+      return true;
+    } catch {
+      return false;
+    }
+  },
   async build(rootDir) {
     const devDir = process.env.DEVELOPER_DIR || "/Applications/Xcode.app/Contents/Developer";
     const env = {
@@ -144,6 +155,7 @@ export class DeployService {
   };
   private timer?: ReturnType<typeof setTimeout>;
   private stopped = false;
+  private onReachability?: (status: DeployTargetStatus) => void;
 
   constructor(
     opts: {
@@ -204,6 +216,11 @@ export class DeployService {
     };
   }
 
+  /** Called when a probe flips reachability, for messaging the engineer. Never lets a listener break the probe. */
+  setOnReachability(cb: (status: DeployTargetStatus) => void): void {
+    this.onReachability = cb;
+  }
+
   /** Test/manual helper to override cached reachability without running ssh. */
   setReachableForTest(reachable: boolean): void {
     this.reachable = reachable;
@@ -243,6 +260,11 @@ export class DeployService {
     if (ok !== prev) {
       this.log.info("deploy.probe_changed", { host, reachable: ok });
       this.bus.changed();
+      try {
+        this.onReachability?.(this.status());
+      } catch (error) {
+        this.log.warn("deploy.reachability_hook_failed", { error: String(error) });
+      }
     }
     return this.status();
   }
@@ -255,6 +277,51 @@ export class DeployService {
       throw new TicketError(`Ticket "${ticketId}" does not have an approved human gate yet.`);
     }
     const cfg = this.settings.get().kanban;
+    return this.runMergeBuildDeploy(ticket, ticket.gate.commit, cfg);
+  }
+
+  /** Auto-merge and deploy a verified upstream-sync ticket without waiting for Approve.
+   *  Strictly restricted to `upstream-sync-*` tickets whose clean worktree branch contains `upstreamCommit`. */
+  async autoMergeAndDeployUpstream(
+    ticketId: string,
+    opts: { upstreamCommit: string; summary?: string },
+  ): Promise<MergeDeployOutcome> {
+    if (this.deploying) throw new TicketError("Another merge or deploy is already running. Wait for it to finish.");
+    if (!ticketId.startsWith(UPSTREAM_TICKET_PREFIX)) {
+      throw new TicketError(
+        `Ticket "${ticketId}" is not an upstream-sync ticket. Regular tickets require engineer Approve via kanban_ask_approval and kanban_merge_deploy.`,
+      );
+    }
+    const ticket = this.tickets.get(ticketId);
+    if (!ticket) throw new TicketError(`No ticket "${ticketId}".`);
+    if (ticket.status === "done") throw new TicketError(`Ticket "${ticketId}" is already done.`);
+    const upstreamCommit = opts.upstreamCommit?.trim();
+    if (!upstreamCommit || !/^[0-9a-f]{7,40}$/i.test(upstreamCommit)) {
+      throw new TicketError(`Invalid upstream commit SHA "${opts.upstreamCommit ?? ""}".`);
+    }
+
+    const wtInfo = await (this.executor.worktreeStatus ?? worktreeStatus)(this.rootDir, ticket.id);
+    if (!wtInfo.exists || !wtInfo.head) {
+      throw new TicketError(`Ticket "${ticket.id}" has no worktree yet. Merge upstream inside .worktrees/${ticket.id} first.`);
+    }
+    if (!wtInfo.clean) {
+      throw new TicketError(`Worktree ${wtInfo.path} has uncommitted changes. Commit or clean them before auto-deploying:\n${wtInfo.statusShort}`);
+    }
+    const checkAncestor = this.executor.isAncestor ?? DEFAULT_EXECUTOR.isAncestor!;
+    const mergedUpstream = await checkAncestor(this.rootDir, upstreamCommit, wtInfo.head);
+    if (!mergedUpstream) {
+      throw new TicketError(
+        `Branch ${wtInfo.branch} (${wtInfo.head.slice(0, 9)}) does not contain upstream commit ${upstreamCommit.slice(0, 9)}. Merge upstream inside the worktree first.`,
+      );
+    }
+    if (opts.summary?.trim()) {
+      this.tickets.addNote(ticket.id, `Upstream auto-deploy (${upstreamCommit.slice(0, 9)}): ${opts.summary.trim()}`, "agent");
+    }
+    const cfg = this.settings.get().kanban;
+    return this.runMergeBuildDeploy(ticket, wtInfo.head, cfg);
+  }
+
+  private async runMergeBuildDeploy(ticket: Ticket, expectedCommit: string, cfg: KanbanSettings): Promise<MergeDeployOutcome> {
     this.deploying = true;
     this.bus.changed();
     try {
@@ -264,7 +331,7 @@ export class DeployService {
         pushOnMerge: cfg.pushOnMerge,
         ticketId: ticket.id,
         ticketTitle: ticket.title,
-        expectedCommit: ticket.gate.commit,
+        expectedCommit,
       });
 
       this.tickets.update(ticket.id, { mergedCommit: merged.mergedCommit, worktree: null, branch: null });

@@ -7,10 +7,17 @@ Shipped extensions:
 | Extension | Folder | Gives the agent |
 |---|---|---|
 | `factory` (locked) | `factory/` | The system prompt from `prompt_engineering/agents/factory/SYSTEM_PROMPT.md` |
+| `identity` | `identity/` | `agent_identity`: its own name |
 | `coding-tools` | `coding/` | pi's default tools: `read`, `write`, `edit`, `bash` |
 | `pages` | `pages/` | `pages_read`, `pages_create`, `pages_update`, `pages_delete` and the page kit |
 | `images` | `images/` | `image_create`, `image_edit` through OpenRouter (default `openai/gpt-image-2.5-sunburst`) |
+| `preferences` | `preferences/` | `create_user_preference`, `read_user_preferences`, `update_user_preference`, `delete_user_preference`, and the loaded preferences section |
+| `subagents` | `subagents/` | `subagent_run`, `subagent_read`, `subagent_stop` |
+| `jobs` | `jobs/` | `jobs_list`, `jobs_run`, `jobs_read`, `jobs_stop` |
+| `classifier` | `classifier/` | `ask_classifier_model` |
+| `tool-summary` | `tool-summary/` | No tools: a Lightweight model sums up tool calls in the agent panel, every N calls (settings in Settings > Harness) |
 | `tsf` | `tsf/` | `tsf_cron`, `tsf_settings`, `tsf_snippets`, `tsf_themes`, `tsf_context`, `tsf_ui`, `tsf_traces`: everything the UI can do |
+| `subagent` (subagents only) | `subagents/` | What every subagent runs with first: its basics, its budget, `check_spend`, `check_time`. Marked `subagentOnly`, so the factory agent never selects it and the UI never lists it |
 
 ## Steps
 
@@ -34,7 +41,7 @@ return [factoryExtension(deps), codingExtension(), pagesExtension(deps), tsfExte
 
 `hook(ToolTask, { beforeTool, afterTool })` sees every tool call: return `{ block: "reason" }` to stop one (the model gets the reason), or `{ arguments }` to rewrite it. `hook(GenerationTask, { beforeRequest, afterResponse, onYield })` sees model requests. Hooks never throw on purpose: a throw blocks the call. Example: the push-to-main guard in the template.
 
-A hook is how a human gate holds. The agent has `bash`, so an ask tool alone does not stop `git merge` on main. The extension that owns the gated work also carries its guard: block `bash` commands that write git or install packages outside the item's worktree, and `write` or `edit` calls on files outside it. Read-only commands must still pass (`cat package.json 2>&1 | head` is not a write). See the human gate in [init.md](init.md#patterns-worth-reusing).
+A hook is how a human gate holds. The agent has `bash`, so an ask tool alone does not stop `git merge` on main. The extension that owns the gated work also carries its guard: block `bash` commands that write git or install packages outside the item's worktree, and `write` or `edit` calls on files outside it. Read-only commands must still pass (`cat package.json 2>&1 | head` is not a write). See the human gate in [configure.md](configure.md#patterns-worth-reusing).
 
 ## Keep it toggleable
 

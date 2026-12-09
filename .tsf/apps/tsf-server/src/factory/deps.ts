@@ -3,6 +3,7 @@
 import type { Extension } from "@earendil-works/pi-durable";
 import type { FactoryState, Settings, SettingsPatch, UiCommand } from "@tsf/shared";
 import type { ModelCatalog } from "#durable";
+import type { ClassifierModel } from "#classifier";
 import type { Config } from "../config.ts";
 import type { Logger } from "../log.ts";
 import type { AgentService } from "./agent.ts";
@@ -15,7 +16,12 @@ import type { SnippetService } from "./snippets.ts";
 import type { ThemeService } from "./themes.ts";
 import type { TicketStore } from "./tickets.ts";
 import type { TraceStore } from "./traces.ts";
-import type { PageStore } from "./pages.ts";
+import type { ComponentStore, PageStore } from "./pages.ts";
+import type { JobService } from "./jobs.ts";
+import type { PreferenceService } from "./preferences.ts";
+import type { SubagentService } from "./subagents.ts";
+import type { ToolSummaryService } from "./summaries.ts";
+import type { TelegramService } from "./telegram.ts";
 
 export interface FactoryDeps {
   config: Config;
@@ -24,14 +30,29 @@ export interface FactoryDeps {
   catalog: ModelCatalog;
   auth: AuthService;
   settings: SettingsStore;
+  /** Patch settings and wait until the model catalog and agent have applied them. */
   patchSettings(patch: SettingsPatch): Promise<Settings>;
   pages: PageStore;
+  /** Page-kit components the agent reuses: built in, or stashed with components_stash. */
+  components: ComponentStore;
   tickets: TicketStore;
   deploy: DeployService;
   cron: CronService;
   snippets: SnippetService;
   themes: ThemeService;
   traces: TraceStore;
+  /** The classifier model: typed judgments for a fraction of a cent, from tools, jobs and gates. */
+  classifier: ClassifierModel;
+  /** One-off specialized subagents with their own tier, tools and budget. */
+  subagents: SubagentService;
+  /** Durable jobs: code plus agents, one file each in jobs/. */
+  jobs: JobService;
+  /** What the engineer wants more or less of, loaded into the agent's context. */
+  preferences: PreferenceService;
+  /** One-line summaries of the agent's tool calls. */
+  summaries: ToolSummaryService;
+  /** The single-user Telegram bot: board commands, gate buttons, deploy and reachability notifications. */
+  telegram: TelegramService;
   /** The agent service; throws before the harness is open. */
   agent(): AgentService;
   /** The whole factory state, as the UI sees it. */
@@ -40,10 +61,12 @@ export interface FactoryDeps {
   ui(command: UiCommand): void;
 }
 
-/** One extension in the catalog: Settings > Extensions lists these, and `locked` ones cannot be turned off. */
+/** One extension in the catalog: Settings > Harness lists these, and `locked` ones cannot be turned off. A
+ * `subagentOnly` extension is installed for subagents and never selected for the factory agent or listed. */
 export interface ExtensionEntry {
   extension: Extension;
   title: string;
   description: string;
   locked?: boolean;
+  subagentOnly?: boolean;
 }

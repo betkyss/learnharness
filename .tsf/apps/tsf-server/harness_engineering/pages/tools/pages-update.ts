@@ -3,6 +3,7 @@ import { Type } from "@earendil-works/pi-ai";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { PageError } from "../../../src/factory/pages.ts";
+import { pageOrigin } from "./pages-create.ts";
 
 export function pagesUpdateTool(deps: FactoryDeps) {
   return defineAppTool({
@@ -21,6 +22,8 @@ export function pagesUpdateTool(deps: FactoryDeps) {
       folder: Type.Optional(Type.String({ description: 'Move into this folder id, or "" for the top of the list.' })),
       position: Type.Optional(Type.Number({ description: "Order among its siblings, 0 is first." })),
       focus: Type.Optional(Type.Boolean({ description: "page: open it on the engineer's screen. Default false." })),
+      tag: Type.Optional(Type.String({ description: 'page: the chip in the list; "" removes it.' })),
+      headline: Type.Optional(Type.String({ description: 'page: the line under the title in the list; "" removes it.' })),
     }),
     example: { id: "build-health", edits: [{ find: "212", replace: "214" }] },
     execute: async (args) => {
@@ -30,11 +33,11 @@ export function pagesUpdateTool(deps: FactoryDeps) {
           const folder = deps.pages.updateFolder(args.id, { title: args.title, parent: args.folder, position: args.position }, "agent");
           return toolText(`Updated folder "${folder.title}" (${folder.id}).`, { folder: folder.id });
         }
-        if (args.html === undefined && !args.edits?.length && !args.title && args.folder === undefined && args.position === undefined)
-          return toolError("Nothing to change: pass title, html, edits, folder or position.");
+        if (args.html === undefined && !args.edits?.length && !args.title && args.folder === undefined && args.position === undefined && args.tag === undefined && args.headline === undefined)
+          return toolError("Nothing to change: pass title, html, edits, folder, position, tag or headline.");
         const page = deps.pages.update(
           args.id,
-          { title: args.title, html: args.html, edits: args.edits, folder: args.folder, position: args.position },
+          { title: args.title, html: args.html, edits: args.edits, folder: args.folder, position: args.position, tag: args.tag, headline: args.headline, origin: pageOrigin(deps) },
           "agent",
         );
         if (args.focus) deps.ui({ action: "focus", id: page.id });

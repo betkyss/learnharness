@@ -20,3 +20,7 @@ shared:
 # The factory end to end on the faux model
 server:
     cd {{apps}}/tsf-server && npm test --silent
+
+# Template UI in a browser (Playwright, free)
+ui:
+    cd {{apps}}/tsf-client && npm run build --silent && node tests/ui/run.mjs

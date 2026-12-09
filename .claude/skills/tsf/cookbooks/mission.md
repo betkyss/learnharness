@@ -23,7 +23,7 @@ Edit `.tsf/apps/tsf-server/prompt_engineering/agents/factory/SYSTEM_PROMPT.md`. 
 Keep main green. Every 10 minutes, check the latest CI runs on main with `gh run list`. When a run fails, read its logs, find the failing step and the likely commit, and keep the CI page current. Never re-run or cancel CI yourself; propose the command instead.
 ```
 
-The other sections assume pages. When the factory turns the `pages` extension off (a Running Factory with its own list, [init.md](init.md) phase 2), rewrite these too, or they point the agent at tools it no longer has:
+The other sections assume pages. When the factory turns the `pages` extension off (a Running Factory with its own list, [configure.md](configure.md)), rewrite these too, or they point the agent at tools it no longer has:
 
 - the intro's "or someone presses a button in a page you built";
 - in `## How you work`, "Put information worth keeping in sight into pages (pages_create)" and "keep the pages it owns current";

@@ -1,0 +1,220 @@
+// LearnHarness Kanban SDLC tests: worktree guard, tickets CRUD, proof upload, commit-pinned human gate,
+// tsf.answer tracing, offline pending_deploy queuing, cron gates, and settings.json dirty-merge tolerance.
+import assert from "node:assert/strict";
+import fs, { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  DEPLOY_PENDING_JOB_ID,
+  WORK_BOARD_JOB_ID,
+  TsfError,
+  type CronStatus,
+  type DeployTargetStatus,
+  type Settings,
+  type Ticket,
+  type TicketMeta,
+  type TracesPage,
+} from "@tsf/shared";
+import { checkKanbanGuard } from "../harness_engineering/kanban/guard.ts";
+import type { DeployExecutor } from "../src/factory/deploy.ts";
+import { TicketError } from "../src/factory/tickets.ts";
+import { createWorktree, git, mergePinnedCommit } from "../src/factory/worktree.ts";
+import { TOKEN, boot, tempDir } from "./boot.ts";
+
+test("kanban guard blocks mutations outside .worktrees and git push while allowing read-only commands and worktree edits", () => {
+  const root = "/repo";
+  assert.equal(checkKanbanGuard("write", { path: ".worktrees/fix-scroll/app/page.tsx" }, root), undefined);
+  assert.equal(checkKanbanGuard("edit", { path: "/repo/.worktrees/fix-scroll/src/a.ts" }, root), undefined);
+  assert.match(checkKanbanGuard("write", { path: "app/page.tsx" }, root) ?? "", /inside \.worktrees/);
+  assert.match(checkKanbanGuard("write", { path: ".worktrees/fix-scroll/.env" }, root) ?? "", /\.env/);
+  assert.match(checkKanbanGuard("edit", { path: ".tsf/settings.json" }, root) ?? "", /\.tsf/);
+  assert.equal(checkKanbanGuard("bash", { command: "cat package.json 2>&1 | head -20" }, root), undefined);
+  assert.equal(checkKanbanGuard("bash", { command: "git status -sb && git log -n 5 --oneline" }, root), undefined);
+  assert.equal(checkKanbanGuard("bash", { command: "cd .worktrees/fix-scroll && npm run typecheck && git add -A && git commit -m 'fix'" }, root), undefined);
+  assert.match(checkKanbanGuard("bash", { command: "cd .worktrees/fix-scroll && git push origin tsf/fix-scroll" }, root) ?? "", /git push is blocked/);
+  assert.match(checkKanbanGuard("bash", { command: "git merge tsf/fix-scroll" }, root) ?? "", /main checkout/);
+  assert.match(checkKanbanGuard("bash", { command: "npm install left-pad" }, root) ?? "", /installing packages/);
+  assert.match(checkKanbanGuard("bash", { command: "echo hi > app/page.tsx" }, root) ?? "", /mutating files/);
+  assert.match(checkKanbanGuard("bash", { command: "pkill -f next" }, root) ?? "", /pkill/);
+});
+
+test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing, offline pending_deploy and cron gates", async () => {
+  let macbookOnline = false;
+  let headSha = "1111111111111111111111111111111111111111";
+  let buildCalls = 0;
+  let deployCalls = 0;
+  const executor: DeployExecutor = {
+    async probe() {
+      return macbookOnline;
+    },
+    async gitHead() {
+      return headSha;
+    },
+    async merge(_root, opts) {
+      if (opts.expectedCommit === "deadbeef0000") {
+        throw new TicketError("Branch moved from approved commit deadbeef0.");
+      }
+      headSha = "2222222222222222222222222222222222222222";
+      return { mergedCommit: headSha, pushed: true };
+    },
+    async build(rootDir) {
+      buildCalls++;
+      fs.mkdirSync(join(rootDir, "dist", "mac-arm64", "LearnHarness.app"), { recursive: true });
+    },
+    async deploy() {
+      deployCalls++;
+      if (!macbookOnline) return { status: "offline", error: "MacBook (macbook) is offline or unreachable over SSH." };
+      return { status: "ok", output: "Deployed LearnHarness.app cleanly." };
+    },
+  };
+
+  const fakeRoot = tempDir("tsf-fake-root-");
+  const f = await boot(undefined, { provider: "faux", deployExecutor: executor, rootDir: fakeRoot });
+  try {
+    // 1. CRUD + validation (TicketError -> 400) + subtasks + note + proof
+    await assert.rejects(f.api.call("ticketCreate", { body: { title: "" } }), (e: TsfError) => e.status === 400);
+    const created = await f.api.call<Ticket>("ticketCreate", {
+      body: { title: "Fix mobile scroll", description: "Keep scroll anchored on iOS.", priority: "high" },
+    });
+    assert.equal(created.id, "fix-mobile-scroll");
+    assert.equal(created.status, "queue");
+    const planned = await f.api.call<Ticket>("ticketUpdate", {
+      params: { id: created.id },
+      body: { status: "in_progress", plan: [{ text: "Fix anchor hook", done: true }, { text: "Add regression test", done: false }] },
+    });
+    assert.equal(planned.planDone, 1);
+    assert.equal(planned.planTotal, 2);
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const withProof = await f.api.call<Ticket>("ticketProof", {
+      params: { id: created.id },
+      body: { data: `data:image/png;base64,${png}`, caption: "Mobile viewport proof" },
+    });
+    assert.equal(withProof.proofCount, 1);
+    assert.match(withProof.proofs[0].url, /^\/images\/proof-/);
+
+    // 2. Ask human gate -> review, then approve -> tsf.answer trace + transcript attribution
+    const asked = f.factory.tickets.askGate(created.id, { question: "Ready to merge & deploy?", commit: "aaaa11112222" });
+    assert.equal(asked.status, "review");
+    assert.equal(asked.gate?.status, "pending");
+
+    // Work-the-board gate skips while only pending-review ticket exists
+    f.factory.cron.start(async (j, at, requestId) => f.factory.agent().sendCron(j, at, requestId));
+    f.factory.cron.stop();
+    const cursor = f.factory.cron as unknown as { cursor: number };
+    const now = Date.now();
+    await f.api.call("cronUpdate", { params: { id: WORK_BOARD_JOB_ID }, body: { schedule: "* * * * *", enabled: true } });
+    await f.api.call("cronUpdate", { params: { id: DEPLOY_PENDING_JOB_ID }, body: { schedule: "* * * * *", enabled: true } });
+    cursor.cursor = now - 61_000;
+    await f.factory.cron.tick(now);
+    let jobs = await f.api.call<CronStatus[]>("cronList");
+    assert.match(jobs.find((j) => j.id === WORK_BOARD_JOB_ID)?.skipped?.reason ?? "", /no actionable tickets/);
+    assert.match(jobs.find((j) => j.id === DEPLOY_PENDING_JOB_ID)?.skipped?.reason ?? "", /no tickets awaiting deploy/);
+
+    // Engineer approves via human-only endpoint
+    const answered = await f.api.call<{ ticket: Ticket }>("ticketAnswer", {
+      params: { id: created.id },
+      body: { decision: "approved", note: "Ship it" },
+    });
+    assert.equal(answered.ticket.gate?.status, "approved");
+    await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
+    const answerTraces = await f.api.call<TracesPage>("traces", { query: { source: "answer" } });
+    assert.equal(answerTraces.runs.length, 1);
+    assert.equal(answerTraces.runs[0].label, "Fix mobile scroll");
+    const transcript = await (await fetch(`${f.url}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
+    assert.match(transcript, /### Answer: Fix mobile scroll/);
+
+    // 3. Merge + build when MacBook is offline -> ticket moves to pending_deploy without losing merge/build
+    const offlineOutcome = await f.factory.deploy.mergeAndDeploy(created.id);
+    assert.equal(offlineOutcome.status, "pending_deploy");
+    assert.equal(buildCalls, 1);
+    assert.equal(deployCalls, 1);
+    const pendingTicket = await f.api.call<Ticket>("ticketGet", { params: { id: created.id } });
+    assert.equal(pendingTicket.status, "pending_deploy");
+    assert.equal(pendingTicket.mergedCommit, headSha);
+
+    // 4. deploy-pending cron gate skips while MacBook is offline (0 tokens)
+    cursor.cursor = now + 59_000;
+    await f.factory.cron.tick(now + 120_000);
+    jobs = await f.api.call<CronStatus[]>("cronList");
+    assert.match(jobs.find((j) => j.id === DEPLOY_PENDING_JOB_ID)?.skipped?.reason ?? "", /offline/);
+
+    // 5. Add a second pending_deploy ticket, bring MacBook online -> probe updates state, cron gate opens, deployRun closes BOTH
+    const t2 = await f.api.call<Ticket>("ticketCreate", { body: { title: "Second fix" } });
+    f.factory.tickets.markMergedPendingDeploy(t2.id, headSha, "MacBook offline");
+    macbookOnline = true;
+    const probed = await f.api.call<DeployTargetStatus>("deployStatus", { query: { probe: "1" } });
+    assert.equal(probed.reachable, true);
+    assert.equal(probed.pendingCount, 2);
+
+    const deployRes = await f.api.call<{ status: string; deployedTicketIds: string[] }>("deployRun", { body: {} });
+    assert.equal(deployRes.status, "deployed");
+    assert.deepEqual(deployRes.deployedTicketIds.sort(), ["fix-mobile-scroll", "second-fix"]);
+    assert.equal(buildCalls, 1, "reuses fresh build when HEAD already matches dist/mac-arm64/LearnHarness.app");
+    await f.api.call("deployRun", { body: { forceRebuild: true } });
+    assert.equal(buildCalls, 2, "forceRebuild triggers a fresh build");
+    const list = await f.api.call<TicketMeta[]>("ticketList");
+    assert.ok(list.every((t) => t.status === "done" && t.deployedCommit === headSha));
+
+    // 6. Commit-pinned merge refuses when branch moved since approval
+    const t3 = await f.api.call<Ticket>("ticketCreate", { body: { title: "Pinned test" } });
+    f.factory.tickets.askGate(t3.id, { question: "Merge?", commit: "deadbeef0000" });
+    f.factory.tickets.answerGate(t3.id, "approved");
+    await assert.rejects(f.factory.deploy.mergeAndDeploy(t3.id), (e: Error) => e.name === "TicketError" && /Branch moved/.test(e.message));
+
+    // 7. Kanban settings validation + hand-edit preservation
+    const updatedCfg = await f.api.call<Settings>("settingsPatch", { body: { kanban: { probeIntervalSec: 30, pushOnMerge: false } } });
+    assert.equal(updatedCfg.kanban.probeIntervalSec, 30);
+    assert.equal(updatedCfg.kanban.pushOnMerge, false);
+    await assert.rejects(f.api.call("settingsPatch", { body: { kanban: { probeIntervalSec: 5 } } }), (e: TsfError) => e.status === 400);
+  } finally {
+    await f.close();
+  }
+});
+
+test("mergePinnedCommit allows live unstaged edits in .tsf/settings.json while blocking other dirty tracked files", async () => {
+  const repo = tempDir("tsf-wt-merge-");
+  fs.mkdirSync(join(repo, ".tsf"), { recursive: true });
+  writeFileSync(join(repo, ".tsf", "settings.json"), '{"name":"Test"}\n');
+  writeFileSync(join(repo, "app.ts"), "export const v = 1;\n");
+  await git(repo, ["init", "-b", "main-fork"]);
+  await git(repo, ["config", "user.email", "test@example.com"]);
+  await git(repo, ["config", "user.name", "Test"]);
+  await git(repo, ["add", "."]);
+  await git(repo, ["commit", "-m", "init"]);
+
+  const wt = await createWorktree(repo, "main-fork", "ui-fix");
+  writeFileSync(join(wt.path, "app.ts"), "export const v = 2;\n");
+  await git(wt.path, ["add", "app.ts"]);
+  await git(wt.path, ["commit", "-m", "bump v"]);
+  const ticketHead = await git(wt.path, ["rev-parse", "HEAD"]);
+
+  // Live unstaged edit in .tsf/settings.json (like switching model grade in UI) must not block merge.
+  writeFileSync(join(repo, ".tsf", "settings.json"), '{"name":"Test","model":"S+"}\n');
+  // Unrelated dirty tracked file must still block merge.
+  writeFileSync(join(repo, "app.ts"), "export const v = 999;\n");
+  await assert.rejects(
+    mergePinnedCommit(repo, {
+      baseBranch: "main-fork",
+      remote: "origin",
+      pushOnMerge: false,
+      ticketId: "ui-fix",
+      ticketTitle: "UI fix",
+      expectedCommit: ticketHead,
+    }),
+    (e: Error) => e.name === "TicketError" && /app\.ts/.test(e.message),
+  );
+
+  // Restore app.ts while keeping .tsf/settings.json dirty -> merge succeeds and keeps settings.json intact.
+  await git(repo, ["checkout", "--", "app.ts"]);
+  const res = await mergePinnedCommit(repo, {
+    baseBranch: "main-fork",
+    remote: "origin",
+    pushOnMerge: false,
+    ticketId: "ui-fix",
+    ticketTitle: "UI fix",
+    expectedCommit: ticketHead,
+  });
+  assert.match(res.mergedCommit, /^[0-9a-f]{40}$/);
+  assert.equal(readFileSync(join(repo, "app.ts"), "utf8"), "export const v = 2;\n");
+  assert.equal(readFileSync(join(repo, ".tsf", "settings.json"), "utf8"), '{"name":"Test","model":"S+"}\n');
+});

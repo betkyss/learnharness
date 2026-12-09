@@ -6,7 +6,7 @@ Base `http://127.0.0.1:4900`. Every `/v1` route except `/v1/health` needs `Autho
 |---|---|
 | `GET /v1/health` | `{ ok, name, version }`, open |
 | `GET /images/<file>` | A generated image, open (pages load it from a sandboxed frame); file names hold 64 random bits |
-| `GET /v1/state` | The whole factory state: settings, agent, active provider, provider statuses, optional authLogin, models, tools, extensions, folders, pages, cron, spend, today's usage (runs, tool calls, tokens, average run), warnings |
+| `GET /v1/state` | The whole factory state: settings, agent, active provider, provider statuses, optional `authLogin`, models, tools, extensions, folders, pages, cron (prompts and jobs, with `kind`), subagents, jobs, job runs, preferences and which are loaded, the classifier's backend, spend, today's usage (runs, tool calls, tokens, average run), warnings |
 | `GET /v1/auth` | Provider status, auth source, subscription model lists and current login |
 | `POST /v1/auth/:provider/login` | Start OAuth with `{ method: "browser" }` or `"device_code"` (Codex only) |
 | `POST /v1/auth/:provider/code` | Submit `{ code }` with the callback URL or provider authorization code |
@@ -32,8 +32,23 @@ Base `http://127.0.0.1:4900`. Every `/v1` route except `/v1/health` needs `Autho
 | `DELETE /v1/snippets/:id` | Remove it |
 | `GET /v1/settings`, `PATCH /v1/settings` | Read, or deep-merge a patch (arrays replace). PATCH waits for durable agent reconfiguration |
 | `PATCH /v1/tools/:name`, `PATCH /v1/extensions/:name` | `{ enabled }` |
-| `GET /v1/cron`, `POST /v1/cron` | List with next and last run; create `{ name, schedule, prompt, enabled?, id? }` |
-| `PATCH /v1/cron/:id`, `DELETE /v1/cron/:id`, `POST /v1/cron/:id/run` | Change, delete, run now (`{ waitMs? }` returns the answer like a message) |
+| `GET /v1/cron`, `POST /v1/cron` | List with next and last run, cron prompts and cron jobs (`kind`, `suggested`); create a cron prompt `{ name, schedule, prompt, enabled?, id? }` or a cron job `{ name, schedule, job, enabled?, id? }` |
+| `PATCH /v1/cron/:id`, `DELETE /v1/cron/:id`, `POST /v1/cron/:id/run` | Change (a suggested entry is saved on its first change), delete, run now (`{ waitMs? }` returns the answer, or the job run) |
+| `GET /v1/jobs` | Every job file: `{ id, name, description, schedule?, file, error? }` |
+| `POST /v1/jobs/:id/run` | `{ input?, waitMs?, requestId? }` to the run, at once (202) or finished |
+| `GET /v1/job-runs`, `GET /v1/job-runs/:id`, `POST /v1/job-runs/:id/stop` | `?job&limit`; one run with its steps; stop it |
+| `GET /v1/subagents`, `GET /v1/subagents/:id` | The newest; one with its budget line and transcript `items` |
+| `POST /v1/subagents` | `{ name, prompt, systemPrompt?, model?, thinking?, extensions?, tools?, maxSpend?, maxMinutes?, notify?, waitMs?, requestId? }` |
+| `POST /v1/subagents/:id/stop` | Stop it; what it said so far is kept |
+| `GET /v1/preferences`, `POST /v1/preferences` | List; create `{ text, weight, load?, condition? }` |
+| `PATCH /v1/preferences/:id`, `DELETE /v1/preferences/:id` | Change `{ text?, weight?, load?, condition? }`; delete |
+| `POST /v1/preferences/rate` | `{ pageId, text, weight }`: a page's thumb; weight 0 clears it |
+| `POST /v1/preferences/load` | Load eager preferences into the agent's context now |
+| `POST /v1/classify` | `{ state, questions: [{ id, type, instructions, options?, levels? }], caller? }` to `{ answers, cost, model, ms }` |
+| `GET /v1/agent/tool-summaries` | The agent's tool summaries: `{ callIds, text, model, cost, at }` |
+| `GET /v1/agent/tool-summaries/prompt` | `{ shipped }`: the summarizer's default system prompt (settings `toolSummary.prompt` with `custom` on replaces it) |
+| `GET /v1/agent/tool-summaries/total` | `{ cost, count }`: what every tool summary so far has cost |
+| `GET /v1/components`, `PUT /v1/components/:name`, `DELETE /v1/components/:name` | The component stash: every part `{ name, description, html, builtIn }`; save one `{ description, html }` (slots as `[[name]]`); delete a saved one |
 | `GET /v1/pages`, `POST /v1/pages` | The list as `{ folders, pages }`; create `{ title, html, folder?, id? }` |
 | `GET /v1/pages/:id`, `PATCH /v1/pages/:id`, `DELETE /v1/pages/:id` | Read with html; change `{ title?, html?, folder?, position? }` (`folder: null` is the top of the list); delete |
 | `POST /v1/folders`, `PATCH /v1/folders/:id`, `DELETE /v1/folders/:id` | Create `{ title, parent?, id? }`; change `{ title?, parent?, position? }` (`parent: null` is the top); delete it and everything inside, to `{ folders, pages }` removed |
@@ -52,6 +67,7 @@ Base `http://127.0.0.1:4900`. Every `/v1` route except `/v1/health` needs `Autho
 | `agent.batch` | pi-durable agent events per commit (`message_update`, `tool_execution_start`, `run_end`, ...) |
 | `state` | The whole factory state when it changes (coalesced, at least once a minute) |
 | `page`, `page.deleted` | A page's content changed, or it was removed (folders arrive in `state`) |
+| `toolSummary` | A new tool summary for the agent panel |
 | `ui` | A command for the interface from the agent or `POST /v1/ui` |
 
 Feed `agent.*` frames to `AgentModel` from `@tsf/shared` to get a rendered transcript.

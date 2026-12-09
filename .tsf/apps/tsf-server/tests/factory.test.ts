@@ -1,22 +1,15 @@
 // The factory end to end on the faux model: free, offline, deterministic. Each test opens a real server on a random port
 // over a temp data dir and settings file, and talks to it through the same HTTP API the browser and the CLI use.
 import assert from "node:assert/strict";
-import fs, { statSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { normalizeContext } from "@earendil-works/pi-ai";
-import { imageCreateTool } from "../harness_engineering/images/tools/image-create.ts";
-import { imageEditTool } from "../harness_engineering/images/tools/image-edit.ts";
-import { checkKanbanGuard } from "../harness_engineering/kanban/guard.ts";
-import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { settingsTool } from "../harness_engineering/tsf/tools/settings.ts";
-import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { normalizeContext } from "@earendil-works/pi-ai";
 import {
   DEFAULT_STACK,
-  DEPLOY_PENDING_JOB_ID,
-  WORK_BOARD_JOB_ID,
+  ROUTES,
   TsfClient,
   TsfError,
   type AuthLoginState,
@@ -24,69 +17,236 @@ import {
   type AuthState,
   type CronStatus,
   type CustomTheme,
-  type DeployTargetStatus,
   type FactoryState,
   type PromptInfo,
   type SendResult,
-  type Ticket,
-  type TicketMeta,
   type UploadResult,
   type Folder,
   type Page,
+  type ProviderTestResult,
   type PageTree,
   type Settings,
   type Snippet,
   type TracesPage,
 } from "@tsf/shared";
-import { loadConfig } from "../src/config.ts";
-import type { DeployExecutor } from "../src/factory/deploy.ts";
-import { openFactory, type Factory } from "../src/factory/factory.ts";
-import { TicketError } from "../src/factory/tickets.ts";
-import { createWorktree, git, mergePinnedCommit } from "../src/factory/worktree.ts";
-import { createHttpApp } from "../src/http/app.ts";
-import { FileCredentialStore, FileModelsStore, call, say, installScriptedFaux, createModelCatalog, loadPrompt, MAX_OUTPUT_TOKENS, nestHeadings, silentLogger } from "#durable";
+import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
+import { imageCreateTool } from "../harness_engineering/images/tools/image-create.ts";
+import { imageEditTool } from "../harness_engineering/images/tools/image-edit.ts";
+import { settingsTool } from "../harness_engineering/tsf/tools/settings.ts";
+import type { Factory } from "../src/factory/factory.ts";
+import { routes } from "../src/http/routes.ts";
+import type { StreamHub } from "../src/http/sse.ts";
+import {
+  FileCredentialStore,
+  FileModelsStore,
+  MAX_OUTPUT_TOKENS,
+  call,
+  createModelCatalog,
+  installScriptedFaux,
+  loadPrompt,
+  nestHeadings,
+  say,
+  silentLogger,
+} from "#durable";
+import { TOKEN, boot, inOrder, send, tempDir, templateDefaults } from "./boot.ts";
 
-const TOKEN = "test-token-0123456789-abcdefghijkl";
-const SETTINGS = join(import.meta.dirname, "../../../settings.json");
-const dirs: string[] = [];
-after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
-async function boot(dir?: string, provider = "faux", deployExecutor?: DeployExecutor, rootDir?: string) {
-  const data = dir ?? mkdtempSync(join(tmpdir(), "tsf-test-"));
-  if (!dir) {
-    dirs.push(data);
-    copyFileSync(SETTINGS, join(data, "settings.json"));
-  }
-  const cfg = loadConfig({
-    TSF_PROVIDER: provider,
-    TSF_DATA_DIR: data,
-    TSF_SETTINGS: join(data, "settings.json"),
-    ...(rootDir ? { TSF_ROOT: rootDir } : {}),
-    TSF_TOKEN: TOKEN,
-    TSF_ENV_FILE: "none",
-    TSF_CLIENT_DIR: join(data, "no-client"),
-  });
-  const factory = await openFactory(cfg, silentLogger, { cron: false, deployMonitor: false, deployExecutor });
-  const { http, hub } = createHttpApp(factory);
-  const server = http.listen(0, "127.0.0.1");
-  await new Promise((r) => server.once("listening", r));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return {
-    data,
-    factory,
-    url,
-    api: new TsfClient(url, TOKEN),
-    async close() {
-      hub.closeAll();
-      server.closeAllConnections();
-      await new Promise((r) => server.close(r));
-      await factory.close();
-    },
-  };
-}
-
-const send = (api: TsfClient, content: string) => api.call<SendResult>("send", { body: { content, waitMs: 30_000 } });
 const toolNames = async (factory: Factory) => (await factory.agent().conversation.agent(factory.durable.ctx)).tools.map((t) => t.name);
+
+test("every route in ROUTES has a handler, so mounting the app never passes express an undefined", () => {
+  const handlers = routes({} as Factory, {} as StreamHub);
+  assert.deepEqual(Object.keys(handlers).sort(), Object.keys(ROUTES).sort());
+});
+
+test("a relay from settings.json is probed, tested, and refused in the stack when it is not a chat relay", async (t) => {
+  const dir = tempDir("tsf-relay-test-");
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      models: { stack: [{ grade: "S", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" }] },
+      providers: [
+        { id: "codekey", name: "Code Key", api: "openai-completions", baseUrl: "https://codekey.test/v1", apiKeyEnv: "CODEKEY_API_KEY" },
+        { id: "siteonly", name: "Site Only", api: "openai-completions", baseUrl: "https://site.test/v1", apiKeyEnv: "SITE_API_KEY" },
+      ],
+    }),
+  );
+  process.env.CODEKEY_API_KEY = "sk-test";
+  process.env.SITE_API_KEY = "sk-site";
+  const fetchImpl = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
+    const href = String(url);
+    if (href.startsWith("http://127.0.0.1:")) return fetchImpl(url, opts);
+    if (href === "https://codekey.test/v1/models") return Response.json({ data: [{ id: "claude-sonnet-4-5" }] });
+    if (href === "https://codekey.test/v1/chat/completions") return Response.json({ choices: [{ message: { role: "assistant", content: "pong" } }] });
+    if (href === "https://site.test/v1/models") return new Response("<!doctype html><html><body>a website</body></html>", { headers: { "content-type": "text/html" } });
+    if (href === "https://site.test/v1/chat/completions") return new Response("not found", { status: 404 });
+    throw new Error("Unexpected request " + href);
+  });
+  const f = await boot(dir, { provider: "openrouter" });
+  try {
+    // The probe runs off the boot path; the API's auth status shows it as soon as it lands.
+    const settled = async (): Promise<AuthState> => {
+      for (let i = 0; i < 100; i++) {
+        const auth = await f.api.call<AuthState>("authStatus");
+        const ok = auth.providers.find((p) => p.id === "codekey")?.status === "ok";
+        const notChat = auth.providers.find((p) => p.id === "siteonly")?.status === "not_chat";
+        if (ok && notChat) return auth;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error("the relay probes never settled: " + JSON.stringify((await f.api.call<AuthState>("authStatus")).providers.map((p) => [p.id, p.status])));
+    };
+    const auth = await settled();
+    const codekey = auth.providers.find((p) => p.id === "codekey");
+    assert.equal(codekey?.keyEnv, "CODEKEY_API_KEY");
+    assert.deepEqual(codekey?.models?.map((m) => m.id), ["claude-sonnet-4-5"], "discovery filled the picker");
+    assert.match(auth.providers.find((p) => p.id === "siteonly")?.reason ?? "", /not a chat relay|website/i);
+
+    const result = await f.api.call<ProviderTestResult>("authTest", { params: { provider: "codekey" } });
+    assert.equal(result.status, "ok");
+    assert.equal(result.model, "claude-sonnet-4-5");
+
+    const stack = [
+      { grade: "S", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" },
+      { grade: "C", provider: "codekey", model: "claude-sonnet-4-5", thinking: "high" },
+    ] as Settings["models"]["stack"];
+    const next = await f.api.call<Settings>("settingsPatch", { body: { models: { stack } } });
+    assert.equal(next.models.stack.find((r) => r.grade === "C")?.provider, "codekey");
+
+    await assert.rejects(
+      f.api.call("settingsPatch", { body: { models: { stack: stack.map((r) => (r.grade === "C" ? { ...r, provider: "siteonly" } : r)) } } }),
+      (e: TsfError) => e.status === 400 && /not a chat relay/i.test(e.message),
+      "a provider with no chat route cannot run a grade",
+    );
+  } finally {
+    delete process.env.CODEKEY_API_KEY;
+    delete process.env.SITE_API_KEY;
+    await f.close();
+  }
+});
+
+test("relay background discovery respects PI_OFFLINE and re-applies the active agent once metadata lands", async (t) => {
+  const dir = tempDir("tsf-relay-offline-");
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      agent: { model: "S", thinking: "high" },
+      models: { stack: [{ grade: "S", provider: "codekey", model: "custom-no-think", thinking: "high" }] },
+      providers: [{ id: "codekey", name: "Code Key", api: "openai-completions", baseUrl: "https://codekey.test/v1", apiKeyEnv: "CODEKEY_API_KEY" }],
+    }),
+  );
+  const prevKey = process.env.CODEKEY_API_KEY;
+  const prevOffline = process.env.PI_OFFLINE;
+  process.env.CODEKEY_API_KEY = "sk-test";
+  process.env.PI_OFFLINE = "1";
+  const fetchImpl = globalThis.fetch;
+  let relayHits = 0;
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
+    const href = String(url);
+    if (href.startsWith("http://127.0.0.1:")) return fetchImpl(url, opts);
+    relayHits++;
+    if (href === "https://codekey.test/v1/models") return Response.json({ data: [{ id: "custom-no-think" }] });
+    if (href === "https://codekey.test/v1/chat/completions") return new Response("unauthorized", { status: 401 });
+    throw new Error("Unexpected request " + href);
+  });
+  const offline = await boot(dir, { provider: "openrouter" });
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(relayHits, 0, "PI_OFFLINE skips background relay discovery");
+  } finally {
+    await offline.close();
+  }
+
+  delete process.env.PI_OFFLINE;
+  const online = await boot(dir, { provider: "openrouter" });
+  try {
+    for (let i = 0; i < 100; i++) {
+      const s = await online.api.call<FactoryState>("state");
+      if (s.providers.find((p) => p.id === "codekey")?.status === "ok" && s.agent.thinking === "off") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const s = await online.api.call<FactoryState>("state");
+    assert.equal(s.providers.find((p) => p.id === "codekey")?.status, "ok");
+    assert.equal(s.agent.thinking, "off", "background discovery re-applies agent thinking once non-reasoning metadata lands");
+  } finally {
+    if (prevKey === undefined) delete process.env.CODEKEY_API_KEY;
+    else process.env.CODEKEY_API_KEY = prevKey;
+    if (prevOffline === undefined) delete process.env.PI_OFFLINE;
+    else process.env.PI_OFFLINE = prevOffline;
+    await online.close();
+  }
+});
+
+test("relay key HTTP API saves only to auth.json, never settings.json or responses, and powers probe and test", async (t) => {
+  const dir = tempDir("tsf-relay-key-api-");
+  const secret = "sk-http-stored-secret-424242";
+  const fetchImpl = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
+    const href = String(url);
+    if (href.startsWith("http://127.0.0.1:")) return fetchImpl(url, opts);
+    const headers = new Headers(opts?.headers);
+    const authHeader = headers.get("authorization") ?? "";
+    if (href === "https://stored.test/v1/models") {
+      if (authHeader === `Bearer ${secret}`) return Response.json({ data: [{ id: "claude-sonnet-4-5" }] });
+      return new Response("unauthorized", { status: 401 });
+    }
+    if (href === "https://stored.test/v1/chat/completions") {
+      if (authHeader === `Bearer ${secret}`)
+        return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+      return new Response("unauthorized", { status: 401 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const f = await boot(dir, { provider: "openrouter" });
+  try {
+    // 1. Add relay without apiKeyEnv via settings PATCH.
+    await f.api.call<Settings>("settingsPatch", {
+      body: {
+        providers: [{ id: "storedrelay", name: "Stored Relay", api: "openai-completions", baseUrl: "https://stored.test/v1" }],
+      },
+    });
+    const stateBefore = await f.api.call<FactoryState>("state");
+    assert.equal(stateBefore.providers.find((p) => p.id === "storedrelay")?.isRelay, true);
+    assert.equal(stateBefore.providers.find((p) => p.id === "storedrelay")?.hasStoredKey, undefined);
+
+    // 2. Save key via PUT /v1/auth/:provider/key.
+    const setRes = await f.api.call<AuthState>("authKeySet", {
+      params: { provider: "storedrelay" },
+      body: { key: secret },
+    });
+    assert.equal(JSON.stringify(setRes).includes(secret), false, "authKeySet response must never contain the key");
+    const entry = setRes.providers.find((p) => p.id === "storedrelay");
+    assert.equal(entry?.configured, true);
+    assert.equal(entry?.hasStoredKey, true);
+    assert.equal(entry?.source, "auth.json");
+
+    // Verify disk files: key in .data/auth.json, NEVER in settings.json.
+    const settingsDisk = readFileSync(join(dir, "settings.json"), "utf8");
+    assert.equal(settingsDisk.includes(secret), false, "settings.json must never contain the key");
+    const authDisk = readFileSync(join(dir, "auth.json"), "utf8");
+    assert.equal(authDisk.includes(secret), true, "auth.json must store the key");
+
+    // 3. Refresh and test using the stored key.
+    const refreshed = await f.api.call<AuthState>("authRefresh", { params: { provider: "storedrelay" } });
+    const refreshedEntry = refreshed.providers.find((p) => p.id === "storedrelay");
+    assert.equal(refreshedEntry?.status, "ok");
+    assert.deepEqual(refreshedEntry?.models?.map((m) => m.id), ["claude-sonnet-4-5"]);
+
+    const testRes = await f.api.call<ProviderTestResult>("authTest", { params: { provider: "storedrelay" } });
+    assert.equal(testRes.ok, true);
+    assert.equal(testRes.status, "ok");
+    assert.equal(JSON.stringify(testRes).includes(secret), false);
+
+    // 4. Delete key via DELETE /v1/auth/:provider/key.
+    const delRes = await f.api.call<AuthState>("authKeyDelete", { params: { provider: "storedrelay" } });
+    const afterDel = delRes.providers.find((p) => p.id === "storedrelay");
+    assert.equal(afterDel?.configured, false);
+    assert.equal(afterDel?.hasStoredKey, undefined);
+    const authAfter = readFileSync(join(dir, "auth.json"), "utf8");
+    assert.equal(authAfter.includes(secret), false, "deleted key must be removed from auth.json");
+  } finally {
+    await f.close();
+  }
+});
 
 test("the API needs the token, and the browser trades it for a session cookie", async () => {
   const f = await boot();
@@ -97,7 +257,7 @@ test("the API needs the token, and the browser trades it for a session cookie", 
     const login = await fetch(`${f.url}/auth?token=${TOKEN}`, { redirect: "manual" });
     assert.equal(login.status, 302);
     const cookie = login.headers.get("set-cookie")!.split(";")[0];
-    assert.match(cookie, /^tsf_session=/);
+    assert.match(cookie, /^tsf_session_[0-9a-f]{8}=/, "named per factory, so two factories on one host keep their own");
     assert.ok(!cookie.includes(TOKEN), "the cookie never carries the token itself");
     const state = await fetch(`${f.url}/v1/state`, { headers: { cookie } });
     assert.equal(state.status, 200);
@@ -162,8 +322,8 @@ test("images: a dropped image uploads, goes with a message, shows in the transcr
     const up = await f.api.call<UploadResult>("upload", { body: { data: `data:image/png;base64,${png}` } });
     assert.match(up.file, /^chat-[0-9a-f]{16}\.png$/);
     assert.equal((await fetch(`${f.url}${up.url}`)).status, 200, "served at /images");
-    const txt = `data:text/plain;base64,${Buffer.from("not an image").toString("base64")}`;
-    await assert.rejects(f.api.call("upload", { body: { data: txt } }), (e: TsfError) => e.status === 400 && /png, jpg, webp and gif/.test(e.message));
+    const text = `data:text/plain;base64,${Buffer.from("not an image").toString("base64")}`;
+    await assert.rejects(f.api.call("upload", { body: { data: text } }), (e: TsfError) => e.status === 400 && /png, jpg, webp and gif/.test(e.message));
     await assert.rejects(f.api.call("send", { body: { content: "x", images: ["../token"] } }), (e: TsfError) => e.status === 400);
     await assert.rejects(f.api.call("send", { body: { content: "x", images: ["chat-0000000000000000.png"] } }), (e: TsfError) => e.status === 400 && /No uploaded image/.test(e.message));
     assert.equal((await f.api.call<SendResult>("send", { body: { content: "What is in this picture?", images: [up.file], waitMs: 10_000 } })).status, "done");
@@ -181,12 +341,12 @@ test("images: a dropped image uploads, goes with a message, shows in the transcr
 test("cron prompts: a job's markdown sections nest under the wrapper's Job section", () => {
   const job = "## Purpose\n\nKeep Pulse current.\n\n```md\n## not a heading\n```\n\n## Definition Of Done\n\n- One sentence.";
   const agents = join(import.meta.dirname, "../prompt_engineering/agents");
-  const txt = loadPrompt(agents, "factory", "USER_PROMPT_cron.md", { name: "Pulse", description: "Every 5 minutes", time: "now", prompt: nestHeadings(job) });
-  assert.match(txt, /^# Scheduled Run: Pulse$/m);
-  assert.match(txt, /^## Job\n\n### Purpose$/m);
-  assert.match(txt, /^## not a heading$/m, "headings inside a code fence stay as written");
-  assert.equal(txt.match(/^## Definition Of Done$/gm)?.length, 1, "one Definition Of Done at the top level");
-  assert.match(txt, /^### Definition Of Done$/m, "the job's own, nested");
+  const text = loadPrompt(agents, "factory", "USER_PROMPT_cron.md", { name: "Pulse", description: "Every 5 minutes", time: "now", prompt: nestHeadings(job) });
+  assert.match(text, /^# Scheduled Run: Pulse$/m);
+  assert.match(text, /^## Job\n\n### Purpose$/m);
+  assert.match(text, /^## not a heading$/m, "headings inside a code fence stay as written");
+  assert.equal(text.match(/^## Definition Of Done$/gm)?.length, 1, "one Definition Of Done at the top level");
+  assert.match(text, /^### Definition Of Done$/m, "the job's own, nested");
 });
 
 test("cron: the agent schedules a job, a due tick sends its prompt once, and the run is traced as cron", async () => {
@@ -200,11 +360,11 @@ test("cron: the agent schedules a job, a due tick sends its prompt once, and the
     await f.api.call("cronUpdate", { params: { id: "faux-check" }, body: { schedule: "* * * * *", enabled: true } });
     f.factory.cron.start(async (j, at, requestId) => f.factory.agent().sendCron(j, at, requestId));
     f.factory.cron.stop();
-    const ts = Date.now();
-    (f.factory.cron as unknown as { cursor: number }).cursor = ts - 61_000;
-    await f.factory.cron.tick(ts);
-    (f.factory.cron as unknown as { cursor: number }).cursor = ts - 61_000;
-    await f.factory.cron.tick(ts);
+    const now = Date.now();
+    (f.factory.cron as unknown as { cursor: number }).cursor = now - 61_000;
+    await f.factory.cron.tick(now);
+    (f.factory.cron as unknown as { cursor: number }).cursor = now - 61_000;
+    await f.factory.cron.tick(now);
     await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
     jobs = await f.api.call<CronStatus[]>("cronList");
     assert.equal(jobs.find((j) => j.id === "faux-check")?.lastRun?.status, "sent");
@@ -261,11 +421,12 @@ test("cron: a gate's skips are counted on the job until a run fires, and Show Cr
 
 test("settings: invalid values are refused, model and thinking reach the agent, tools turn off in one call", async () => {
   const f = await boot();
+  await templateDefaults(f);
   try {
     await assert.rejects(f.api.call("settingsPatch", { body: { theme: "neon" } }), (e: TsfError) => e.status === 400 && /theme must be one of/.test(e.message));
     await f.api.call<Settings>("settingsPatch", { body: { agent: { model: "S", thinking: "low" } } });
     const agent = await f.factory.agent().conversation.agent(f.factory.durable.ctx);
-    assert.equal(agent.model?.modelId, DEFAULT_STACK.find((m) => m.grade === "S")?.model);
+    assert.equal(agent.model?.modelId, f.factory.settings.get().models.stack.find((m) => m.grade === "S")?.model);
     assert.equal(agent.thinkingLevel, "low");
     assert.ok((await toolNames(f.factory)).includes("bash"));
     for (const tool of ["pages_read", "pages_create", "pages_update", "pages_delete", "tsf_context", "tsf_snippets", "tsf_themes", "image_create", "image_edit"]) assert.ok((await toolNames(f.factory)).includes(tool), tool);
@@ -324,7 +485,7 @@ test("settings: invalid values are refused, model and thinking reach the agent, 
 test("models: every OpenRouter grade asks for at most 64K output tokens, so a capped key is not reserved for a model's whole limit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tsf-test-"));
   try {
-    // OpenRouter's live list, cached and fresh so nothing is fetched, with every stack model offering close to 1M output tokens.
+    // OpenRouter's live list, cached and fresh so nothing is fetched, with every OpenRouter stack model offering close to 1M output tokens.
     const ids = [...DEFAULT_STACK.filter((s) => !s.provider).map((s) => s.model), "test/huge-output"];
     const live = ids.map((id) => ({ id, name: id, context_length: 1_048_576, top_provider: { max_completion_tokens: 943_718 }, supported_parameters: ["reasoning", "tools"] }));
     const cacheFile = join(dir, "openrouter-models.json");
@@ -346,10 +507,12 @@ test("the system prompt renders every section and only takes known variables", a
   const file = join(import.meta.dirname, "../prompt_engineering/agents/factory/SYSTEM_PROMPT.md");
   const original = readFileSync(file, "utf8");
   try {
-    // The test copies the live settings.json: start without the engineer's snippets.
+    // The test copies the live settings.json: start without the engineer's snippets, every extension on.
     for (const s of (await f.api.call<Settings>("settingsGet")).snippets) await f.api.call("snippetDelete", { params: { id: s.id } });
+    await templateDefaults(f);
     const info = await f.api.call<PromptInfo>("promptGet");
-    assert.deepEqual(info.sections.map((s) => s.key), ["factory", "pages", "images", "tsf", "kanban"]);
+    const keys = info.sections.map((s) => s.key);
+    assert.ok(inOrder(keys, ["factory", "identity", "pages", "images", "preferences", "subagents", "jobs", "classifier", "tsf"]), keys.join(", "));
     assert.match(info.rendered, /a Tiny Software Factory/);
     assert.ok(!info.rendered.includes("{{"), "variables are filled in");
     await assert.rejects(f.api.call("promptSet", { body: { template: "Hello {{nope}}" } }), (e: TsfError) => e.status === 400);
@@ -358,9 +521,10 @@ test("the system prompt renders every section and only takes known variables", a
     const snippet = await f.api.call<Snippet>("snippetCreate", { body: { title: "Release rules", text: "Never tag a release on a Friday in {{time_zone}}." } });
     assert.equal(snippet.id, "release-rules");
     let info2 = await f.api.call<PromptInfo>("promptGet");
-    assert.deepEqual(info2.sections.map((s) => s.key), ["factory", "snippet:release-rules", "pages", "images", "tsf", "kanban"]);
-    assert.deepEqual(info2.sections.slice(0, 3).map((s) => [s.kind, s.source]), [["custom", "System prompt"], ["custom", "Snippet: Release rules"], ["extension", "Pages"]]);
-    assert.equal(info2.sections[2].origin, "apps/tsf-server/harness_engineering/pages/prompt.md");
+    const keys2 = info2.sections.map((s) => s.key);
+    assert.ok(inOrder(keys2, ["factory", "snippet:release-rules", "identity", "pages", "images", "preferences", "subagents", "jobs", "classifier", "tsf"]), keys2.join(", "));
+    assert.deepEqual(info2.sections.slice(0, 3).map((s) => [s.kind, s.source]), [["custom", "System prompt"], ["custom", "Snippet: Release rules"], ["extension", "Agent identity"]]);
+    assert.equal(info2.sections.find((s) => s.key === "pages")?.origin, "apps/tsf-server/harness_engineering/pages/prompt.md");
     assert.match(info2.rendered, /Never tag a release on a Friday in [A-Za-z_/]+\./);
     await f.api.call("snippetUpdate", { params: { id: "release-rules" }, body: { enabled: false } });
     info2 = await f.api.call<PromptInfo>("promptGet");
@@ -399,12 +563,12 @@ test("a restart keeps the conversation, pages and settings", async () => {
 test("a hand edit of settings.json applies without a restart", async () => {
   const f = await boot();
   try {
-    const fpath = join(f.data, "settings.json");
+    const path = join(f.data, "settings.json");
     // A factory made by init starts from {}, so the file may have no cron list yet.
-    const cfg = JSON.parse(readFileSync(fpath, "utf8")) as Partial<Settings>;
-    cfg.theme = "paper";
-    cfg.cron = [...(cfg.cron ?? []), { id: "hand-made", name: "Hand made", schedule: "0 * * * *", prompt: "Say hi.", enabled: false }];
-    writeFileSync(fpath, JSON.stringify(cfg, null, 2));
+    const settings = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
+    settings.theme = "paper";
+    settings.cron = [...(settings.cron ?? []), { id: "hand-made", name: "Hand made", schedule: "0 * * * *", prompt: "Say hi.", enabled: false }];
+    writeFileSync(path, JSON.stringify(settings, null, 2));
     let state: FactoryState | undefined;
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 100));
@@ -413,7 +577,7 @@ test("a hand edit of settings.json applies without a restart", async () => {
     }
     assert.equal(state?.settings.theme, "paper");
     assert.ok(state?.cron.some((j) => j.id === "hand-made"));
-    writeFileSync(fpath, "{ not json");
+    writeFileSync(path, "{ not json");
     await new Promise((r) => setTimeout(r, 600));
     state = await f.api.call<FactoryState>("state");
     assert.ok(state.warnings.some((w) => /not valid JSON/.test(w)));
@@ -423,16 +587,20 @@ test("a hand edit of settings.json applies without a restart", async () => {
 });
 
 function liveDir() {
-  const dir = mkdtempSync(join(tmpdir(), "tsf-live-test-"));
-  dirs.push(dir);
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({
-    models: { stack: [{ grade: "A", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" }] },
-  }));
+  const dir = tempDir("tsf-live-test-");
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      agent: { model: "S", thinking: "xhigh" },
+      toolSummary: { model: "S" },
+      models: { stack: [{ grade: "S", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" }] },
+    }),
+  );
   return dir;
 }
 
 test("settings PATCH waits for slow discovery and commits concurrent provider switches in order", async (t) => {
-  const f = await boot(liveDir(), "openrouter");
+  const f = await boot(liveDir(), { provider: "openrouter" });
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const fetchImpl = globalThis.fetch;
@@ -442,12 +610,15 @@ test("settings PATCH waits for slow discovery and commits concurrent provider sw
     await release.promise;
     return Response.json({ data: [{ id: "test/slow", name: "Slow catalog lookup" }] });
   });
-  const switchTo = (model: string, provider?: string) => f.api.call("settingsPatch", {
-    body: { models: { stack: [{ grade: "A", model, provider, thinking: "high" }] } },
-  });
+  const switchTo = (model: string, provider?: string) =>
+    f.api.call("settingsPatch", {
+      body: { models: { stack: [{ grade: "S", model, provider, thinking: "high" }] } },
+    });
   try {
     let responded = false;
-    const slow = switchTo("test/slow").then(() => { responded = true; });
+    const slow = switchTo("test/slow").then(() => {
+      responded = true;
+    });
     await entered.promise;
     const accepted = Promise.withResolvers<void>();
     const stop = f.factory.settings.subscribe(() => accepted.resolve());
@@ -459,7 +630,8 @@ test("settings PATCH waits for slow discovery and commits concurrent provider sw
     await Promise.all([slow, latest]);
     assert.equal(respondedBeforeDiscovery, false, "HTTP must await durable reconfiguration");
     assert.deepEqual((await f.factory.agent().conversation.agent(f.factory.durable.ctx)).model, {
-      provider: "openai-codex", modelId: "gpt-6.2-sol",
+      provider: "openai-codex",
+      modelId: "gpt-6.2-sol",
     });
   } finally {
     release.resolve();
@@ -469,24 +641,31 @@ test("settings PATCH waits for slow discovery and commits concurrent provider sw
 
 test("Antigravity OAuth discovers the account catalog, tsf_settings refreshes it, and logout clears it", async (t) => {
   const dir = liveDir();
-  const f = await boot(dir, "openrouter");
+  const f = await boot(dir, { provider: "openrouter" });
   const dispatcher = getGlobalDispatcher();
   const mock = new MockAgent();
   mock.disableNetConnect();
   mock.enableNetConnect("127.0.0.1:" + new URL(f.url).port);
   setGlobalDispatcher(mock);
-  mock.get("https://oauth2.googleapis.com").intercept({ method: "POST", path: "/token" })
+  mock
+    .get("https://oauth2.googleapis.com")
+    .intercept({ method: "POST", path: "/token" })
     .reply(200, { access_token: "account-token", refresh_token: "account-refresh", expires_in: 3600 });
-  mock.get("https://www.googleapis.com").intercept({ path: "/oauth2/v1/userinfo?alt=json" })
+  mock
+    .get("https://www.googleapis.com")
+    .intercept({ path: "/oauth2/v1/userinfo?alt=json" })
     .reply(200, { email: "factory@example.test" });
   let discovered = "claude-sonnet-5-5-high";
   const fetchImpl = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
     if (String(url).startsWith(f.url + "/")) return fetchImpl(url, opts);
     if (String(url).endsWith(":loadCodeAssist")) return Response.json({ projectId: "factory-project" });
-    if (String(url).endsWith(":fetchAvailableModels")) return Response.json({ models: {
-      [discovered]: { displayName: "Factory model", supportsThinking: true, maxTokens: 512_000 },
-    } });
+    if (String(url).endsWith(":fetchAvailableModels"))
+      return Response.json({
+        models: {
+          [discovered]: { displayName: "Factory model", supportsThinking: true, maxTokens: 512_000 },
+        },
+      });
     throw new Error("Unexpected request " + new URL(String(url)).pathname);
   });
   const params = { provider: "antigravity" };
@@ -518,28 +697,41 @@ test("Antigravity OAuth discovers the account catalog, tsf_settings refreshes it
     assert.equal(auth.login?.status, "completed", auth.login?.error);
     const agy = auth.providers.find((p) => p.id === "antigravity")!;
     assert.equal(agy.source, "Google (factory@example.test)");
-    assert.deepEqual(agy.models?.map((m) => m.id), ["claude-sonnet-5-5"]);
+    assert.deepEqual(
+      agy.models?.map((m) => m.id),
+      ["claude-sonnet-5-5"],
+    );
     assert.equal(f.factory.state().agent.model.available, false);
-    assert.match(f.factory.state().warnings.join(" "), /Workhorse A is unavailable on Google Antigravity/);
+    assert.match(f.factory.state().warnings.join(" "), /SOTA S is unavailable on Google Antigravity/);
     assert.equal(statSync(join(dir, "auth.json")).mode & 0o777, 0o600);
     assert.equal(statSync(join(dir, "models-cache.json")).mode & 0o777, 0o600);
 
     const other = createModelCatalog({ provider: "openrouter", cacheFile: join(dir, "unused"), log: silentLogger });
     assert.ok(other.info("gemini-4-neon", "antigravity"));
     assert.equal(f.factory.catalog.info("gemini-4-neon", "antigravity"), undefined);
-    const restored = createModelCatalog({ provider: "openrouter", cacheFile: join(dir, "unused"),
-      modelsStore: new FileModelsStore(join(dir, "models-cache.json")), log: silentLogger });
+    const restored = createModelCatalog({
+      provider: "openrouter",
+      cacheFile: join(dir, "unused"),
+      modelsStore: new FileModelsStore(join(dir, "models-cache.json")),
+      log: silentLogger,
+    });
     await restored.refreshProvider("antigravity", { allowNetwork: false });
     assert.deepEqual(await restored.ensure([{ provider: "antigravity", model: "gemini-4-neon" }]), ["gemini-4-neon"]);
-    assert.deepEqual(restored.providerModels("antigravity").map((m) => m.id), ["claude-sonnet-5-5"]);
+    assert.deepEqual(
+      restored.providerModels("antigravity").map((m) => m.id),
+      ["claude-sonnet-5-5"],
+    );
 
     const read = JSON.stringify((await run({ action: "read" })).output);
     assert.match(read, /openai-codex: configured=false.*gpt-6.2-sol/);
     assert.match(read, /antigravity: configured=true, source=Google \(factory@example.test\), models=claude-sonnet-5-5/);
     discovered = "gemini-4-neon-xhigh";
     assert.ok(!(await run({ action: "update", refresh_provider: "antigravity" })).isError);
-    assert.deepEqual(f.factory.catalog.providerModels("antigravity").map((m) => m.id), ["gemini-4-neon"]);
-    await run({ action: "update", model: "A", stack: [{ grade: "A", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "max" }] });
+    assert.deepEqual(
+      f.factory.catalog.providerModels("antigravity").map((m) => m.id),
+      ["gemini-4-neon"],
+    );
+    await run({ action: "update", model: "S", stack: [{ grade: "S", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "max" }] });
     const durableAgent = await f.factory.agent().conversation.agent(f.factory.durable.ctx);
     assert.deepEqual(durableAgent.model, { provider: "openai-codex", modelId: "gpt-6.2-sol" });
     assert.equal(durableAgent.thinkingLevel, "max");
@@ -582,8 +774,11 @@ test("Antigravity returns a hard quota error using only the factory credential a
     const catalog = createModelCatalog({ provider: "openrouter", cacheFile: join(liveDir(), "unused"), log: silentLogger });
     const provider = catalog.models.getProvider("antigravity")!;
     const model = catalog.models.getModel("antigravity", "claude-opus-4-6")!;
-    const message = await provider.streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "fixture", timestamp: 0 }] }),
-      { apiKey: JSON.stringify({ token: "factory-token", projectId: "p-test" }) }).result();
+    const message = await provider
+      .streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "fixture", timestamp: 0 }] }), {
+        apiKey: JSON.stringify({ token: "factory-token", projectId: "p-test" }),
+      })
+      .result();
     assert.equal(message.stopReason, "error");
     assert.match(message.errorMessage ?? "", /Quota reached/);
     assert.deepEqual([...new Set(seen)], ["Bearer factory-token"]);
@@ -598,7 +793,7 @@ test("Codex browser login cancels, device login connects, and warnings follow le
   const dir = liveDir();
   const previous = process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
-  const f = await boot(dir, "openrouter");
+  const f = await boot(dir, { provider: "openrouter" });
   const fetchImpl = globalThis.fetch;
   const approve = Promise.withResolvers<void>();
   t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
@@ -610,13 +805,17 @@ test("Codex browser login cancels, device login connects, and warnings follow le
     }
     if (String(url).endsWith("/oauth/token")) {
       const payload = { "https://api.openai.com/auth": { chatgpt_account_id: "fixture-account" } };
-      return Response.json({ access_token: `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.test`, refresh_token: "fixture", expires_in: 3600 });
+      return Response.json({
+        access_token: `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.test`,
+        refresh_token: "fixture",
+        expires_in: 3600,
+      });
     }
     throw new Error("Unexpected request " + new URL(String(url)).pathname);
   });
   const params = { provider: "openai-codex" };
   try {
-    await f.api.call("settingsPatch", { body: { models: { stack: [{ grade: "A", ...params, model: "gpt-6.2-sol", thinking: "max" }] } } });
+    await f.api.call("settingsPatch", { body: { models: { stack: [{ grade: "S", ...params, model: "gpt-6.2-sol", thinking: "max" }] } } });
     assert.match(f.factory.state().warnings.join(" "), /OpenAI Codex is not connected/);
     const browser = await f.api.call<AuthLoginState>("authLogin", { params, body: { method: "browser" } });
     assert.equal(new URL(browser.url!).searchParams.get("code_challenge_method"), "S256");
@@ -637,7 +836,7 @@ test("Codex browser login cancels, device login connects, and warnings follow le
       assert.equal(result.isError, true);
       assert.match(JSON.stringify(result.output), /OPENROUTER_API_KEY/);
     }
-    const legacy = { grade: "A", model: "anthropic/claude-haiku-5.5", thinking: "high" };
+    const legacy = { grade: "S", model: "anthropic/claude-haiku-5.5", thinking: "high" };
     writeFileSync(join(dir, "openrouter-models.json"), JSON.stringify({ fetchedAt: Date.now(), data: [{ id: legacy.model, name: "Haiku" }] }));
     for (const row of [legacy, { ...legacy, provider: "openrouter" }]) {
       await f.api.call("settingsPatch", { body: { models: { stack: [row] } } });
@@ -680,11 +879,21 @@ test("factory credential writes serialize even when a refresh awaits a response"
 test("the running agent can change its own provider and thinking through tsf_settings", async () => {
   const f = await boot();
   try {
-    installScriptedFaux(f.factory.catalog.models,
+    await f.api.call("settingsPatch", { body: { models: { stack: DEFAULT_STACK } } });
+    installScriptedFaux(
+      f.factory.catalog.models,
       DEFAULT_STACK.map((row) => ({ id: row.model, name: row.model, contextWindow: 1_000_000 })),
-      [(turn) => turn.results.length ? say(turn.results[0].text) : call("tsf_settings", {
-        action: "update", model: "A", stack: [{ grade: "A", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "max" }],
-      })]);
+      [
+        (turn) =>
+          turn.results.length
+            ? say(turn.results[0].text)
+            : call("tsf_settings", {
+                action: "update",
+                model: "A",
+                stack: [{ grade: "A", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "max" }],
+              }),
+      ],
+    );
     const reply = await send(f.api, "Change Workhorse A to the Codex subscription.");
     assert.equal(reply.status, "done");
     assert.match(reply.answer?.text ?? "", /Updated/);
@@ -700,8 +909,7 @@ test("the running agent can change its own provider and thinking through tsf_set
 });
 
 test("Codex extra specs carry only their own cost without leaking template tiers", () => {
-  const dir = mkdtempSync(join(tmpdir(), "tsf-codex-cost-"));
-  dirs.push(dir);
+  const dir = tempDir("tsf-codex-cost-");
   const catalog = createModelCatalog({ provider: "openrouter", cacheFile: join(dir, "unused"), log: silentLogger });
   const template = catalog.models.getModel("openai-codex", "gpt-6.1-sol");
   assert.ok(template && "tiers" in template.cost, "template model carries tiered pricing");
@@ -722,22 +930,31 @@ test("Codex extra specs carry only their own cost without leaking template tiers
 });
 
 test("Antigravity post-login refresh failure after reset still re-applies the durable agent against the reset catalog", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "tsf-ag-reset-"));
-  dirs.push(dir);
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({
-    agent: { model: "A", thinking: "high" },
-    models: { stack: [{ grade: "A", provider: "antigravity", model: "claude-sonnet-5-5", thinking: "high" }] },
-  }));
-  const f = await boot(dir, "openrouter");
+  const dir = tempDir("tsf-ag-reset-");
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      agent: { model: "S", thinking: "high" },
+      toolSummary: { model: "S" },
+      models: { stack: [{ grade: "S", provider: "antigravity", model: "claude-sonnet-5-5", thinking: "high" }] },
+    }),
+  );
+  const f = await boot(dir, { provider: "openrouter" });
   const dispatcher = getGlobalDispatcher();
   const mock = new MockAgent();
   mock.disableNetConnect();
   mock.enableNetConnect("127.0.0.1:" + new URL(f.url).port);
   setGlobalDispatcher(mock);
-  mock.get("https://oauth2.googleapis.com").intercept({ method: "POST", path: "/token" })
-    .reply(200, { access_token: "acct1-token", refresh_token: "acct1-refresh", expires_in: 3600 }).times(2);
-  mock.get("https://www.googleapis.com").intercept({ path: "/oauth2/v1/userinfo?alt=json" })
-    .reply(200, { email: "acct@example.test" }).times(2);
+  mock
+    .get("https://oauth2.googleapis.com")
+    .intercept({ method: "POST", path: "/token" })
+    .reply(200, { access_token: "acct1-token", refresh_token: "acct1-refresh", expires_in: 3600 })
+    .times(2);
+  mock
+    .get("https://www.googleapis.com")
+    .intercept({ path: "/oauth2/v1/userinfo?alt=json" })
+    .reply(200, { email: "acct@example.test" })
+    .times(2);
   let failDiscovery = false;
   const fetchImpl = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
@@ -789,7 +1006,7 @@ test("Antigravity post-login refresh failure after reset still re-applies the du
 
 test("concurrent settings PATCH during a slow catalog refresh is never overwritten by a stale snapshot", async (t) => {
   const dir = liveDir();
-  const f = await boot(dir, "openrouter");
+  const f = await boot(dir, { provider: "openrouter" });
   await new FileCredentialStore(join(dir, "auth.json")).modify("antigravity", async () => ({
     type: "oauth",
     access: "factory-token",
@@ -829,7 +1046,7 @@ test("concurrent settings PATCH during a slow catalog refresh is never overwritt
     const patched = f.api.call<Settings>("settingsPatch", {
       body: {
         agent: { thinking: "low" },
-        models: { stack: [{ grade: "A", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "low" }] },
+        models: { stack: [{ grade: "S", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "low" }] },
       },
     });
     await accepted.promise;
@@ -856,202 +1073,220 @@ test("concurrent settings PATCH during a slow catalog refresh is never overwritt
   }
 });
 
-test("kanban guard blocks mutations outside .worktrees and git push while allowing read-only commands and worktree edits", () => {
-  const root = "/repo";
-  assert.equal(checkKanbanGuard("write", { path: ".worktrees/fix-scroll/app/page.tsx" }, root), undefined);
-  assert.equal(checkKanbanGuard("edit", { path: "/repo/.worktrees/fix-scroll/src/a.ts" }, root), undefined);
-  assert.match(checkKanbanGuard("write", { path: "app/page.tsx" }, root) ?? "", /inside \.worktrees/);
-  assert.match(checkKanbanGuard("write", { path: ".worktrees/fix-scroll/.env" }, root) ?? "", /\.env/);
-  assert.match(checkKanbanGuard("edit", { path: ".tsf/settings.json" }, root) ?? "", /\.tsf/);
-  assert.equal(checkKanbanGuard("bash", { command: "cat package.json 2>&1 | head -20" }, root), undefined);
-  assert.equal(checkKanbanGuard("bash", { command: "git status -sb && git log -n 5 --oneline" }, root), undefined);
-  assert.equal(checkKanbanGuard("bash", { command: "cd .worktrees/fix-scroll && npm run typecheck && git add -A && git commit -m 'fix'" }, root), undefined);
-  assert.match(checkKanbanGuard("bash", { command: "cd .worktrees/fix-scroll && git push origin tsf/fix-scroll" }, root) ?? "", /git push is blocked/);
-  assert.match(checkKanbanGuard("bash", { command: "git merge tsf/fix-scroll" }, root) ?? "", /main checkout/);
-  assert.match(checkKanbanGuard("bash", { command: "npm install left-pad" }, root) ?? "", /installing packages/);
-  assert.match(checkKanbanGuard("bash", { command: "echo hi > app/page.tsx" }, root) ?? "", /mutating files/);
-  assert.match(checkKanbanGuard("bash", { command: "pkill -f next" }, root) ?? "", /pkill/);
-});
-
-test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing, offline pending_deploy and cron gates", async () => {
-  let macbookOnline = false;
-  let headSha = "1111111111111111111111111111111111111111";
-  let buildCalls = 0;
-  let deployCalls = 0;
-  const executor: DeployExecutor = {
-    async probe() {
-      return macbookOnline;
-    },
-    async gitHead() {
-      return headSha;
-    },
-    async merge(_root, opts) {
-      if (opts.expectedCommit === "deadbeef0000") {
-        throw new TicketError("Branch moved from approved commit deadbeef0.");
-      }
-      headSha = "2222222222222222222222222222222222222222";
-      return { mergedCommit: headSha, pushed: true };
-    },
-    async build(rootDir) {
-      buildCalls++;
-      fs.mkdirSync(join(rootDir, "dist", "mac-arm64", "LearnHarness.app"), { recursive: true });
-    },
-    async deploy() {
-      deployCalls++;
-      if (!macbookOnline) return { status: "offline", error: "MacBook (macbook) is offline or unreachable over SSH." };
-      return { status: "ok", output: "Deployed LearnHarness.app cleanly." };
-    },
-  };
-
-  const fakeRoot = mkdtempSync(join(tmpdir(), "tsf-fake-root-"));
-  dirs.push(fakeRoot);
-  const f = await boot(undefined, "faux", executor, fakeRoot);
+test("openrouterProvider pins OpenRouter endpoints, rejects non-OpenRouter rows, and drops on provider change", async () => {
+  const dir = tempDir("tsf-or-pin-");
+  writeFileSync(
+    join(dir, "openrouter-models.json"),
+    JSON.stringify({
+      fetchedAt: Date.now(),
+      data: [{ id: "anthropic/claude-haiku-5.5", name: "Haiku", context_length: 200_000, supported_parameters: ["reasoning"] }],
+    }),
+  );
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      agent: { model: "S", thinking: "high" },
+      toolSummary: { model: "S" },
+      models: {
+        stack: [
+          { grade: "S", model: "anthropic/claude-haiku-5.5", thinking: "high", openrouterProvider: "azure/eu" },
+          { grade: "A", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "high" },
+        ],
+      },
+    }),
+  );
+  const f = await boot(dir, { provider: "openrouter" });
+  const tool = settingsTool(f.factory);
+  const run = (args: Parameters<typeof tool.execute>[0]) => tool.execute(args, {} as never, f.factory.durable.ctx);
   try {
-    // 1. CRUD + validation (TicketError -> 400) + subtasks + note + proof
-    await assert.rejects(f.api.call("ticketCreate", { body: { title: "" } }), (e: TsfError) => e.status === 400);
-    const created = await f.api.call<Ticket>("ticketCreate", {
-      body: { title: "Fix mobile scroll", description: "Keep scroll anchored on iOS.", priority: "high" },
+    const pinned = f.factory.catalog.model("anthropic/claude-haiku-5.5", "openrouter") as { compat?: { openRouterRouting?: unknown } } | undefined;
+    assert.deepEqual(pinned?.compat?.openRouterRouting, { order: ["azure/eu"], allow_fallbacks: false });
+    assert.equal(f.factory.catalog.model("gpt-6.2-sol", "openai-codex")?.provider, "openai-codex");
+    assert.equal(f.factory.catalog.model("gemini-4-hydrogen", "antigravity")?.provider, "antigravity");
+
+    // Reject openrouterProvider on non-OpenRouter rows and malformed tags.
+    await assert.rejects(
+      f.api.call("settingsPatch", {
+        body: { models: { stack: [{ grade: "S", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "high", openrouterProvider: "azure/eu" }] } },
+      }),
+      (e: TsfError) => e.status === 400 && /only applies to OpenRouter/.test(e.message),
+    );
+    await assert.rejects(
+      f.api.call("settingsPatch", {
+        body: { models: { stack: [{ grade: "S", model: "anthropic/claude-haiku-5.5", thinking: "high", openrouterProvider: "BAD TAG!" }] } },
+      }),
+      (e: TsfError) => e.status === 400 && /endpoint tag/.test(e.message),
+    );
+
+    // One-line formatting keeps openrouterProvider intact after a patch; switching provider via tsf_settings drops the pin cleanly.
+    await f.api.call("settingsPatch", {
+      body: {
+        models: {
+          stack: [
+            { grade: "S", model: "anthropic/claude-haiku-5.5", thinking: "high", openrouterProvider: "azure/eu" },
+            { grade: "A", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "high" },
+          ],
+        },
+      },
     });
-    assert.equal(created.id, "fix-mobile-scroll");
-    assert.equal(created.status, "queue");
-    const planned = await f.api.call<Ticket>("ticketUpdate", {
-      params: { id: created.id },
-      body: { status: "in_progress", plan: [{ text: "Fix anchor hook", done: true }, { text: "Add regression test", done: false }] },
-    });
-    assert.equal(planned.planDone, 1);
-    assert.equal(planned.planTotal, 2);
-    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-    const withProof = await f.api.call<Ticket>("ticketProof", {
-      params: { id: created.id },
-      body: { data: `data:image/png;base64,${png}`, caption: "Mobile viewport proof" },
-    });
-    assert.equal(withProof.proofCount, 1);
-    assert.match(withProof.proofs[0].url, /^\/images\/proof-/);
-
-    // 2. Ask human gate -> review, then approve -> tsf.answer trace + transcript attribution
-    const asked = f.factory.tickets.askGate(created.id, { question: "Ready to merge & deploy?", commit: "aaaa11112222" });
-    assert.equal(asked.status, "review");
-    assert.equal(asked.gate?.status, "pending");
-
-    // Work-the-board gate skips while only pending-review ticket exists
-    f.factory.cron.start(async (j, at, requestId) => f.factory.agent().sendCron(j, at, requestId));
-    f.factory.cron.stop();
-    const cursor = f.factory.cron as unknown as { cursor: number };
-    const now = Date.now();
-    await f.api.call("cronUpdate", { params: { id: WORK_BOARD_JOB_ID }, body: { schedule: "* * * * *", enabled: true } });
-    await f.api.call("cronUpdate", { params: { id: DEPLOY_PENDING_JOB_ID }, body: { schedule: "* * * * *", enabled: true } });
-    cursor.cursor = now - 61_000;
-    await f.factory.cron.tick(now);
-    let jobs = await f.api.call<CronStatus[]>("cronList");
-    assert.match(jobs.find((j) => j.id === WORK_BOARD_JOB_ID)?.skipped?.reason ?? "", /no actionable tickets/);
-    assert.match(jobs.find((j) => j.id === DEPLOY_PENDING_JOB_ID)?.skipped?.reason ?? "", /no tickets awaiting deploy/);
-
-    // Engineer approves via human-only endpoint
-    const answered = await f.api.call<{ ticket: Ticket }>("ticketAnswer", {
-      params: { id: created.id },
-      body: { decision: "approved", note: "Ship it" },
-    });
-    assert.equal(answered.ticket.gate?.status, "approved");
-    await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
-    const answerTraces = await f.api.call<TracesPage>("traces", { query: { source: "answer" } });
-    assert.equal(answerTraces.runs.length, 1);
-    assert.equal(answerTraces.runs[0].label, "Fix mobile scroll");
-    const transcript = await (await fetch(`${f.url}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
-    assert.match(transcript, /### Answer: Fix mobile scroll/);
-
-    // 3. Merge + build when MacBook is offline -> ticket moves to pending_deploy without losing merge/build
-    const offlineOutcome = await f.factory.deploy.mergeAndDeploy(created.id);
-    assert.equal(offlineOutcome.status, "pending_deploy");
-    assert.equal(buildCalls, 1);
-    assert.equal(deployCalls, 1);
-    const pendingTicket = await f.api.call<Ticket>("ticketGet", { params: { id: created.id } });
-    assert.equal(pendingTicket.status, "pending_deploy");
-    assert.equal(pendingTicket.mergedCommit, headSha);
-
-    // 4. deploy-pending cron gate skips while MacBook is offline (0 tokens)
-    cursor.cursor = now + 59_000;
-    await f.factory.cron.tick(now + 120_000);
-    jobs = await f.api.call<CronStatus[]>("cronList");
-    assert.match(jobs.find((j) => j.id === DEPLOY_PENDING_JOB_ID)?.skipped?.reason ?? "", /offline/);
-
-    // 5. Add a second pending_deploy ticket, bring MacBook online -> probe updates state, cron gate opens, deployRun closes BOTH
-    const t2 = await f.api.call<Ticket>("ticketCreate", { body: { title: "Second fix" } });
-    f.factory.tickets.markMergedPendingDeploy(t2.id, headSha, "MacBook offline");
-    macbookOnline = true;
-    const probed = await f.api.call<DeployTargetStatus>("deployStatus", { query: { probe: "1" } });
-    assert.equal(probed.reachable, true);
-    assert.equal(probed.pendingCount, 2);
-
-    const deployRes = await f.api.call<{ status: string; deployedTicketIds: string[] }>("deployRun", { body: {} });
-    assert.equal(deployRes.status, "deployed");
-    assert.deepEqual(deployRes.deployedTicketIds.sort(), ["fix-mobile-scroll", "second-fix"]);
-    assert.equal(buildCalls, 1, "reuses fresh build when HEAD already matches dist/mac-arm64/LearnHarness.app");
-    await f.api.call("deployRun", { body: { forceRebuild: true } });
-    assert.equal(buildCalls, 2, "forceRebuild triggers a fresh build");
-    const list = await f.api.call<TicketMeta[]>("ticketList");
-    assert.ok(list.every((t) => t.status === "done" && t.deployedCommit === headSha));
-
-    // 6. Commit-pinned merge refuses when branch moved since approval
-    const t3 = await f.api.call<Ticket>("ticketCreate", { body: { title: "Pinned test" } });
-    f.factory.tickets.askGate(t3.id, { question: "Merge?", commit: "deadbeef0000" });
-    f.factory.tickets.answerGate(t3.id, "approved");
-    await assert.rejects(f.factory.deploy.mergeAndDeploy(t3.id), (e: Error) => e.name === "TicketError" && /Branch moved/.test(e.message));
-
-    // 7. Kanban settings validation + hand-edit preservation
-    const updatedCfg = await f.api.call<Settings>("settingsPatch", { body: { kanban: { probeIntervalSec: 30, pushOnMerge: false } } });
-    assert.equal(updatedCfg.kanban.probeIntervalSec, 30);
-    assert.equal(updatedCfg.kanban.pushOnMerge, false);
-    await assert.rejects(f.api.call("settingsPatch", { body: { kanban: { probeIntervalSec: 5 } } }), (e: TsfError) => e.status === 400);
+    assert.match(readFileSync(join(dir, "settings.json"), "utf8"), /\{ "grade": "S", "model": "anthropic\/claude-haiku-5\.5", "thinking": "high", "openrouterProvider": "azure\/eu" \}/);
+    const read = JSON.stringify((await run({ action: "read" })).output);
+    assert.match(read, /endpoint azure\/eu/);
+    const updated = await run({ action: "update", stack: [{ grade: "S", provider: "openai-codex", model: "gpt-6.2-astra" }] });
+    assert.ok(!updated.isError);
+    assert.equal(f.factory.settings.get().models.stack.find((r) => r.grade === "S")?.openrouterProvider, undefined);
   } finally {
     await f.close();
   }
 });
 
-test("mergePinnedCommit allows live unstaged edits in .tsf/settings.json while blocking other dirty tracked files", async () => {
-  const repo = mkdtempSync(join(tmpdir(), "tsf-wt-merge-"));
-  dirs.push(repo);
-  fs.mkdirSync(join(repo, ".tsf"), { recursive: true });
-  writeFileSync(join(repo, ".tsf", "settings.json"), '{"name":"Test"}\n');
-  writeFileSync(join(repo, "app.ts"), "export const v = 1;\n");
-  await git(repo, ["init", "-b", "main-fork"]);
-  await git(repo, ["config", "user.email", "test@example.com"]);
-  await git(repo, ["config", "user.name", "Test"]);
-  await git(repo, ["add", "."]);
-  await git(repo, ["commit", "-m", "init"]);
-
-  const wt = await createWorktree(repo, "main-fork", "ui-fix");
-  writeFileSync(join(wt.path, "app.ts"), "export const v = 2;\n");
-  await git(wt.path, ["add", "app.ts"]);
-  await git(wt.path, ["commit", "-m", "bump v"]);
-  const ticketHead = await git(wt.path, ["rev-parse", "HEAD"]);
-
-  // Live unstaged edit in .tsf/settings.json (like switching model grade in UI) must not block merge.
-  writeFileSync(join(repo, ".tsf", "settings.json"), '{"name":"Test","model":"S+"}\n');
-  // Unrelated dirty tracked file must still block merge.
-  writeFileSync(join(repo, "app.ts"), "export const v = 999;\n");
-  await assert.rejects(
-    mergePinnedCommit(repo, {
-      baseBranch: "main-fork",
-      remote: "origin",
-      pushOnMerge: false,
-      ticketId: "ui-fix",
-      ticketTitle: "UI fix",
-      expectedCommit: ticketHead,
+test("Level 2 warnings cover enabled Tool Summary and subagents fail fast when their provider is disconnected", async () => {
+  const dir = tempDir("tsf-l2-auth-");
+  const previous = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  writeFileSync(
+    join(dir, "openrouter-models.json"),
+    JSON.stringify({
+      fetchedAt: Date.now(),
+      data: [{ id: "z-ai/glm-5.3-flash", name: "GLM Flash", context_length: 128_000, supported_parameters: ["reasoning"] }],
     }),
-    (e: Error) => e.name === "TicketError" && /app\.ts/.test(e.message),
   );
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      agent: { model: "S", thinking: "xhigh" },
+      subagents: { model: "A", thinking: "medium" },
+      toolSummary: { model: "C", thinking: "low" },
+      models: {
+        stack: [
+          { grade: "S", provider: "openai-codex", model: "gpt-6.2-astra", thinking: "xhigh" },
+          { grade: "A", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" },
+          { grade: "C+", provider: "openai-codex", model: "gpt-6-luna", thinking: "high" },
+          { grade: "C", model: "z-ai/glm-5.3-flash", thinking: "high" },
+        ],
+      },
+    }),
+  );
+  const f = await boot(dir, { provider: "openrouter" });
+  try {
+    // Active agent (Codex) and enabled Tool Summary (OpenRouter) both warn; disconnected subagents (Antigravity) do not spam startup warnings.
+    let warnings = f.factory.state().warnings.join("\n");
+    assert.match(warnings, /OpenAI Codex is not connected/);
+    assert.match(warnings, /Tool Summary \(Lightweight C\) uses OpenRouter/);
+    assert.doesNotMatch(warnings, /Antigravity is not connected/);
 
-  // Restore app.ts while keeping .tsf/settings.json dirty -> merge succeeds and keeps settings.json intact.
-  await git(repo, ["checkout", "--", "app.ts"]);
-  const res = await mergePinnedCommit(repo, {
-    baseBranch: "main-fork",
-    remote: "origin",
-    pushOnMerge: false,
-    ticketId: "ui-fix",
-    ticketTitle: "UI fix",
-    expectedCommit: ticketHead,
+    // Disabling tool-summary or pointing it at the same provider as the agent removes the extra Tool Summary warning.
+    await f.api.call("extensionSet", { params: { name: "tool-summary" }, body: { enabled: false } });
+    warnings = f.factory.state().warnings.join("\n");
+    assert.doesNotMatch(warnings, /Tool Summary/);
+    await f.api.call("extensionSet", { params: { name: "tool-summary" }, body: { enabled: true } });
+    await f.api.call("settingsPatch", { body: { toolSummary: { model: "C+" } } });
+    warnings = f.factory.state().warnings.join("\n");
+    assert.doesNotMatch(warnings, /Tool Summary/, "no duplicate warning when Tool Summary shares the active agent's provider");
+
+    // Starting a subagent on a disconnected provider fails fast with a clear 400 error instead of creating a dead conversation.
+    await assert.rejects(
+      f.api.call("subagentRun", { body: { name: "Dig", prompt: "Inspect logs." } }),
+      (e: TsfError) =>
+        e.status === 400 && /Workhorse A uses Google Antigravity, which is not connected/.test(e.message) && /tsf auth login antigravity/.test(e.message),
+    );
+    assert.equal(f.factory.subagents.list().length, 0);
+  } finally {
+    await f.close();
+    if (previous !== undefined) process.env.OPENROUTER_API_KEY = previous;
+  }
+});
+
+test("Level 2 live mode: SubagentService fails fast on unavailable models and ToolSummary falls back or uses Codex cleanly", async (t) => {
+  const dir = tempDir("tsf-l2-live-");
+  const previous = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  await new FileCredentialStore(join(dir, "auth.json")).modify("antigravity", async () => ({
+    type: "oauth",
+    access: "ag-token",
+    refresh: "ag-refresh",
+    expires: Date.now() + 3600_000,
+    projectId: "p-test",
+    email: "factory@example.test",
+  }));
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      agent: { model: "S", thinking: "xhigh" },
+      subagents: { model: "A", thinking: "medium" },
+      toolSummary: { model: "C+", thinking: "low" },
+      models: {
+        stack: [
+          { grade: "S", provider: "openai-codex", model: "gpt-6.2-astra", thinking: "xhigh" },
+          { grade: "A", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" },
+          { grade: "C+", provider: "openai-codex", model: "gpt-6-luna", thinking: "high" },
+        ],
+      },
+    }),
+  );
+  const prevOffline = process.env.PI_OFFLINE;
+  process.env.PI_OFFLINE = "1";
+  const f = await boot(dir, { provider: "openrouter" });
+  const fetchImpl = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
+    if (String(url).startsWith(f.url + "/")) return fetchImpl(url, opts);
+    if (String(url).endsWith(":fetchAvailableModels")) {
+      return Response.json({ models: { "claude-sonnet-5-5-high": { displayName: "Sonnet", supportsThinking: true, maxTokens: 512_000 } } });
+    }
+    throw new Error("Unexpected request " + new URL(String(url)).pathname);
   });
-  assert.match(res.mergedCommit, /^[0-9a-f]{40}$/);
-  assert.equal(readFileSync(join(repo, "app.ts"), "utf8"), "export const v = 2;\n");
-  assert.equal(readFileSync(join(repo, ".tsf", "settings.json"), "utf8"), '{"name":"Test","model":"S+"}\n');
+  try {
+    // Live discovery returns only claude-sonnet-5-5, so grade A (gemini-4-hydrogen) becomes unavailable -> SubagentService fails fast with 400.
+    await f.api.call<AuthState>("authRefresh", { params: { provider: "antigravity" } });
+    assert.equal(f.factory.auth.isConfigured("antigravity"), true);
+    assert.equal(f.factory.catalog.info("gemini-4-hydrogen", "antigravity"), undefined);
+    await assert.rejects(
+      f.api.call("subagentRun", { body: { name: "Missing model", prompt: "Inspect." } }),
+      (e: TsfError) => e.status === 400 && /Workhorse A is unavailable on Google Antigravity/.test(e.message),
+    );
+    assert.equal(f.factory.subagents.list().length, 0);
+
+    // ToolSummary in live mode when Codex is disconnected skips completeSimple and records plainSummary cleanly.
+    let completeCalls = 0;
+    t.mock.method(f.factory.catalog.models, "completeSimple", async (model: { provider: string; id: string }) => {
+      completeCalls++;
+      return {
+        role: "assistant",
+        provider: model.provider,
+        model: model.id,
+        stopReason: "stop",
+        content: [{ type: "text", text: "Checked workspace files via Codex." }],
+        usage: { input: 10, output: 8, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0005 } },
+      };
+    });
+    const convId = f.factory.agent().conversationId;
+    const summarize = (f.factory.summaries as unknown as { summarize(c: number, calls: unknown[]): Promise<void> }).summarize.bind(f.factory.summaries);
+    await summarize(convId, [{ callId: "c1", name: "read", args: '{"path":"README.md"}', result: "ok", isError: false }]);
+    assert.equal(completeCalls, 0, "disconnected Tool Summary must skip completeSimple");
+    let rows = f.factory.summaries.list(convId);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].text, "Ran read.");
+    assert.equal(rows[0].model, "none");
+
+    // Once Codex is connected, ToolSummary calls completeSimple with the openai-codex model and prefixes the recorded model id.
+    await new FileCredentialStore(join(dir, "auth.json")).modify("openai-codex", async () => ({
+      type: "oauth",
+      access: "codex-token",
+      refresh: "codex-refresh",
+      expires: Date.now() + 3600_000,
+    }));
+    await f.factory.auth.refresh();
+    await summarize(convId, [{ callId: "c2", name: "bash", args: '{"command":"ls"}', result: "ok", isError: false }]);
+    assert.equal(completeCalls, 1, "connected Codex Tool Summary calls completeSimple");
+    rows = f.factory.summaries.list(convId);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1].text, "Checked workspace files via Codex.");
+    assert.equal(rows[1].model, "openai-codex:gpt-6-luna");
+    assert.equal(rows[1].cost, 0.0005);
+  } finally {
+    await f.close();
+    if (previous !== undefined) process.env.OPENROUTER_API_KEY = previous;
+    if (prevOffline === undefined) delete process.env.PI_OFFLINE;
+    else process.env.PI_OFFLINE = prevOffline;
+  }
 });

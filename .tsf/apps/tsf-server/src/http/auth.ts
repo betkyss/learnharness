@@ -1,12 +1,12 @@
 // One bearer token guards the API. Agents and scripts send `Authorization: Bearer <token>`. The browser trades the
 // token once for an HttpOnly session cookie (GET /auth?token=..., which `just tsf open` builds), so no page script
-// ever holds it. Compared as sha256 digests with timingSafeEqual.
+// ever holds it. Compared as sha256 digests with timingSafeEqual. Browsers share cookies across ports on one host, so
+// each factory names its cookie after its own token: factories on 127.0.0.1:4960 and :4970 stay signed in side by side.
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Request, RequestHandler, Response, Router } from "express";
 import express from "express";
 import { ApiFault } from "./errors.ts";
 
-const COOKIE = "tsf_session";
 const digest = (value: string) => createHash("sha256").update(value).digest();
 const sessionValue = (token: string) => createHash("sha256").update(`tsf-session:${token}`).digest("base64url");
 
@@ -22,6 +22,7 @@ export function authenticate(token: string): { identify: RequestHandler; guard: 
   const tokenDigest = digest(token);
   const session = sessionValue(token);
   const sessionDigest = digest(session);
+  const COOKIE = `tsf_session_${digest(session).subarray(0, 4).toString("hex")}`;
   const matches = (presented: string | undefined, expected: Buffer) => !!presented && timingSafeEqual(digest(presented), expected);
 
   const setCookie = (req: Request, res: Response) => {

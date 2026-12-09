@@ -187,8 +187,9 @@ async function removeProof(proofId: string) {
 
 async function answerGate(decision: GateDecision) {
   if (!active.value || gateBusy.value) return;
+  const isQuestion = active.value.gate?.kind === "question";
   if (decision === "needs_work" && !gateNote.value.trim()) {
-    toast("Add a short note explaining what needs work", "warn");
+    toast(isQuestion ? "Add your answers before sending" : "Add a short note explaining what needs work", "warn");
     return;
   }
   gateBusy.value = true;
@@ -197,7 +198,14 @@ async function answerGate(decision: GateDecision) {
   if (res) {
     gateNote.value = "";
     ui.layout.agent = true;
-    toast(decision === "approved" ? "Approved — agent is merging and deploying" : "Sent back for changes", "ok");
+    toast(
+      isQuestion
+        ? "Answers sent — agent is resuming"
+        : decision === "approved"
+          ? "Approved — agent is merging and deploying"
+          : "Sent back for changes",
+      "ok",
+    );
   }
 }
 
@@ -288,24 +296,34 @@ function workNow() {
         <section v-if="active.gate && active.gate.status === 'pending'" class="ticket-banner gate-pending">
           <div class="banner-head">
             <ShieldAlert :size="18" class="warn" />
-            <strong>Approval requested</strong>
+            <strong>{{ active.gate.kind === "question" ? "Developer answers needed" : "Approval requested" }}</strong>
             <span class="chip mono">commit {{ active.gate.commit.slice(0, 9) }}</span>
             <span class="spacer" />
             <span class="faint">{{ ago(active.gate.askedAt) }}</span>
           </div>
-          <p class="gate-question">{{ active.gate.question }}</p>
+          <p class="gate-question" style="white-space: pre-wrap">{{ active.gate.question }}</p>
           <textarea
             v-model="gateNote"
             class="textarea"
-            rows="2"
-            placeholder="Optional note for Approve, or required feedback for Needs work"
+            rows="3"
+            :placeholder="active.gate.kind === 'question' ? 'Write your answers to the questions above' : 'Optional note for Approve, or required feedback for Needs work'"
           />
           <div class="gate-actions">
-            <button class="btn primary" :disabled="gateBusy" @click="answerGate('approved')">
+            <button
+              v-if="active.gate.kind !== 'question'"
+              class="btn primary"
+              :disabled="gateBusy"
+              @click="answerGate('approved')"
+            >
               <ShieldCheck :size="15" />Approve and Deploy
             </button>
-            <button class="btn" :disabled="gateBusy" @click="answerGate('needs_work')">
-              Needs work
+            <button
+              class="btn"
+              :class="{ primary: active.gate.kind === 'question' }"
+              :disabled="gateBusy"
+              @click="answerGate('needs_work')"
+            >
+              {{ active.gate.kind === "question" ? "Send answers" : "Needs work" }}
             </button>
           </div>
         </section>
@@ -314,7 +332,13 @@ function workNow() {
           <div class="banner-head">
             <ShieldCheck v-if="active.gate.status === 'approved'" :size="16" class="ok" />
             <ShieldAlert v-else :size="16" class="bad" />
-            <strong>{{ active.gate.status === "approved" ? "Approved" : "Needs work" }}</strong>
+            <strong>{{
+              active.gate.status === "approved"
+                ? "Approved"
+                : active.gate.kind === "question"
+                  ? "Answers sent"
+                  : "Needs work"
+            }}</strong>
             <span class="chip mono">{{ active.gate.commit.slice(0, 9) }}</span>
             <span v-if="active.gate.answeredAt" class="faint">{{ ago(active.gate.answeredAt) }}</span>
             <span class="spacer" />

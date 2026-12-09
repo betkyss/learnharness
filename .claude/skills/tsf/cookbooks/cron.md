@@ -1,12 +1,18 @@
-# Cron: scheduled prompts
+# Cron: cron prompts and cron jobs
 
-A cron job is a schedule plus the user prompt the agent gets on every run. v1 has prompts only (no jobs or tasks). Jobs live in `.tsf/settings.json` under `cron`; run history lives in `tsf.sqlite`.
+Cron runs work on a schedule, in two kinds that stay apart in Settings > Cron, the CLI and `tsf_cron`:
+
+- A **cron prompt** is a schedule plus the user prompt the agent gets on every run: quick, free form agent work. Every run wakes the agent.
+- A **cron job** is a schedule plus a durable job ([jobs.md](jobs.md)): code based work that calls the classifier model, subagents or the agent only where it needs them. A quiet run costs a fraction of a cent.
+
+A job file that suggests a schedule (`schedule` in `defineJob`) shows as a cron job, off, until someone turns it on; turning it on saves it. Entries live in `.tsf/settings.json` under `cron` (a cron job has `job` instead of `prompt`); run history lives in `tsf.sqlite`.
 
 ## Commands
 
 ```bash
 tsf cron list
-tsf cron add --name "Morning commits" --schedule "0 9 * * 1-5" --prompt "..."     # on by default; --off to add it paused
+tsf cron add --name "Morning commits" --schedule "0 9 * * 1-5" --prompt "..."     # a cron prompt, on by default; --off to add it paused
+tsf cron add --name "Pulse" --schedule "*/30 * * * *" --job pulse                 # a cron job: runs jobs/pulse.ts
 tsf cron update morning-commits --schedule "30 8 * * 1-5" --prompt "..." --on
 tsf cron run morning-commits --wait 300                                          # send it now, even when off, and print the answer
 tsf cron rm morning-commits

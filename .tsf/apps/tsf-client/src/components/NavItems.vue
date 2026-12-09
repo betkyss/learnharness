@@ -196,7 +196,7 @@ async function newSession() {
         <SquareDashed :size="size" />
       </button>
 
-      <button v-else-if="item.id === 'newFolder' && ui.viewMode === 'pages'" class="icon-btn" :class="{ small, labeled }" title="New folder" aria-label="New folder" @click="requestNewFolder()">
+      <button v-else-if="item.id === 'newFolder' && ui.viewMode === 'pages' && factory?.settings.pages.folders !== false" class="icon-btn" :class="{ small, labeled }" title="New folder" aria-label="New folder" @click="requestNewFolder()">
         <FolderPlus :size="size" /><span v-if="labeled" class="btn-label">New folder</span>
       </button>
 

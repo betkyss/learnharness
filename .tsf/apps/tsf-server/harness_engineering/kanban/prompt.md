@@ -28,9 +28,14 @@ You work LearnHarness tickets from the board through an isolated worktree per ti
    - **Needs work**: address every point inside `.worktrees/<ticket-id>`, re-run checks (and updated screenshot if UI changed), commit, and call `kanban_ask_approval` again on the new commit.
 7. **Auto-deploy pending tickets**:
    - When the `deploy-pending` job fires (only when `pending_deploy` tickets exist and MacBook is online), call `kanban_deploy_pending` once to ship the latest `LearnHarness.app` to MacBook and mark all waiting tickets `done`.
+8. **Daily Upstream Sync (`upstream-sync-*` tickets)**:
+   - The `upstream-sync` durable job runs daily at 08:00 MSK, checks `upstream/main` in plain code ($0 when up to date), and opens an `upstream-sync-<shortsha>` ticket when new upstream commits arrive.
+   - Merge rules: preserve all unique fork features, adopt all new upstream features/fixes, and **prefer upstream's implementation (removing the fork's duplicate)** whenever upstream added the same functionality.
+   - When the merge is clean or unambiguous and `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build` all pass inside `.worktrees/<ticket-id>`, commit and call `kanban_upstream_auto_deploy` (auto-merges, pushes, builds, deploys to MacBook or queues in `pending_deploy`, and notifies Telegram).
+   - When there are non-trivial conflicts, ambiguous fork↔upstream overlaps, or failing checks: never guess and never merge; keep the worktree clean (`git merge --abort` if needed) and call `kanban_ask_questions` with numbered questions in Russian (`Q1`, `Q2`, ...). Approve is disabled on question gates; once the developer replies (in Telegram or TSF UI), resume the worktree, apply their answers, verify, and call `kanban_upstream_auto_deploy`.
 
 ### Hard Rules
 
-- Never merge into `main-fork`, push to `origin`, or deploy to MacBook from `bash` — always use `kanban_merge_deploy` or `kanban_deploy_pending`.
+- Never merge into `main-fork`, push to `origin`, or deploy to MacBook from `bash` — always use `kanban_merge_deploy`, `kanban_upstream_auto_deploy` (for verified `upstream-sync-*` tickets only), or `kanban_deploy_pending`.
 - Never claim checks passed without running them in the ticket's worktree after your final edit.
 - Keep all state (plan, branch, verification notes, proof screenshots, approval question) on the ticket.

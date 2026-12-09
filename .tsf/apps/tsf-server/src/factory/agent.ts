@@ -30,6 +30,10 @@ import {
   type SendBody,
   type SendResult,
   type Settings,
+  type SubagentInfo,
+  type JobRunInfo,
+  type TraceSource,
+  usd,
   type Thinking,
   type Ticket,
   type ToolInfo,
@@ -52,6 +56,7 @@ export function promptVars(deps: Pick<FactoryDeps, "config" | "settings">): Reco
     tsf_dir: deps.config.paths.tsfDir,
     time_zone: deps.config.timeZone,
     page_kit_css: PAGE_KIT_CSS,
+    agent_name: cfg.agentName || "(none yet)",
   };
 }
 
@@ -151,6 +156,7 @@ export class AgentService {
       cost: info?.cost ?? { input: 0, output: 0 },
       thinkingLevels: info?.thinkingLevels ?? [...THINKING_LEVELS],
       available: !!info,
+      ...(info?.estimated ? { estimated: true } : {}),
     };
   }
 
@@ -166,7 +172,9 @@ export class AgentService {
   /** Make the conversation's pi.agent match the settings: model, thinking, extensions, tools and working directory. */
   async apply(settings = this.deps.settings.get()): Promise<void> {
     const model = this.model(settings);
-    const extensions = this.entries.filter((e) => e.locked || !settings.agent.disabledExtensions.includes(e.extension.name)).map((e) => e.extension);
+    const extensions = this.entries
+      .filter((e) => !e.subagentOnly && (e.locked || !settings.agent.disabledExtensions.includes(e.extension.name)))
+      .map((e) => e.extension);
     const off = extensions.flatMap((e) => (e.tools ?? []).filter((t) => settings.agent.disabledTools.includes(t.name))) as ToolRegistration[];
     await this.conversation.configure(
       {
@@ -180,8 +188,13 @@ export class AgentService {
     );
   }
 
+  /** The extensions people and the agent see: everything but the ones only subagents run. */
+  private get listed(): readonly ExtensionEntry[] {
+    return this.entries.filter((e) => !e.subagentOnly);
+  }
+
   tools(settings = this.deps.settings.get()): ToolInfo[] {
-    return this.entries.flatMap((e) => {
+    return this.listed.flatMap((e) => {
       const on = e.locked || !settings.agent.disabledExtensions.includes(e.extension.name);
       return (e.extension.tools ?? []).map((t) => ({
         name: t.name,
@@ -195,7 +208,7 @@ export class AgentService {
   }
 
   extensions(settings = this.deps.settings.get()): ExtensionInfo[] {
-    return this.entries.map((e) => ({
+    return this.listed.map((e) => ({
       name: e.extension.name,
       title: e.title,
       description: e.description,
@@ -205,6 +218,19 @@ export class AgentService {
     }));
   }
 
+  /** What the agent works on right now, for a tool that records where its work came from: the run's source, label and
+   * cost so far (its id is the input entry id, as in traces), and the job run when a job handed the agent this step. */
+  origin(): { source: TraceSource; label: string; runId: number; cost: number; jobRunId?: number } | undefined {
+    if (!this.running) return undefined;
+    const latest = this.deps.traces.latest(this.conversationId);
+    if (!latest) return undefined;
+    const job =
+      latest.source === "job"
+        ? this.deps.jobs.runs(20).find((r) => r.status === "running" && r.jobName === latest.label && r.steps.some((s) => s.kind === "agent" && s.status === "running"))
+        : undefined;
+    return { source: latest.source, label: latest.label, runId: latest.id, cost: latest.cost, ...(job ? { jobRunId: job.id } : {}) };
+  }
+
   info(): AgentInfo {
     const conf = this.deps.settings.get();
     const model = this.model(conf);
@@ -212,13 +238,9 @@ export class AgentService {
     const activity = this.compacting
       ? "Compacting context"
       : latest
-        ? latest.source === "cron"
-          ? `Cron: ${latest.label}`
-          : latest.source === "page"
-            ? `Page: ${latest.label}`
-            : latest.source === "answer"
-              ? `Answer: ${latest.label}`
-              : "Answering you"
+        ? latest.source === "chat"
+          ? "Answering you"
+          : `${{ cron: "Cron", page: "Page", subagent: "Subagent", job: "Job", answer: "Answer" }[latest.source]}: ${latest.label}`
         : this.running
           ? "Working"
           : undefined;
@@ -262,7 +284,7 @@ export class AgentService {
       };
     }
     if (body.pageId) {
-      const title = this.deps.pages.get(body.pageId)?.title ?? body.pageId;
+      const title = this.deps.pages.get(body.pageId)?.title ?? body.pageTitle ?? body.pageId;
       draft = {
         type: "input",
         content: loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_page_action.md", { title, page_id: body.pageId, text: content }),
@@ -279,7 +301,8 @@ export class AgentService {
   /** The cron service's sender: the job's prompt, its headings nested one level, wrapped in USER_PROMPT_cron.md and
    *  placed as a tsf.cron entry. The transcript keeps the prompt as written. */
   async sendCron(job: CronJob, scheduledFor: number, requestId: string): Promise<{ submissionId: number; queued: boolean }> {
-    const time = new Date(scheduledFor).toLocaleString("en-US", { timeZone: this.deps.config.timeZone, dateStyle: "medium", timeStyle: "short" });
+    // The weekday and the clock, never the date: nothing the engineer reads ever shows a calendar date.
+    const time = new Date(scheduledFor).toLocaleString("en-US", { timeZone: this.deps.config.timeZone, weekday: "long", hour: "numeric", minute: "2-digit" });
     const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_cron.md", {
       name: job.name,
       description: describeCron(job.schedule),
@@ -297,14 +320,16 @@ export class AgentService {
   /** Human gate decision on a ticket: written as a tsf.answer entry so the transcript and traces label it Answer. */
   async sendAnswer(ticket: Ticket, decision: GateDecision, note?: string): Promise<{ submissionId: number; queued: boolean }> {
     const commit = ticket.gate?.commit ?? "unknown";
-    const summary =
-      decision === "approved"
+    const isQuestion = ticket.gate?.kind === "question";
+    const summary = isQuestion
+      ? `Developer answers on commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`
+      : decision === "approved"
         ? `Approved commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`
         : `Needs work on commit ${commit.slice(0, 9)}${note?.trim() ? ` — ${note.trim()}` : ""}`;
     const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_answer.md", {
       ticket_id: ticket.id,
       title: ticket.title,
-      decision,
+      decision: isQuestion ? "answers" : decision,
       commit,
       text: summary,
     });
@@ -321,6 +346,73 @@ export class AgentService {
     const status = await submission.status(this.ctx);
     this.deps.log.info("agent.answer", { ticketId: ticket.id, decision, submissionId: submission.id });
     return { submissionId: submission.id as number, queued: status.status === "queued" };
+  }
+
+  /** A job's agent step: its prompt wrapped in USER_PROMPT_job.md, placed as a tsf.job entry. The request id makes a rerun
+   *  after a restart find the same submission instead of sending twice. */
+  async sendJob(step: { runId: number; jobId: string; name: string; step: string; content: string; text: string }): Promise<number> {
+    const submission = await this.conversation.submit(
+      {
+        type: "input",
+        content: step.content,
+        whenBusy: "followUp",
+        requestId: `job:${step.runId}:${step.step}`,
+        entry: { kind: "tsf.job", data: { jobId: step.jobId, name: step.name, runId: step.runId, step: step.step, text: step.text } },
+      },
+      this.ctx,
+    );
+    return submission.id as number;
+  }
+
+  /** A job run the agent started, posted back to it as a message from that job when the run ends. */
+  async sendJobReport(run: JobRunInfo, steps: string): Promise<void> {
+    const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_job_report.md", {
+      name: run.jobName,
+      run_id: String(run.id),
+      status: run.status,
+      cost: usd(run.cost),
+      steps,
+      summary: run.summary ?? run.error ?? "(no summary)",
+    });
+    await this.conversation.submit(
+      {
+        type: "input",
+        content,
+        whenBusy: "followUp",
+        requestId: `job-report:${run.id}`,
+        entry: { kind: "tsf.job-report", data: { jobId: run.jobId, name: run.jobName, runId: run.id, text: `Run ${run.id} ${run.status}: ${run.summary ?? run.error ?? ""}` } },
+      },
+      this.ctx,
+    );
+  }
+
+  /** A subagent's answer, posted to the agent as a message from that subagent. */
+  async sendSubagentReport(info: SubagentInfo, others: SubagentInfo[]): Promise<void> {
+    const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_subagent_report.md", {
+      name: info.name,
+      id: info.id,
+      status: info.status,
+      others: others.length ? others.map((o) => `${o.id} "${o.name}"`).join(", ") : "none, this was your last running subagent",
+      task: nestHeadings(info.prompt),
+      result: nestHeadings(info.result ?? "(no answer)"),
+    });
+    await this.conversation.submit(
+      {
+        type: "input",
+        content,
+        whenBusy: "followUp",
+        requestId: `subagent-report:${info.id}`,
+        entry: { kind: "tsf.subagent-report", data: { subagentId: info.id, name: info.name, text: `${info.status === "done" ? "Finished" : `Ended (${info.status})`}: ${info.result ?? ""}` } },
+      },
+      this.ctx,
+    );
+  }
+
+  /** The entry a submission was placed as: its run in traces has that id. */
+  async inputEntry(submissionId: number): Promise<number | undefined> {
+    const submission = await this.durable.harness.submission(submissionId as never, this.ctx);
+    const record = submission ? await submission.status(this.ctx) : undefined;
+    return record && "entry" in record && record.entry !== undefined ? (record.entry as number) : undefined;
   }
 
   async settled(submissionId: number, waitMs: number, signal?: AbortSignal): Promise<SendResult> {
@@ -382,6 +474,8 @@ export class AgentService {
     // The snippets section is one block in the prompt and one row per enabled snippet here.
     const result: PromptSection[] = sections.flatMap((s): PromptSection[] => {
       if (s.key === "factory") return [{ key: s.key, kind: "custom", source: "System prompt", origin: origin(s.key), text: s.text }];
+      if (s.key === "preferences-loaded")
+        return [{ key: s.key, kind: "custom", source: "User preferences", origin: "tsf.sqlite preferences (Settings > Preferences)", text: s.text }];
       if (s.key === "snippets")
         return settings.snippets
           .filter((snip) => snip.enabled)

@@ -137,7 +137,7 @@ export function buildAntigravityCatalog(): AntigravityCatalogHandle {
   ] as const;
   const resetCatalog = () => {
     const models = bootstrap.map(([id, name, template]) => {
-      const base = modelsMod.ANTIGRAVITY_MODELS.find((m) => m.id === template)!;
+      const base = modelsMod.ANTIGRAVITY_MODELS.find((m) => m.id === template) ?? modelsMod.ANTIGRAVITY_MODELS[0];
       return {
         ...base, id, name, contextWindow: 1_048_576,
         maxTokens: id.startsWith("gemini") ? 262_144 : 128_000,

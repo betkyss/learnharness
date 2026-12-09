@@ -4,7 +4,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { RequestHandler } from "express";
 import {
-  isModelProvider,
+  isGrade,
+  isThinking,
   toMarkdown,
   toTranscript,
   type AuthLoginMethod,
@@ -12,16 +13,18 @@ import {
   type RouteId,
   type SendBody,
   type SettingsPatch,
+  type SubagentSpec,
   type TicketPriority,
   type TicketStatus,
   type TraceSource,
   type TraceStatus,
   type WireEntry,
 } from "@tsf/shared";
+import { toQuestions } from "../../harness_engineering/classifier/tools/ask-classifier-model.ts";
 import type { Factory } from "../factory/factory.ts";
 import type { ThemeInput } from "../factory/themes.ts";
 import { IMAGE_FILE, ImageError, imagesDir, saveUpload } from "../images/index.ts";
-import { invalid, notFound } from "./errors.ts";
+import { ApiFault, invalid, notFound } from "./errors.ts";
 import type { StreamHub } from "./sse.ts";
 
 type Body = Record<string, unknown>;
@@ -35,11 +38,16 @@ const str = (b: Body, key: string, max = 100_000): string | undefined => {
 };
 const int = (v: unknown, key: string): number | undefined => {
   if (v === undefined || v === "") return undefined;
-  const n = Number(v);
-  if (!Number.isFinite(n)) throw invalid(`${key} must be a number`);
-  return n;
+  const count = Number(v);
+  if (!Number.isFinite(count)) throw invalid(`${key} must be a number`);
+  return count;
 };
 const param = (p: unknown) => String(p ?? "");
+const providerParam = (factory: Factory, p: unknown) => {
+  const provider = param(p);
+  if (!factory.catalog.providers().some((known) => known.id === provider)) throw invalid(`Unknown provider ${provider}`);
+  return provider;
+};
 /** The fields of a custom theme in a request body; the theme service validates them. */
 const themeInput = (b: Body): ThemeInput => ({
   id: str(b, "id", 48),
@@ -72,6 +80,7 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
         requestId: str(b, "requestId", 128),
         waitMs: int(b.waitMs, "waitMs"),
         pageId: str(b, "pageId", 64),
+        pageTitle: str(b, "pageTitle", 200),
       };
       if (b.images !== undefined) {
         if (!Array.isArray(b.images) || b.images.some((f) => typeof f !== "string" || !IMAGE_FILE.test(f))) throw invalid("images is a list of file names from POST /v1/uploads");
@@ -85,14 +94,14 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       res.status(result.status === "done" || result.status === "unanswered" ? 200 : 202).json(result);
     },
     upload: (req, res) => {
-      const data = str(body(req), "data", 12_000_000) ?? "";
-      const bytes = Buffer.from(data.replace(/^data:[^;,]+;base64,/, ""), "base64");
+      const payload = str(body(req), "data", 12_000_000) ?? "";
+      const bytes = Buffer.from(payload.replace(/^data:[^;,]+;base64,/, ""), "base64");
       try {
         const saved = saveUpload(imagesDir(factory.config.paths.dataDir), bytes, "chat");
         res.status(201).json({ ...saved, url: `/images/${saved.file}` });
-      } catch (error) {
-        if (error instanceof ImageError) throw invalid(error.message);
-        throw error;
+      } catch (exc) {
+        if (exc instanceof ImageError) throw invalid(exc.message);
+        throw exc;
       }
     },
     abort: async (_req, res) => {
@@ -106,13 +115,13 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
     },
     transcript: async (req, res) => {
       const view = await agent().conversation.viewState(factory.durable.ctx);
-      let entries: WireEntry[];
+      let rows: WireEntry[];
       try {
-        entries = JSON.parse(JSON.stringify(view.value.entries)) as WireEntry[];
+        rows = JSON.parse(JSON.stringify(view.value.entries)) as WireEntry[];
       } finally {
         view.dispose();
       }
-      const items = toTranscript(entries);
+      const items = toTranscript(rows);
       if (req.query.format === "markdown") res.type("text/markdown").send(toMarkdown(items));
       else res.json({ items });
     },
@@ -129,31 +138,33 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       res.json(factory.auth.state());
     },
     authLogin: async (req, res) => {
-      const provider = param(req.params.provider);
-      if (!isModelProvider(provider)) throw invalid(`Unknown provider ${provider}`);
+      const provider = providerParam(factory, req.params.provider);
       const method = (str(body(req), "method", 32) ?? "browser") as AuthLoginMethod;
       res.json(await factory.auth.startLogin(provider, method));
     },
     authCode: (req, res) => {
-      const provider = param(req.params.provider);
-      if (!isModelProvider(provider)) throw invalid(`Unknown provider ${provider}`);
+      const provider = providerParam(factory, req.params.provider);
       res.json(factory.auth.submitCode(provider, str(body(req), "code", 4000) ?? ""));
     },
     authCancel: async (req, res) => {
-      const provider = param(req.params.provider);
-      if (!isModelProvider(provider)) throw invalid(`Unknown provider ${provider}`);
-      await factory.auth.cancelLogin(provider);
+      await factory.auth.cancelLogin(providerParam(factory, req.params.provider));
       res.json({ ok: true });
     },
     authRefresh: async (req, res) => {
-      const provider = param(req.params.provider);
-      if (!isModelProvider(provider)) throw invalid(`Unknown provider ${provider}`);
-      res.json(await factory.auth.refreshModels(provider));
+      res.json(await factory.auth.refreshModels(providerParam(factory, req.params.provider)));
+    },
+    authTest: async (req, res) => {
+      res.json(await factory.auth.test(providerParam(factory, req.params.provider)));
+    },
+    authKeySet: async (req, res) => {
+      const provider = providerParam(factory, req.params.provider);
+      res.json(await factory.auth.setApiKey(provider, str(body(req), "key", 4096) ?? ""));
+    },
+    authKeyDelete: async (req, res) => {
+      res.json(await factory.auth.deleteApiKey(providerParam(factory, req.params.provider)));
     },
     authLogout: async (req, res) => {
-      const provider = param(req.params.provider);
-      if (!isModelProvider(provider)) throw invalid(`Unknown provider ${provider}`);
-      res.json(await factory.auth.logout(provider));
+      res.json(await factory.auth.logout(providerParam(factory, req.params.provider)));
     },
     toolSet: async (req, res) => {
       const name = param(req.params.name);
@@ -180,6 +191,7 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
         name: str(b, "name", 80) ?? "",
         schedule: str(b, "schedule", 120) ?? "",
         prompt: str(b, "prompt", 20_000) ?? "",
+        job: str(b, "job", 48) || undefined,
         enabled: b.enabled === undefined ? undefined : b.enabled === true,
       });
       res.status(201).json(job);
@@ -191,6 +203,7 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
           name: str(b, "name", 80),
           schedule: str(b, "schedule", 120),
           prompt: str(b, "prompt", 20_000),
+          job: str(b, "job", 48),
           enabled: b.enabled === undefined ? undefined : b.enabled === true,
         }),
       );
@@ -202,6 +215,10 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
     cronRun: async (req, res) => {
       const fired = await factory.cron.run(param(req.params.id));
       const waitMs = Math.min(int(body(req).waitMs, "waitMs") ?? 0, 300_000);
+      if (fired.jobRunId) {
+        const run = waitMs ? await factory.jobs.wait(fired.jobRunId, waitMs) : factory.jobs.getRun(fired.jobRunId);
+        return void res.status(run?.status === "running" ? 202 : 200).json({ ...fired, run });
+      }
       if (!waitMs) return void res.status(202).json(fired);
       const result = await agent().settled(fired.submissionId, waitMs);
       res.status(result.status === "done" || result.status === "unanswered" ? 200 : 202).json(result);
@@ -217,14 +234,19 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       const b = body(req);
       res
         .status(201)
-        .json(factory.pages.create({ id: str(b, "id", 48), title: str(b, "title", 60) ?? "", html: str(b, "html", 400_000) ?? "", folder: str(b, "folder", 48) }, "user"));
+        .json(
+          factory.pages.create(
+            { id: str(b, "id", 48), title: str(b, "title", 60) ?? "", html: str(b, "html", 400_000) ?? "", folder: str(b, "folder", 48), tag: str(b, "tag", 40), headline: str(b, "headline", 400) },
+            "user",
+          ),
+        );
     },
     pageUpdate: (req, res) => {
       const b = body(req);
       res.json(
         factory.pages.update(
           param(req.params.id),
-          { title: str(b, "title", 60), html: str(b, "html", 400_000), folder: folderArg(b, "folder"), position: int(b.position, "position") },
+          { title: str(b, "title", 60), html: str(b, "html", 400_000), folder: folderArg(b, "folder"), position: int(b.position, "position"), tag: str(b, "tag", 40), headline: str(b, "headline", 400) },
           "user",
         ),
       );
@@ -387,6 +409,119 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       const detail = factory.traces.detail(Number(req.params.id));
       if (!detail) throw notFound(`No run ${req.params.id}`);
       res.json(detail);
+    },
+
+    subagentList: (_req, res) => res.json(factory.subagents.list(50)),
+    subagentGet: async (req, res) => {
+      const info = factory.subagents.get(param(req.params.id));
+      if (!info) throw notFound(`No subagent ${req.params.id}`);
+      res.json({ ...info, budget: factory.subagents.budgetLine(info), items: await factory.subagents.transcript(info.id) });
+    },
+    subagentRun: async (req, res) => {
+      const b = body(req);
+      const model = str(b, "model", 4);
+      const thinking = str(b, "thinking", 8);
+      if (model !== undefined && !isGrade(model)) throw invalid("model is a grade: S+, S, S-, A+, A, A-, B+, B, B-, C+ or C");
+      if (thinking !== undefined && !isThinking(thinking)) throw invalid("thinking must be off, minimal, low, medium, high, xhigh or max");
+      const list = (key: string) => (b[key] === undefined ? undefined : Array.isArray(b[key]) && (b[key] as unknown[]).every((x) => typeof x === "string") ? (b[key] as string[]) : (() => { throw invalid(`${key} is a list of names`); })());
+      const spec: SubagentSpec = {
+        name: str(b, "name", 60) ?? "",
+        prompt: str(b, "prompt", 40_000) ?? "",
+        systemPrompt: str(b, "systemPrompt", 40_000),
+        model: model as SubagentSpec["model"],
+        thinking: thinking as SubagentSpec["thinking"],
+        extensions: list("extensions"),
+        tools: list("tools"),
+        maxSpend: int(b.maxSpend, "maxSpend"),
+        maxMinutes: int(b.maxMinutes, "maxMinutes"),
+        notify: b.notify === undefined ? false : b.notify === true,
+      };
+      const info = await factory.subagents.run(spec, { kind: "user" }, `user:${str(b, "requestId", 128) ?? crypto.randomUUID()}`);
+      const waitMs = Math.min(int(b.waitMs, "waitMs") ?? 0, 3_600_000);
+      const done = waitMs ? await factory.subagents.wait(info.id, waitMs) : info;
+      res.status(done.status === "running" ? 202 : 200).json(done);
+    },
+    subagentStop: async (req, res) => res.json(await factory.subagents.stop(param(req.params.id), "engineer")),
+
+    jobList: (_req, res) => res.json(factory.jobs.list()),
+    jobRun: async (req, res) => {
+      const b = body(req);
+      const input = b.input === undefined ? undefined : b.input && typeof b.input === "object" && !Array.isArray(b.input) ? b.input : (() => { throw invalid("input is a JSON object"); })();
+      const run = factory.jobs.run(param(req.params.id), { trigger: "user", input, request: str(b, "requestId", 128) ? `user:${str(b, "requestId", 128)}` : undefined });
+      const waitMs = Math.min(int(b.waitMs, "waitMs") ?? 0, 3_600_000);
+      const done = waitMs ? ((await factory.jobs.wait(run.id, waitMs)) ?? run) : run;
+      res.status(done.status === "running" ? 202 : 200).json(done);
+    },
+    jobRuns: (req, res) => res.json(factory.jobs.runs(Math.min(int(req.query.limit, "limit") ?? 20, 200), typeof req.query.job === "string" ? req.query.job : undefined)),
+    jobRunGet: (req, res) => {
+      const run = factory.jobs.getRun(Number(req.params.id));
+      if (!run) throw notFound(`No job run ${req.params.id}`);
+      res.json(run);
+    },
+    jobRunStop: async (req, res) => res.json(await factory.jobs.stop(Number(req.params.id))),
+
+    preferenceList: (_req, res) => res.json(factory.preferences.list()),
+    preferenceCreate: (req, res) => {
+      const b = body(req);
+      res.status(201).json(
+        factory.preferences.create({
+          text: str(b, "text", 1000) ?? "",
+          weight: Number(b.weight),
+          load: str(b, "load", 8) as "eager" | "lazy" | undefined,
+          condition: str(b, "condition", 400),
+          source: "user",
+        }),
+      );
+    },
+    preferenceUpdate: (req, res) => {
+      const b = body(req);
+      res.json(
+        factory.preferences.update(param(req.params.id), {
+          text: str(b, "text", 1000),
+          weight: b.weight === undefined ? undefined : Number(b.weight),
+          load: str(b, "load", 8) as "eager" | "lazy" | undefined,
+          condition: str(b, "condition", 400),
+        }),
+      );
+    },
+    preferenceDelete: (req, res) => {
+      factory.preferences.delete(param(req.params.id));
+      res.json({ ok: true });
+    },
+    preferenceRate: (req, res) => {
+      const b = body(req);
+      const pageId = str(b, "pageId", 64) ?? "";
+      // A frame can show something other than a page (a report, say): then it names itself.
+      const title = factory.pages.get(pageId)?.title ?? str(b, "pageTitle", 200);
+      if (!pageId || !title) throw notFound(`No page ${pageId}; a frame that is not a page sends pageTitle`);
+      const weight = Number(b.weight);
+      if (![-3, -2, -1, 0, 1, 2, 3].includes(weight)) throw invalid("weight is -3 to 3; 0 clears the rating");
+      res.json({ preference: factory.preferences.rate({ pageId, pageTitle: title, text: str(b, "text", 1000) ?? "", weight }) ?? null });
+    },
+    preferenceLoad: (_req, res) => res.json(factory.preferences.load("engineer")),
+
+    classify: async (req, res) => {
+      const b = body(req);
+      if (!Array.isArray(b.questions) || !b.questions.length || b.questions.length > 8) throw invalid("questions is a list of 1 to 8 { id, type, instructions, options?, levels? }");
+      const questions = toQuestions(b.questions as Parameters<typeof toQuestions>[0]);
+      if (typeof questions === "string") throw invalid(questions);
+      try {
+        res.json(await factory.classifier.ask(b.state ?? {}, questions, { caller: str(b, "caller", 40) ?? "api" }));
+      } catch (error) {
+        throw new ApiFault("unavailable", (error as Error).message);
+      }
+    },
+    toolSummaries: (_req, res) => res.json(factory.summaries.list(agent().conversationId)),
+    toolSummaryPrompt: (_req, res) => res.json({ shipped: factory.summaries.shippedPrompt() }),
+    toolSummaryTotal: (_req, res) => res.json(factory.summaries.total()),
+    componentList: (_req, res) => res.json(factory.components.list()),
+    componentSave: (req, res) => {
+      const b = body(req);
+      res.json(factory.components.save({ name: String(req.params.name), description: str(b, "description", 400) ?? "", html: typeof b.html === "string" ? b.html : "" }, "user"));
+    },
+    componentDelete: (req, res) => {
+      factory.components.delete(String(req.params.name));
+      res.status(204).end();
     },
 
     ui: (req, res) => {

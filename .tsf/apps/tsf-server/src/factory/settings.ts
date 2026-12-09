@@ -13,13 +13,22 @@ import {
   DEFAULT_NAV_BARS,
   DEFAULT_POINTS,
   DEFAULT_STACK,
+  DEFAULT_SUBAGENTS,
+  DEFAULT_TELEGRAM_SETTINGS,
   DEFAULT_THEME,
+  DEFAULT_TOOL_SUMMARY,
+  DEFAULT_PAGES,
+  DEFAULT_BRAND,
+  THINKING_LEVELS,
+  TOOL_SUMMARY_PROMPT_MAX,
+  TOOL_SUMMARY_LINES_MAX,
   GAP,
   GRADES,
   HOTKEY_ACTIONS,
   MAX_SPACERS,
   MIN_BACKGROUND,
   MODEL_PROVIDERS,
+  RELAY_APIS,
   NAV_BARS,
   NAV_ITEMS,
   NAV_WIDTHS,
@@ -31,10 +40,10 @@ import {
   hotkeyMap,
   isGrade,
   isHotkeyId,
-  isModelProvider,
   isNavBarId,
   isNavItemId,
   isThinking,
+  providerLabel,
   navItemInfo,
   type CronJob,
   type CustomTheme,
@@ -45,9 +54,12 @@ import {
   type Settings,
   type Snippet,
   type SettingsPatch,
+  type ProviderConfig,
+  type ProviderModelOverride,
   type AnimationSwitch,
   type BarPulse,
   type StackModel,
+  type TelegramSettings,
   type ThinkingDisplay,
 } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
@@ -79,7 +91,14 @@ export const DEFAULT_SETTINGS: Settings = {
   hotkeys: {},
   animations: { ...(Object.fromEntries(ANIMATION_SWITCHES.map((a) => [a.id, true])) as Record<AnimationSwitch, boolean>), barPulse: "waterDrop" },
   navBars: structuredClone(DEFAULT_NAV_BARS),
+  agentName: "",
+  subagents: { ...DEFAULT_SUBAGENTS },
+  toolSummary: { ...DEFAULT_TOOL_SUMMARY },
+  pages: { ...DEFAULT_PAGES },
+  brand: { ...DEFAULT_BRAND },
+  providers: [],
   kanban: { ...DEFAULT_KANBAN_SETTINGS },
+  telegram: { ...DEFAULT_TELEGRAM_SETTINGS },
 };
 
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -96,14 +115,24 @@ export function cronError(schedule: string): string | undefined {
   }
 }
 
-/** Check one cron job; throws SettingsError with the fix. */
+/** Check one cron entry, a cron prompt or a cron job; throws SettingsError with the fix. Whether the job file exists is
+ * the cron service's to say: a missing one shows as an error on the entry, so a hand edit never loses it. */
 export function validateJob(job: CronJob): CronJob {
   if (!ID.test(job.id)) throw new SettingsError(`Cron id "${job.id}" must be kebab-case: lowercase letters, digits and dashes.`);
-  if (!job.name?.trim()) throw new SettingsError("A cron job needs a name.");
-  if (!job.prompt?.trim()) throw new SettingsError("A cron job needs a prompt: the message the agent gets on every run.");
+  if (!job.name?.trim()) throw new SettingsError("A cron entry needs a name.");
+  const runsJob = typeof job.job === "string" && job.job.trim() !== "";
+  if (runsJob && !ID.test(job.job!.trim())) throw new SettingsError(`Cron job "${job.id}": job "${job.job}" must be a job id, the file name in jobs/ without .ts.`);
+  if (!runsJob && !job.prompt?.trim()) throw new SettingsError("A cron prompt needs a prompt: the message the agent gets on every run. A cron job names a job instead.");
   const problem = cronError(job.schedule);
   if (problem) throw new SettingsError(problem);
-  return { id: job.id, name: job.name.trim().slice(0, 80), schedule: job.schedule.trim(), prompt: job.prompt.trim(), enabled: job.enabled !== false };
+  return {
+    id: job.id,
+    name: job.name.trim().slice(0, 80),
+    schedule: job.schedule.trim(),
+    prompt: runsJob ? "" : job.prompt.trim(),
+    ...(runsJob ? { job: job.job!.trim() } : {}),
+    enabled: job.enabled !== false,
+  };
 }
 
 /** Check one snippet's shape; throws SettingsError with the fix. Variables are checked by the snippet service. */
@@ -115,28 +144,148 @@ export function validateSnippet(snippet: Snippet): Snippet {
   return { id: snippet.id, title: snippet.title.trim().slice(0, 80), text: snippet.text.trim(), enabled: snippet.enabled !== false };
 }
 
-function validateStack(raw: unknown): StackModel[] {
+const PROVIDER_ID = /^[a-z0-9][a-z0-9-]*$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+
+/** One relay provider entry, checked field by field; every message names the provider it is about. */
+export function validateProvider(raw: unknown, seen: Set<string>): ProviderConfig {
+  if (!isObject(raw)) throw new SettingsError("Each entry in providers is an object: { id, name, api, baseUrl, apiKeyEnv }.");
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const shown = id || (typeof raw.id === "string" ? raw.id : "(no id)");
+  const label = `Provider "${shown}"`;
+  if (!PROVIDER_ID.test(id) || id.length > 48)
+    throw new SettingsError(`${label}: id must be lowercase letters, digits and dashes, such as "codekey" or "321ai".`);
+  if ((MODEL_PROVIDERS as readonly string[]).includes(id))
+    throw new SettingsError(`${label}: the id is a built-in provider (${MODEL_PROVIDERS.join(", ")}); pick another.`);
+  if (seen.has(id)) throw new SettingsError(`${label} is listed twice.`);
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!name) throw new SettingsError(`${label}: name is the display name, a short string.`);
+  if (name.length > 60) throw new SettingsError(`${label}: name holds at most 60 characters.`);
+  if (typeof raw.api !== "string" || !(RELAY_APIS as readonly string[]).includes(raw.api))
+    throw new SettingsError(`${label}: api must be one of: ${RELAY_APIS.join(", ")}.`);
+  const baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim().replace(/\/+$/, "") : "";
+  let parsed: URL | undefined;
+  try {
+    parsed = baseUrl ? new URL(baseUrl) : undefined;
+  } catch {}
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:"))
+    throw new SettingsError(`${label}: baseUrl must be an http(s) URL like https://relay.example/v1.`);
+  if ("apiKey" in raw || "key" in raw || "token" in raw)
+    throw new SettingsError(`${label}: never put an API key in settings.json; save it in auth.json or use apiKeyEnv.`);
+  const rawKeyEnv = raw.apiKeyEnv;
+  let apiKeyEnv: string | undefined;
+  if (rawKeyEnv !== undefined && rawKeyEnv !== "") {
+    if (typeof rawKeyEnv !== "string" || !ENV_NAME.test(rawKeyEnv.trim()))
+      throw new SettingsError(`${label}: apiKeyEnv names an environment variable, like CODEKEY_API_KEY.`);
+    apiKeyEnv = rawKeyEnv.trim();
+  }
+  if (raw.discoverModels !== undefined && typeof raw.discoverModels !== "boolean")
+    throw new SettingsError(`${label}: discoverModels must be true or false.`);
+  let models: ProviderModelOverride[] | undefined;
+  if (raw.models !== undefined) {
+    if (!Array.isArray(raw.models)) throw new SettingsError(`${label}: models is a list of { id, contextWindow, maxTokens, cost, reasoning, input } overrides.`);
+    models = raw.models.map((entry, i) => validateModelOverride(entry, `${label}: models[${i}]`));
+  }
+  if (raw.compat !== undefined && !isObject(raw.compat)) throw new SettingsError(`${label}: compat is an object of pi-ai compat fields.`);
+  seen.add(id);
+  return {
+    id,
+    name,
+    api: raw.api as ProviderConfig["api"],
+    baseUrl,
+    ...(apiKeyEnv ? { apiKeyEnv } : {}),
+    ...(raw.discoverModels !== undefined ? { discoverModels: raw.discoverModels } : {}),
+    ...(models ? { models } : {}),
+    ...(raw.compat ? { compat: { ...raw.compat } } : {}),
+  };
+}
+
+function validateModelOverride(raw: unknown, label: string): ProviderModelOverride {
+  if (!isObject(raw) || typeof raw.id !== "string" || !raw.id.trim())
+    throw new SettingsError(`${label} needs an id: the model id the relay lists.`);
+  const id = raw.id.trim();
+  if (raw.contextWindow !== undefined && (!number(raw.contextWindow) || raw.contextWindow < 1))
+    throw new SettingsError(`${label} (${id}): contextWindow is a positive number of tokens.`);
+  if (raw.maxTokens !== undefined && (!number(raw.maxTokens) || raw.maxTokens < 1))
+    throw new SettingsError(`${label} (${id}): maxTokens is a positive number of tokens.`);
+  let cost: ProviderModelOverride["cost"];
+  if (raw.cost !== undefined) {
+    if (!isObject(raw.cost) || !number(raw.cost.input) || !number(raw.cost.output))
+      throw new SettingsError(`${label} (${id}): cost is { input, output } in dollars per million tokens, with optional cacheRead and cacheWrite.`);
+    for (const key of ["cacheRead", "cacheWrite"] as const)
+      if (raw.cost[key] !== undefined && !number(raw.cost[key])) throw new SettingsError(`${label} (${id}): cost.${key} is a number of dollars per million tokens.`);
+    cost = {
+      input: raw.cost.input,
+      output: raw.cost.output,
+      cacheRead: typeof raw.cost.cacheRead === "number" ? raw.cost.cacheRead : 0,
+      cacheWrite: typeof raw.cost.cacheWrite === "number" ? raw.cost.cacheWrite : 0,
+    };
+  }
+  if (raw.reasoning !== undefined && typeof raw.reasoning !== "boolean") throw new SettingsError(`${label} (${id}): reasoning must be true or false.`);
+  let input: ProviderModelOverride["input"];
+  if (raw.input !== undefined) {
+    if (!Array.isArray(raw.input) || raw.input.some((m) => m !== "text" && m !== "image"))
+      throw new SettingsError(`${label} (${id}): input is a list of "text" and "image".`);
+    input = raw.input as ("text" | "image")[];
+  }
+  let thinkingLevelMap: ProviderModelOverride["thinkingLevelMap"];
+  if (raw.thinkingLevelMap !== undefined) {
+    if (!isObject(raw.thinkingLevelMap) || Object.values(raw.thinkingLevelMap).some((v) => v !== null && typeof v !== "string"))
+      throw new SettingsError(`${label} (${id}): thinkingLevelMap maps thinking levels to provider values or null.`);
+    thinkingLevelMap = { ...(raw.thinkingLevelMap as Record<string, string | null>) };
+  }
+  return {
+    id,
+    ...(raw.contextWindow !== undefined ? { contextWindow: raw.contextWindow } : {}),
+    ...(raw.maxTokens !== undefined ? { maxTokens: raw.maxTokens } : {}),
+    ...(cost ? { cost } : {}),
+    ...(raw.reasoning !== undefined ? { reasoning: raw.reasoning } : {}),
+    ...(input ? { input } : {}),
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+  } as ProviderModelOverride;
+}
+
+export function validateProviders(raw: unknown): ProviderConfig[] {
+  if (!Array.isArray(raw)) throw new SettingsError("providers is a list of relay providers: { id, name, api, baseUrl, apiKeyEnv }.");
+  const seen = new Set<string>();
+  return raw.map((entry) => validateProvider(entry, seen));
+}
+
+function validateStack(raw: unknown, providers: readonly string[] = [], providerProblem?: (id: string) => string | undefined): StackModel[] {
   if (!Array.isArray(raw) || !raw.length) throw new SettingsError("models.stack must list at least one { grade, model, thinking }.");
   const seen = new Set<string>();
   const stack = raw.map((row) => {
     if (!isObject(row) || !isGrade(row.grade)) throw new SettingsError(`Each stack row needs a grade: one of ${GRADES.join(", ")}.`);
     if (seen.has(row.grade)) throw new SettingsError(`Grade ${row.grade} is in the stack twice.`);
     seen.add(row.grade);
-    if (row.provider !== undefined && !isModelProvider(row.provider))
-      throw new SettingsError(`Grade ${row.grade} provider must be one of: ${MODEL_PROVIDERS.join(", ")}.`);
-    const provider = row.provider ?? DEFAULT_MODEL_PROVIDER;
+    const known = new Set<string>([...MODEL_PROVIDERS, ...providers]);
+    if (row.provider !== undefined && (typeof row.provider !== "string" || !known.has(row.provider)))
+      throw new SettingsError(
+        `Grade ${row.grade} provider "${String(row.provider)}" is not configured. Add it to providers in settings.json or use one of: ${[...known].join(", ")}.`,
+      );
+    const provider = (row.provider as string | undefined) ?? DEFAULT_MODEL_PROVIDER;
+    const problem = providerProblem?.(provider);
+    if (problem) throw new SettingsError(`Grade ${row.grade} provider "${provider}" is not a chat relay: ${problem}`);
     const model = typeof row.model === "string" ? row.model.trim() : "";
     if (provider === "openrouter" && !/^[^/\s]+\/[^/\s]+$/.test(model))
       throw new SettingsError(`Grade ${row.grade} needs an OpenRouter model id like vendor/model.`);
-    if (provider === "openai-codex" && (!model || /\s/.test(model)))
-      throw new SettingsError(`Grade ${row.grade} needs an OpenAI Codex model id like gpt-6.2-sol.`);
-    if (provider === "antigravity" && (!model || /\s/.test(model)))
-      throw new SettingsError(`Grade ${row.grade} needs an Antigravity model id like gemini-3.8-flash.`);
+    if ((MODEL_PROVIDERS as readonly string[]).includes(provider) && provider !== "openrouter" && (!model || /\s/.test(model)))
+      throw new SettingsError(`Grade ${row.grade} needs a ${providerLabel(provider)} model id like ${provider === "antigravity" ? "gemini-4-hydrogen" : "gpt-6.2-sol"}.`);
+    if (!(MODEL_PROVIDERS as readonly string[]).includes(provider) && (!model || /\s/.test(model)))
+      throw new SettingsError(`Grade ${row.grade} needs a ${provider} model id, as the relay lists it.`);
+    if (row.openrouterProvider !== undefined) {
+      if (provider !== "openrouter")
+        throw new SettingsError(`Grade ${row.grade}: openrouterProvider only applies to OpenRouter models.`);
+      if (typeof row.openrouterProvider !== "string" || !/^[a-z0-9-]+(\/[a-z0-9-]+)?$/.test(row.openrouterProvider))
+        throw new SettingsError(`Grade ${row.grade}: openrouterProvider is an OpenRouter endpoint tag like "azure/eu".`);
+    }
     return {
       grade: row.grade,
       ...(provider !== DEFAULT_MODEL_PROVIDER ? { provider } : {}),
       model,
       thinking: isThinking(row.thinking) ? row.thinking : "high",
+      ...(provider === "openrouter" && row.openrouterProvider ? { openrouterProvider: row.openrouterProvider } : {}),
     } as StackModel;
   });
   return stack.sort((a, b) => GRADES.indexOf(a.grade) - GRADES.indexOf(b.grade));
@@ -199,13 +348,28 @@ function validateNavBars(current: NavBars, change: unknown): NavBars {
 function validateKanban(current: KanbanSettings, change: unknown): KanbanSettings {
   if (!isObject(change)) throw new SettingsError("kanban must be an object.");
   const next: KanbanSettings = { ...current };
-  const textField = (key: "baseBranch" | "remote" | "sshHost" | "remoteAppPath" | "remoteBackupDir" | "remoteServiceLabel" | "remoteHealthUrl") => {
+  const textField = (
+    key:
+      | "baseBranch"
+      | "remote"
+      | "upstreamRemote"
+      | "upstreamUrl"
+      | "upstreamBranch"
+      | "sshHost"
+      | "remoteAppPath"
+      | "remoteBackupDir"
+      | "remoteServiceLabel"
+      | "remoteHealthUrl",
+  ) => {
     if (change[key] === undefined) return;
     if (typeof change[key] !== "string" || !change[key].trim()) throw new SettingsError(`kanban.${key} must be a non-empty string.`);
     next[key] = change[key].trim().slice(0, 240);
   };
   textField("baseBranch");
   textField("remote");
+  textField("upstreamRemote");
+  textField("upstreamUrl");
+  textField("upstreamBranch");
   textField("sshHost");
   textField("remoteAppPath");
   textField("remoteBackupDir");
@@ -223,9 +387,33 @@ function validateKanban(current: KanbanSettings, change: unknown): KanbanSetting
   return next;
 }
 
+function validateTelegram(current: TelegramSettings, change: unknown): TelegramSettings {
+  if (!isObject(change)) throw new SettingsError("telegram must be an object.");
+  const next: TelegramSettings = { ...current };
+  if (change.enabled !== undefined) {
+    if (typeof change.enabled !== "boolean") throw new SettingsError("telegram.enabled must be true or false.");
+    next.enabled = change.enabled;
+  }
+  if (change.userId !== undefined) {
+    if (change.userId === null) next.userId = null;
+    else {
+      const id = Number(change.userId);
+      if (!Number.isInteger(id) || id <= 0) throw new SettingsError("telegram.userId must be a positive Telegram user id, or null to clear it.");
+      next.userId = id;
+    }
+  }
+  return next;
+}
+
+/** What a patch may ask the caller about: a provider whose probe says it is not a chat relay. */
+export interface PatchOptions {
+  providerProblem?: (id: string) => string | undefined;
+}
+
 /** Strict: every given field must be valid. Used for patches from the UI, the agent and the CLI. */
-export function applyPatch(current: Settings, patch: SettingsPatch): Settings {
+export function applyPatch(current: Settings, patch: SettingsPatch, options?: PatchOptions): Settings {
   const next: Settings = structuredClone(current);
+  if (patch.providers !== undefined) next.providers = validateProviders(patch.providers);
   if (patch.name !== undefined) {
     if (typeof patch.name !== "string" || !patch.name.trim()) throw new SettingsError("name must be a non-empty string.");
     next.name = patch.name.trim().slice(0, 60);
@@ -249,8 +437,11 @@ export function applyPatch(current: Settings, patch: SettingsPatch): Settings {
       if (!THINKING_DISPLAYS.includes(patch.models.thinkingDisplay)) throw new SettingsError('models.thinkingDisplay must be "full", "entry" or "hide".');
       next.models.thinkingDisplay = patch.models.thinkingDisplay;
     }
-    if (patch.models.stack !== undefined) next.models.stack = validateStack(patch.models.stack);
+    if (patch.models.stack !== undefined)
+      next.models.stack = validateStack(patch.models.stack, next.providers.map((p) => p.id), options?.providerProblem);
   }
+  if (patch.providers !== undefined && patch.models?.stack === undefined)
+    next.models.stack = validateStack(next.models.stack, next.providers.map((p) => p.id));
   const a = patch.agent;
   if (a) {
     if (a.model !== undefined) {
@@ -277,6 +468,7 @@ export function applyPatch(current: Settings, patch: SettingsPatch): Settings {
   if (patch.hotkeys !== undefined) next.hotkeys = validateHotkeys(next.hotkeys, patch.hotkeys);
   if (patch.navBars !== undefined) next.navBars = validateNavBars(next.navBars, patch.navBars);
   if (patch.kanban !== undefined) next.kanban = validateKanban(next.kanban, patch.kanban);
+  if (patch.telegram !== undefined) next.telegram = validateTelegram(next.telegram, patch.telegram);
   if (patch.animations !== undefined) {
     if (!isObject(patch.animations)) throw new SettingsError(`animations is an object: { ${ANIMATION_SWITCHES.map((a) => a.id).join(", ")}, barPulse }.`);
     for (const { id } of ANIMATION_SWITCHES) {
@@ -289,6 +481,96 @@ export function applyPatch(current: Settings, patch: SettingsPatch): Settings {
     if (barPulse !== undefined) {
       if (!BAR_PULSES.some((p) => p.id === barPulse)) throw new SettingsError(`animations.barPulse must be one of: ${BAR_PULSES.map((p) => p.id).join(", ")}.`);
       next.animations.barPulse = barPulse;
+    }
+  }
+  if (patch.agentName !== undefined) {
+    if (typeof patch.agentName !== "string") throw new SettingsError("agentName must be a string; empty clears it.");
+    const name = patch.agentName.trim().replace(/\s+/g, " ");
+    if (name.length > 40) throw new SettingsError("agentName holds at most 40 characters.");
+    if (/[|·<>{}]/.test(name)) throw new SettingsError("agentName may not hold |, ·, <, >, { or }.");
+    next.agentName = name;
+  }
+  if (patch.subagents !== undefined) {
+    const p = patch.subagents;
+    if (!isObject(p)) throw new SettingsError("subagents is an object: { model, thinking, maxSpend, maxMinutes, maxRunning }.");
+    if (p.model !== undefined) {
+      if (!isGrade(p.model)) throw new SettingsError(`subagents.model is a grade: one of ${GRADES.join(", ")}.`);
+      next.subagents.model = p.model;
+    }
+    if (p.thinking !== undefined) {
+      if (!isThinking(p.thinking)) throw new SettingsError("subagents.thinking must be off, minimal, low, medium, high, xhigh or max.");
+      next.subagents.thinking = p.thinking;
+    }
+    if (p.maxSpend !== undefined) {
+      if (typeof p.maxSpend !== "number" || !(p.maxSpend >= 0.01 && p.maxSpend <= 25)) throw new SettingsError("subagents.maxSpend is dollars per subagent, 0.01 to 25.");
+      next.subagents.maxSpend = Math.round(p.maxSpend * 100) / 100;
+    }
+    if (p.maxMinutes !== undefined) {
+      if (!Number.isInteger(p.maxMinutes) || p.maxMinutes < 1 || p.maxMinutes > 240) throw new SettingsError("subagents.maxMinutes is whole minutes per subagent, 1 to 240.");
+      next.subagents.maxMinutes = p.maxMinutes;
+    }
+    if (p.maxRunning !== undefined) {
+      if (!Number.isInteger(p.maxRunning) || p.maxRunning < 1 || p.maxRunning > 12) throw new SettingsError("subagents.maxRunning is how many run at once, 1 to 12.");
+      next.subagents.maxRunning = p.maxRunning;
+    }
+  }
+  if (patch.toolSummary !== undefined) {
+    const p = patch.toolSummary;
+    if (!isObject(p)) throw new SettingsError("toolSummary is an object: { every, model, thinking, lines, prompt, custom }.");
+    if (p.every !== undefined) {
+      if (!Number.isInteger(p.every) || p.every < 1 || p.every > 10) throw new SettingsError("toolSummary.every is how many tool calls one summary covers, 1 to 10.");
+      next.toolSummary.every = p.every;
+    }
+    if (p.model !== undefined) {
+      if (!isGrade(p.model)) throw new SettingsError(`toolSummary.model is a grade: one of ${GRADES.join(", ")}.`);
+      next.toolSummary.model = p.model;
+    }
+    if (p.thinking !== undefined) {
+      if (!isThinking(p.thinking)) throw new SettingsError(`toolSummary.thinking is one of ${THINKING_LEVELS.join(", ")}.`);
+      next.toolSummary.thinking = p.thinking;
+    }
+    if (p.lines !== undefined) {
+      if (!Number.isInteger(p.lines) || p.lines < 1 || p.lines > TOOL_SUMMARY_LINES_MAX)
+        throw new SettingsError(`toolSummary.lines is how many lines a summary shows in the agent panel, 1 to ${TOOL_SUMMARY_LINES_MAX}.`);
+      next.toolSummary.lines = p.lines;
+    }
+    if (p.prompt !== undefined) {
+      if (typeof p.prompt !== "string" || p.prompt.length > TOOL_SUMMARY_PROMPT_MAX)
+        throw new SettingsError(`toolSummary.prompt is the one custom prompt for the summarizer, up to ${TOOL_SUMMARY_PROMPT_MAX} characters; "" deletes it.`);
+      next.toolSummary.prompt = p.prompt;
+    }
+    if (p.custom !== undefined) {
+      if (typeof p.custom !== "boolean") throw new SettingsError("toolSummary.custom is true to run the custom prompt, false to run the default one.");
+      next.toolSummary.custom = p.custom;
+    }
+    if (next.toolSummary.custom && !next.toolSummary.prompt.trim()) {
+      if (p.custom === true) throw new SettingsError("toolSummary.custom runs the custom prompt: save one in toolSummary.prompt first.");
+      next.toolSummary.custom = false; // deleting the custom prompt goes back to the default one
+    }
+  }
+  if (patch.pages !== undefined) {
+    const p = patch.pages;
+    if (!isObject(p)) throw new SettingsError("pages is an object: { label, folders }.");
+    if (p.label !== undefined) {
+      const label = typeof p.label === "string" ? p.label.trim().replace(/\s+/g, " ") : "";
+      if (!label || label.length > 24 || /[|·<>{}]/.test(label)) throw new SettingsError('pages.label is the list\'s plural name, 1 to 24 characters, such as "Reports".');
+      next.pages.label = label;
+    }
+    if (p.folders !== undefined) {
+      if (typeof p.folders !== "boolean") throw new SettingsError("pages.folders is true or false.");
+      next.pages.folders = p.folders;
+    }
+  }
+  if (patch.brand !== undefined) {
+    const b = patch.brand;
+    if (!isObject(b)) throw new SettingsError("brand is an object: { icon, favicon }.");
+    for (const k of ["icon", "favicon"] as const) {
+      const value = b[k];
+      if (value === undefined) continue;
+      const svg = typeof value === "string" ? value.trim() : null;
+      if (svg === null || svg.length > 20_000 || (svg && !/^<svg[\s>]/i.test(svg)) || /<script|\son\w+\s*=/i.test(svg))
+        throw new SettingsError(`brand.${k} is SVG markup starting with <svg, up to 20,000 characters, with no scripts; "" removes it.`);
+      next.brand[k] = svg;
     }
   }
   if (!next.models.stack.some((s) => s.grade === next.agent.model))
@@ -321,6 +603,20 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
       res.customThemes.push({ id: t.id, name: t.name.trim().slice(0, 40), mode: t.mode, colors: { ...t.colors }, radius: t.radius, font: t.font });
     }
   }
+  // Relay providers before the stack: a stack row may name one of them.
+  if (raw.providers !== undefined) {
+    if (!Array.isArray(raw.providers)) warn("settings.json providers must be a list; ignoring it.");
+    else {
+      const seen = new Set<string>();
+      for (const entry of raw.providers) {
+        try {
+          res.providers.push(validateProvider(entry, seen));
+        } catch (error) {
+          warn(`settings.json ${(error as Error).message} Using the previous value.`);
+        }
+      }
+    }
+  }
   const models = isObject(raw.models) ? raw.models : {};
   attempt("models", { models: { showAsTiers: models.showAsTiers as boolean | undefined, stack: models.stack as StackModel[] | undefined } });
   if (models.thinkingDisplay !== undefined) attempt("models.thinkingDisplay", { models: { thinkingDisplay: models.thinkingDisplay as ThinkingDisplay } });
@@ -341,6 +637,9 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
     for (const k of [
       "baseBranch",
       "remote",
+      "upstreamRemote",
+      "upstreamUrl",
+      "upstreamBranch",
       "pushOnMerge",
       "sshHost",
       "remoteAppPath",
@@ -352,6 +651,17 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
       if (raw.kanban[k] !== undefined) attempt(`kanban.${k}`, { kanban: { [k]: raw.kanban[k] } as Partial<KanbanSettings> });
     }
   }
+  if (isObject(raw.telegram)) {
+    for (const k of ["enabled", "userId"] as const)
+      if (raw.telegram[k] !== undefined) attempt(`telegram.${k}`, { telegram: { [k]: raw.telegram[k] } as Partial<TelegramSettings> });
+  }
+  if (raw.agentName !== undefined) attempt("agentName", { agentName: raw.agentName as string });
+  if (isObject(raw.subagents))
+    for (const [key, value] of Object.entries(raw.subagents)) attempt(`subagents.${key}`, { subagents: { [key]: value } as SettingsPatch["subagents"] });
+  if (isObject(raw.toolSummary))
+    for (const [key, value] of Object.entries(raw.toolSummary)) attempt(`toolSummary.${key}`, { toolSummary: { [key]: value } as SettingsPatch["toolSummary"] });
+  if (isObject(raw.pages)) for (const [key, value] of Object.entries(raw.pages)) attempt(`pages.${key}`, { pages: { [key]: value } as SettingsPatch["pages"] });
+  if (isObject(raw.brand)) for (const [key, value] of Object.entries(raw.brand)) attempt(`brand.${key}`, { brand: { [key]: value } as SettingsPatch["brand"] });
   const agent = isObject(raw.agent) ? raw.agent : {};
   for (const k of ["model", "thinking", "whenBusy", "disabledTools", "disabledExtensions", "compaction"] as const)
     if (agent[k] !== undefined) attempt(`agent.${k}`, { agent: { [k]: agent[k] } as SettingsPatch["agent"] });
@@ -384,12 +694,11 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
 export function formatSettings(settings: Settings): string {
   const json = JSON.stringify(settings, null, 2);
   return (
-    json
-      .replace(
-        /\{\n\s+"grade": ("[^"]+"),\n\s+"provider": ("[^"]+"),\n\s+"model": ("[^"]+"),\n\s+"thinking": ("[^"]+")\n\s+\}/g,
-        '{ "grade": $1, "provider": $2, "model": $3, "thinking": $4 }',
-      )
-      .replace(/\{\n\s+"grade": ("[^"]+"),\n\s+"model": ("[^"]+"),\n\s+"thinking": ("[^"]+")\n\s+\}/g, '{ "grade": $1, "model": $2, "thinking": $3 }') +
+    json.replace(
+      /\{\n\s+"grade": ("[^"]+"),(?:\n\s+"provider": ("[^"]+"),)?\n\s+"model": ("[^"]+"),\n\s+"thinking": ("[^"]+")(?:,\n\s+"openrouterProvider": ("[^"]+"))?\n\s+\}/g,
+      (_m, grade, provider, model, thinking, orp) =>
+        `{ "grade": ${grade}${provider ? `, "provider": ${provider}` : ""}, "model": ${model}, "thinking": ${thinking}${orp ? `, "openrouterProvider": ${orp}` : ""} }`,
+    ) +
     "\n"
   );
 }
@@ -420,8 +729,8 @@ export class SettingsStore {
     return () => void this.listeners.delete(fn);
   }
 
-  patch(patch: SettingsPatch): Settings {
-    return this.commit(applyPatch(this.current, patch));
+  patch(patch: SettingsPatch, options?: PatchOptions): Settings {
+    return this.commit(applyPatch(this.current, patch, options));
   }
 
   /** Replace the cron list (the cron service validates each job first). */

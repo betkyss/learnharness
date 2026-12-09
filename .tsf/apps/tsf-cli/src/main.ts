@@ -16,18 +16,26 @@ import {
   duration,
   modelLabel,
   newRequestId,
+  qualifiedModelId,
   tierLabel,
   tokens,
   until,
   usd,
-  type CronJob,
-  type CronStatus,
   type AuthLoginState,
   type AuthState,
+  type CronJob,
+  type CronStatus,
   type DeployTargetStatus,
-  type ModelProvider,
-  type FactoryState,
+  type JobInfo,
+  type JobRunInfo,
   type KanbanSettings,
+  type ModelProvider,
+  type ProviderTestResult,
+  type PageComponent,
+  type Preference,
+  type SubagentInfo,
+  weightLabel,
+  type FactoryState,
   type PromptInfo,
   type SendResult,
   type UploadResult,
@@ -61,8 +69,8 @@ const HELP = `tsf: operate this Tiny Software Factory
   open [--print]                         open the factory in a browser, signed in
   token                                  print the bearer token (for people, never paste it in chat)
 
-  cron list
-  cron add --name <n> --schedule "<cron>" --prompt "<text>" [--id <id>] [--off]
+  cron list                              cron prompts and cron jobs, apart
+  cron add --name <n> --schedule "<cron>" (--prompt "<text>" | --job <job id>) [--id <id>] [--off]
   cron update <id> [--name] [--schedule] [--prompt] [--on|--off]
   cron run <id> [--wait 120] | cron rm <id>
 
@@ -76,6 +84,25 @@ const HELP = `tsf: operate this Tiny Software Factory
 
   deploy [status [--probe] | run [--rebuild]]
                                          MacBook deploy status or deploy pending tickets
+
+  components [list] | components show <name> | components rm <name>
+                                         the page-kit parts the agent reuses
+
+  jobs                                   every job file, with its newest runs
+  jobs run <job id> [--input '{"k":1}'] [--wait 300]
+  jobs runs [--job <id>] | jobs show <run id> | jobs stop <run id>
+
+  subagents                              the newest subagents with status and spend
+  subagents run --name <n> --prompt "<task>" [--system "<specialization>"] [--model C+]
+                [--extensions coding-tools,classifier] [--tools read,bash] [--max-spend 0.1] [--minutes 5] [--wait 300]
+  subagents show <id> | subagents stop <id>
+
+  prefs                                  user preferences, with what is in the agent's context
+  prefs add --text "<what>" --weight 2 [--lazy --when "<condition>"]
+  prefs update <id> [--text] [--weight] | prefs rm <id> | prefs load
+  prefs rate <page id> "<what it is>" <-3 to 3>   a page's thumbs: 0 clears
+
+  classify --state '<json or text>' --question "id:noul:Is it an incident?" [--question "sev:choice:How bad?:low=fine,high=bad"]
 
   pages                                  the list: folders and pages as a tree
   pages show <id> | pages rm <id>
@@ -97,16 +124,21 @@ const HELP = `tsf: operate this Tiny Software Factory
                                          when-busy=steer tiers=off thinking-display=entry name="My factory"
                                          hotkey.cron=shift+c (empty puts the default back)
                                          animations.caret=off animations.bar-pulse=sweep
+                                         agent-name=Forge subagents.model=C+ subagents.max-spend=0.5
+                                         subagents.max-minutes=10 subagents.max-running=4
+                                         tool-summary.every=3 tool-summary.model=C+ tool-summary.lines=2
+                                         tool-summary.custom=off (keeps the custom prompt, runs the default)
                                          (animations: sliding, caret, press, tool-pop, unread, count-up)
-  auth | auth status                     connected model providers
+  auth | auth status                     connected model providers, with a relay's probe state and reason
   auth login [openai-codex|antigravity] [--device]
                                          sign in to OpenAI Codex or Google Antigravity (pi-antigravity)
-  auth refresh [antigravity]             refresh dynamic model catalog from Google Antigravity
+  auth refresh [antigravity|<relay id>]  refresh a dynamic model catalog (Antigravity or a settings.json provider)
+  auth test <provider>                   one tiny chat through a provider with its real API key
   auth logout [openai-codex|antigravity] sign out of an OAuth provider
   tools | tools on <name> | tools off <name>
   extensions | extensions on <name> | extensions off <name>
   prompt | prompt --rendered | prompt set --file SYSTEM_PROMPT.md
-  traces [--hours 24] [--source chat|cron|answer|page] [--q text] | traces <run id>
+  traces [--hours 24] [--source chat|cron|answer|page|subagent|job] [--q text] | traces <run id>
   ui toast "<text>" | ui focus <ticket, page or folder id> | ui unfocus | ui mode <board|pages> | ui layout list,page,agent
 
   --json prints the raw API response. TSF_URL and TSF_TOKEN reach a remote factory.`;
@@ -141,6 +173,19 @@ const { values: flags, positionals } = parseArgs({
     hours: { type: "string" },
     source: { type: "string" },
     q: { type: "string" },
+    job: { type: "string" },
+    input: { type: "string" },
+    system: { type: "string" },
+    model: { type: "string" },
+    extensions: { type: "string" },
+    tools: { type: "string" },
+    "max-spend": { type: "string" },
+    minutes: { type: "string" },
+    weight: { type: "string" },
+    lazy: { type: "boolean" },
+    when: { type: "string" },
+    state: { type: "string" },
+    question: { type: "string", multiple: true },
     device: { type: "boolean" },
     status: { type: "string" },
     priority: { type: "string" },
@@ -167,18 +212,22 @@ const fail = (message: string): never => {
 
 function stateLine(s: FactoryState): string {
   const a = s.agent;
-  const rawModel = a.model.provider === "openrouter" ? a.model.model : `${a.model.provider}:${a.model.model}`;
+  const rawModel = qualifiedModelId(a.model.model, a.model.provider);
   const model = s.settings.models.showAsTiers ? tierLabel(a.model.grade) : rawModel;
   const status = a.status === "idle" ? "idle" : `${a.status}${a.activity ? `: ${a.activity}` : ""}`;
   const lines = [
-    `${s.name}  ${status}${a.queued ? `, ${a.queued} queued` : ""}`,
+    `${s.name}${s.settings.agentName ? ` (${s.settings.agentName})` : ""}  ${status}${a.queued ? `, ${a.queued} queued` : ""}`,
     `model      ${model}, thinking ${a.thinking}, context ${tokens(a.context.tokens)} of ${tokens(a.context.window)}`,
     `workspace  ${a.cwd}`,
     `spend      ${usd(s.spend.today)} today, ${usd(s.spend.total)} all time`,
     `tickets    ${s.tickets.length ? s.tickets.map((t) => `${t.id} [${t.status}]`).join(", ") : "none"}`,
     `macbook    ${s.deployTarget.host} (${s.deployTarget.reachable ? "online" : "offline"}, ${s.deployTarget.pendingCount} pending${s.deployTarget.lastDeployedCommit ? `, deployed ${s.deployTarget.lastDeployedCommit.slice(0, 7)}` : ""})`,
     `pages      ${s.pages.map((p) => p.id).join(", ") || "none"}${s.folders.length ? ` in ${s.folders.length} ${s.folders.length === 1 ? "folder" : "folders"}` : ""}`,
-    `cron       ${s.cron.map((j) => `${j.id} (${j.enabled ? `next ${until(j.nextRun)}` : "off"})`).join(", ") || "none"}`,
+    `cron       ${s.cron.map((j) => `${j.id}${j.kind === "job" ? " [job]" : ""} (${j.enabled ? `next ${until(j.nextRun)}` : "off"})`).join(", ") || "none"}`,
+    `jobs       ${s.jobs.map((j) => j.id).join(", ") || "none"}${s.jobRuns.some((r) => r.status === "running") ? `, ${s.jobRuns.filter((r) => r.status === "running").length} running` : ""}`,
+    `subagents  ${s.subagents.filter((x) => x.status === "running").length} running, ${s.subagents.length} recent`,
+    `prefs      ${s.preferences.length}, ${s.preferencesLoaded.ids.length} in context`,
+    `classifier ${s.classifier.backend}`,
     `tools      ${s.tools.filter((t) => t.enabled).length} on, ${s.tools.filter((t) => !t.enabled).length} off`,
   ];
   for (const w of s.warnings) lines.push(`warning    ${w}`);
@@ -242,12 +291,28 @@ function settingsPatch(pairs: string[]): SettingsPatch {
       patch.animations = { ...patch.animations, [id]: v !== "off" && v !== "false" };
     }
     else if (key === "animations.bar-pulse") patch.animations = { ...patch.animations, barPulse: v as Settings["animations"]["barPulse"] };
+    else if (key === "agent-name") patch.agentName = v;
+    else if (key.startsWith("subagents.")) {
+      const field = ({ model: "model", thinking: "thinking", "max-spend": "maxSpend", "max-minutes": "maxMinutes", "max-running": "maxRunning" } as const)[key.slice(10) as "model"];
+      if (!field) fail(`Unknown subagents setting ${key}. Use subagents.model, subagents.thinking, subagents.max-spend, subagents.max-minutes or subagents.max-running.`);
+      patch.subagents = { ...patch.subagents, [field]: field === "model" || field === "thinking" ? v : Number(v) } as SettingsPatch["subagents"];
+    } else if (key === "tool-summary.every") patch.toolSummary = { ...patch.toolSummary, every: Number(v) };
+    else if (key === "tool-summary.model") patch.toolSummary = { ...patch.toolSummary, model: v as Settings["toolSummary"]["model"] };
+    else if (key === "tool-summary.thinking") patch.toolSummary = { ...patch.toolSummary, thinking: v as Settings["toolSummary"]["thinking"] };
+    else if (key === "tool-summary.lines") patch.toolSummary = { ...patch.toolSummary, lines: Number(v) };
+    else if (key === "tool-summary.prompt") patch.toolSummary = { ...patch.toolSummary, prompt: v, custom: v.trim() !== "" };
+    else if (key === "tool-summary.custom") patch.toolSummary = { ...patch.toolSummary, custom: v === "true" || v === "on" };
+    else if (key === "pages.label") patch.pages = { ...patch.pages, label: v };
+    else if (key === "pages.folders") patch.pages = { ...patch.pages, folders: v === "true" || v === "on" };
+    else if (key === "brand.icon" || key === "brand.favicon")
+      // A value starting with @ is a file: brand.icon=@apps/web/public/icon.svg
+      patch.brand = { ...patch.brand, [key.slice(6)]: v.startsWith("@") ? readFileSync(v.slice(1), "utf8") : v };
     else if (key.startsWith("kanban.")) {
       const k = key.slice(7).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()) as keyof KanbanSettings;
       const val = k === "pushOnMerge" ? v !== "off" && v !== "false" : k === "probeIntervalSec" ? Number(v) : v;
       patch.kanban = { ...patch.kanban, [k]: val };
     }
-    else fail(`Unknown setting ${key}. Use theme, name, workspace, model, thinking, when-busy, tiers, thinking-display, compaction, hotkey.<action>, animations.<name>, animations.bar-pulse or kanban.<field>.`);
+    else fail(`Unknown setting ${key}. Use theme, name, workspace, model, thinking, when-busy, tiers, thinking-display, compaction, hotkey.<action>, animations.<name>, animations.bar-pulse, agent-name, subagents.<field>, tool-summary.<field> or kanban.<field>.`);
   }
   return patch;
 }
@@ -364,6 +429,35 @@ async function authLogin(provider: ModelProvider, device: boolean) {
 
 const html = () => (flags.file ? readFileSync(String(flags.file), "utf8") : str(flags.html));
 
+// fetch gives up on a response that takes over 300 seconds to start, so one request waits at most this long and longer
+// waits poll.
+const HELD_MS = 240_000;
+
+/** Read a running run or subagent every 2 seconds until it ends or the wait is up. */
+async function poll<T extends { status: string }>(value: T, until: number, read: () => Promise<T>): Promise<T> {
+  while (value.status === "running" && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 2000));
+    value = await read();
+  }
+  return value;
+}
+
+function runLines(run: JobRunInfo): string {
+  return [
+    `run ${run.id} of ${run.jobId} (${run.jobName})  ${run.status}  ${run.trigger}  ${usd(run.cost)}  ${duration((run.endedAt ?? Date.now()) - run.startedAt) || "0s"}${run.summary ? `\n  ${run.summary}` : ""}`,
+    ...run.steps.map((s) => `  ${s.status === "done" ? "+" : s.status === "failed" ? "x" : "~"} ${s.key} (${s.kind})${s.cost ? ` ${usd(s.cost)}` : ""}${s.subagentId ? ` ${s.subagentId}` : ""}${s.note ? `: ${clip(s.note, 140)}` : ""}`),
+    ...(run.error ? [`  error: ${run.error}`] : []),
+  ].join("\n");
+}
+
+function subagentLines(x: SubagentInfo & { budget?: string }): string {
+  return [
+    `${x.id} ${x.name}  ${x.status}${x.stopReason ? ` (${x.stopReason})` : ""}  ${tierLabel(x.model)}  ${x.budget ?? `${usd(x.spend)} of ${usd(x.maxSpend)}`}`,
+    `task: ${clip(x.prompt.replace(/\s+/g, " "), 300)}`,
+    ...(x.result ? [`answer:\n${x.result}`] : x.status === "running" ? ["still working: tsf subagents show " + x.id] : []),
+  ].join("\n");
+}
+
 async function main() {
   const [cmd = "help", sub, ...rest] = positionals;
   if (flags.help || cmd === "help") return console.log(HELP);
@@ -396,10 +490,16 @@ async function main() {
       }
       if (!content && !images.length) fail('Usage: tsf send "<message>" [--wait 120] [--image a.png,b.png]');
       const waitMs = flags.wait !== undefined ? Math.round(Number(flags.wait || 120) * 1000) : 0;
-      const result = await api.call<SendResult>("send", {
-        body: { content, mode: flags.steer ? "steer" : undefined, pageId: str(flags.page), images: images.length ? images : undefined, requestId: newRequestId(), waitMs },
-        timeoutMs: waitMs + 30_000,
-      });
+      // The same request id never sends twice, so a long wait repeats the request in held slices until the answer.
+      const requestId = newRequestId();
+      const until = Date.now() + waitMs;
+      const ask = (ms: number) =>
+        api.call<SendResult>("send", {
+          body: { content, mode: flags.steer ? "steer" : undefined, pageId: str(flags.page), images: images.length ? images : undefined, requestId, waitMs: ms },
+          timeoutMs: ms + 30_000,
+        });
+      let result = await ask(Math.min(waitMs, HELD_MS));
+      while ((result.status === "pending" || result.status === "queued") && Date.now() < until) result = await ask(Math.min(until - Date.now(), HELD_MS));
       return out(result, () =>
         result.status === "done"
           ? (result.answer?.text ?? "")
@@ -445,20 +545,18 @@ async function main() {
     case "cron": {
       if (!sub || sub === "list") {
         const jobs = await api.call<CronStatus[]>("cronList");
-        return out(jobs, () =>
-          jobs.length
-            ? jobs
-                .map((j) => `${j.id}  ${j.enabled ? "on " : "off"}  ${j.schedule}  (${j.description}${j.enabled ? `, next ${until(j.nextRun)}` : ""})\n    ${clip(j.prompt, 160)}`)
-                .join("\n")
-            : "No cron jobs.",
-        );
+        const line = (j: CronStatus) =>
+          `${j.id}  ${j.enabled ? "on " : "off"}  ${j.schedule}  (${j.description}${j.enabled ? `, next ${until(j.nextRun)}` : ""}${j.suggested ? ", suggested by its job" : ""})\n    ${j.job ? `job ${j.job}${j.jobInfo ? `: ${clip(j.jobInfo.description, 140)}` : ""}` : clip(j.prompt, 160)}${j.error ? `\n    error: ${j.error}` : ""}`;
+        const prompts = jobs.filter((j) => j.kind === "prompt");
+        const cronJobs = jobs.filter((j) => j.kind === "job");
+        return out(jobs, () => [`Cron prompts${prompts.length ? "" : ": none"}`, ...prompts.map(line), "", `Cron jobs${cronJobs.length ? "" : ": none"}`, ...cronJobs.map(line)].join("\n"));
       }
       const id = rest[0];
       if (sub === "add") {
         const job = await api.call<CronJob>("cronCreate", {
-          body: { id: str(flags.id), name: str(flags.name), schedule: str(flags.schedule), prompt: str(flags.prompt), enabled: !flags.off },
+          body: { id: str(flags.id), name: str(flags.name), schedule: str(flags.schedule), prompt: str(flags.prompt), job: str(flags.job), enabled: !flags.off },
         });
-        return out(job, () => `Created ${job.id}: ${job.schedule}, ${job.enabled ? "on" : "off"}.`);
+        return out(job, () => `Created cron ${job.job ? `job ${job.id} running ${job.job}` : `prompt ${job.id}`}: ${job.schedule}, ${job.enabled ? "on" : "off"}.`);
       }
       if (!id) fail(`Usage: tsf cron ${sub} <id>`);
       if (sub === "update") {
@@ -470,9 +568,11 @@ async function main() {
       }
       if (sub === "run") {
         const waitMs = flags.wait !== undefined ? Math.round(Number(flags.wait || 120) * 1000) : 0;
-        const r = await api.call<Partial<SendResult> & { submissionId: number }>("cronRun", { params: { id }, body: { waitMs }, timeoutMs: waitMs + 30_000 });
+        const r = await api.call<Partial<SendResult> & { submissionId: number; jobRunId?: number; run?: JobRunInfo }>("cronRun", { params: { id }, body: { waitMs }, timeoutMs: waitMs + 30_000 });
         return out(r, () =>
-          r.status === "done"
+          r.run
+            ? runLines(r.run)
+            : r.status === "done"
             ? (r.answer?.text ?? "")
             : r.status === "unanswered"
               ? `Unanswered: ${r.reason}`
@@ -484,6 +584,162 @@ async function main() {
         return console.log(`Deleted ${id}.`);
       }
       return fail(`Unknown cron command ${sub}`);
+    }
+    case "components": {
+      if (!sub || sub === "list") {
+        const list = await api.call<PageComponent[]>("componentList");
+        return out(list, () => list.map((c) => `${c.name.padEnd(22)} ${c.builtIn ? "built in" : "stashed "}  ${c.description}`).join("\n") || "The stash is empty.");
+      }
+      const name = rest[0] ?? fail(`Usage: tsf components ${sub} <name>`);
+      if (sub === "show") {
+        const c = (await api.call<PageComponent[]>("componentList")).find((x) => x.name === name) ?? fail(`No component ${name}`);
+        return out(c, () => `${c.name}: ${c.description}\n\n${c.html}`);
+      }
+      if (sub === "rm") {
+        await api.call("componentDelete", { params: { name } });
+        return console.log(`Deleted ${name}.`);
+      }
+      return fail(`Unknown components command ${sub}`);
+    }
+    case "jobs": {
+      if (!sub || sub === "list") {
+        const jobs = await api.call<JobInfo[]>("jobList");
+        const runs = await api.call<JobRunInfo[]>("jobRuns", { query: { limit: 50 } });
+        return out({ jobs, runs }, () =>
+          jobs.length
+            ? jobs
+                .map((j) => {
+                  const last = runs.find((r) => r.jobId === j.id);
+                  return `${j.id}  ${j.name}${j.schedule ? `  suggests ${j.schedule}` : ""}${j.error ? `  does not load: ${j.error}` : ""}\n    ${clip(j.description, 160)}${last ? `\n    last run ${last.id} ${last.status} ${ago(last.startedAt)} ${usd(last.cost)}${last.summary ? `: ${clip(last.summary, 100)}` : ""}` : ""}`;
+                })
+                .join("\n")
+            : "No jobs. A job is a file in .tsf/apps/tsf-server/jobs/.",
+        );
+      }
+      if (sub === "run") {
+        const id = rest[0] ?? fail("Usage: tsf jobs run <job id> [--input '{...}'] [--wait 300]");
+        const waitMs = flags.wait !== undefined ? Math.round(Number(flags.wait || 300) * 1000) : 0;
+        const input = flags.input ? JSON.parse(String(flags.input)) : undefined;
+        const until = Date.now() + waitMs;
+        const first = Math.min(waitMs, HELD_MS);
+        let run = await api.call<JobRunInfo>("jobRun", { params: { id }, body: { input, waitMs: first, requestId: newRequestId() }, timeoutMs: first + 30_000 });
+        run = await poll(run, until, () => api.call<JobRunInfo>("jobRunGet", { params: { id: run.id } }));
+        return out(run, () => (run.status === "running" && !waitMs ? `Started run ${run.id}. Follow it with: tsf jobs show ${run.id}` : runLines(run)));
+      }
+      if (sub === "runs") {
+        const runs = await api.call<JobRunInfo[]>("jobRuns", { query: { job: str(flags.job), limit: 20 } });
+        return out(runs, () => runs.map((r) => `${String(r.id).padStart(4)}  ${r.jobId.padEnd(16)} ${r.status.padEnd(8)} ${r.trigger.padEnd(6)} ${ago(r.startedAt).padEnd(9)} ${usd(r.cost).padStart(8)}  ${clip(r.summary ?? r.error ?? "", 70)}`).join("\n") || "No job runs.");
+      }
+      const runId = rest[0] ?? fail(`Usage: tsf jobs ${sub} <run id>`);
+      if (sub === "show") {
+        const run = await api.call<JobRunInfo>("jobRunGet", { params: { id: runId } });
+        return out(run, () => runLines(run));
+      }
+      if (sub === "stop") {
+        const run = await api.call<JobRunInfo>("jobRunStop", { params: { id: runId } });
+        return out(run, () => runLines(run));
+      }
+      return fail(`Unknown jobs command ${sub}`);
+    }
+    case "subagents": {
+      if (!sub || sub === "list") {
+        const list = await api.call<SubagentInfo[]>("subagentList");
+        return out(list, () => list.map((x) => `${x.id.padEnd(6)} ${x.status.padEnd(8)} ${tierLabel(x.model).padEnd(14)} ${usd(x.spend).padStart(8)} of ${usd(x.maxSpend)}  ${ago(x.startedAt).padEnd(9)} ${x.name}`).join("\n") || "No subagents.");
+      }
+      if (sub === "run") {
+        const waitMs = flags.wait !== undefined ? Math.round(Number(flags.wait || 300) * 1000) : 0;
+        const list = (v: unknown) => (typeof v === "string" && v ? v.split(",").map((s) => s.trim()).filter(Boolean) : undefined);
+        const until = Date.now() + waitMs;
+        const info = await api.call<SubagentInfo>("subagentRun", {
+          body: {
+            name: str(flags.name),
+            prompt: str(flags.prompt),
+            systemPrompt: str(flags.system),
+            model: str(flags.model),
+            extensions: list(flags.extensions),
+            tools: list(flags.tools),
+            maxSpend: flags["max-spend"] !== undefined ? Number(flags["max-spend"]) : undefined,
+            maxMinutes: flags.minutes !== undefined ? Number(flags.minutes) : undefined,
+            waitMs: Math.min(waitMs, HELD_MS),
+            requestId: newRequestId(),
+          },
+          timeoutMs: Math.min(waitMs, HELD_MS) + 30_000,
+        });
+        const done = await poll(info, until, () => api.call<SubagentInfo>("subagentGet", { params: { id: info.id } }));
+        return out(done, () => subagentLines(done));
+      }
+      const id = rest[0] ?? fail(`Usage: tsf subagents ${sub} <id>`);
+      if (sub === "show") {
+        const info = await api.call<SubagentInfo & { budget: string; items: TranscriptItem[] }>("subagentGet", { params: { id } });
+        return out(info, () => subagentLines(info));
+      }
+      if (sub === "stop") {
+        const info = await api.call<SubagentInfo>("subagentStop", { params: { id } });
+        return out(info, () => subagentLines(info));
+      }
+      return fail(`Unknown subagents command ${sub}`);
+    }
+    case "prefs": {
+      const state = await api.call<FactoryState>("state");
+      if (!sub || sub === "list") {
+        const loaded = new Set(state.preferencesLoaded.ids);
+        return out(state.preferences, () =>
+          state.preferences
+            .map((p) => `${p.id.padEnd(8)} ${weightLabel(p.weight).padEnd(4)} ${p.load === "lazy" ? `lazy (when ${p.condition})` : "eager"}  ${loaded.has(p.id) ? "in context" : "next context"}  ${p.source}${p.page ? ` in ${p.page.title}` : ""}\n    ${p.text}`)
+            .join("\n") || "No preferences.",
+        );
+      }
+      if (sub === "add") {
+        const p = await api.call<Preference>("preferenceCreate", {
+          body: { text: str(flags.text), weight: Number(flags.weight ?? 1), load: flags.lazy ? "lazy" : "eager", condition: str(flags.when) },
+        });
+        return out(p, () => `Saved ${p.id} ${weightLabel(p.weight)} ${p.load}. It loads into the agent's context at the next context; tsf prefs load does it now.`);
+      }
+      if (sub === "rate") {
+        // The thumbs in a page, from the terminal: tsf prefs rate <page id> "<what it's>" <weight -3 to 3, 0 clears>
+        const [pageId, text, weight] = rest;
+        if (!pageId || !text || weight === undefined) fail('Usage: tsf prefs rate <page id> "<what it is>" <-3 to 3>');
+        const r = await api.call<{ preference: Preference | null }>("preferenceRate", { body: { pageId, text, weight: Number(weight) } });
+        return out(r, () => (r.preference ? `Rated ${weightLabel(r.preference.weight)}: ${r.preference.text} (${r.preference.id})` : `Cleared the rating: ${text}`));
+      }
+      if (sub === "load") {
+        const r = await api.call<{ eager: number; lazy: number }>("preferenceLoad");
+        return out(r, () => `Loaded ${r.eager} eager and ${r.lazy} lazy preferences into the agent's context.`);
+      }
+      const id = rest[0] ?? fail(`Usage: tsf prefs ${sub} <id>`);
+      if (sub === "update") {
+        const p = await api.call<Preference>("preferenceUpdate", { params: { id }, body: { text: str(flags.text), weight: flags.weight !== undefined ? Number(flags.weight) : undefined } });
+        return out(p, () => `Updated ${p.id}: ${weightLabel(p.weight)} ${p.text}`);
+      }
+      if (sub === "rm") {
+        await api.call("preferenceDelete", { params: { id } });
+        return console.log(`Deleted ${id}.`);
+      }
+      return fail(`Unknown prefs command ${sub}`);
+    }
+    case "classify": {
+      const raw = str(flags.state) ?? "";
+      let state: unknown = raw;
+      try {
+        state = JSON.parse(raw);
+      } catch {}
+      const questions = ((flags.question as string[] | undefined) ?? []).map((q) => {
+        const [id, type, instructions, extra] = q.split(":");
+        if (!id || !instructions || !["noul", "choice", "score"].includes(type)) fail(`A question is "id:noul|choice|score:instructions[:options]", got "${q}"`);
+        if (type === "choice") return { id, type, instructions, options: Object.fromEntries((extra ?? "").split(",").map((o) => o.split("="))) };
+        if (type === "score") return { id, type, instructions, levels: (extra ?? "").split(",") };
+        return { id, type, instructions };
+      });
+      if (!questions.length) fail('Usage: tsf classify --state "<json or text>" --question "id:noul:Is it an incident?"');
+      const r = await api.call<{ answers: Record<string, { type: string; noul?: number; choice?: string; score?: number; confidence?: number }>; cost: number; model: string; ms: number }>("classify", {
+        body: { state: { state }, questions, caller: "cli" },
+      });
+      return out(r, () =>
+        [
+          ...Object.entries(r.answers).map(([id, a]) => (a.type === "noul" ? `${id}: ${a.noul?.toFixed(2)}` : a.type === "choice" ? `${id}: ${a.choice} (confidence ${a.confidence?.toFixed(2)})` : `${id}: ${a.score?.toFixed(2)} (confidence ${a.confidence?.toFixed(2)})`)),
+          `${r.model}, ${r.ms}ms, ${usd(r.cost)}`,
+        ].join("\n"),
+      );
     }
     case "pages": {
       if (!sub || sub === "list") {
@@ -599,17 +855,35 @@ async function main() {
         const auth = await api.call<AuthState>("authStatus");
         return out(auth, () =>
           auth.providers
-            .map((p) => `${p.id.padEnd(14)} ${p.configured ? `connected (${p.source ?? p.authType})` : "not connected"}`)
+            .map((p) => {
+              const model = p.configured ? `connected (${p.source ?? p.authType})` : "not connected";
+              const count = p.models?.length ? `, ${p.models.length} model${p.models.length === 1 ? "" : "s"}` : "";
+              const status = p.status ? `  [${p.status}: ${p.reason ?? ""}]` : "";
+              return `${p.id.padEnd(14)} ${model}${count}${status}`;
+            })
             .join("\n"),
         );
       }
       const provider = (rest[0] ?? (sub === "refresh" ? "antigravity" : "openai-codex")) as ModelProvider;
       if (sub === "login") return authLogin(provider, !!flags.device);
+      if (sub === "test") {
+        const id = rest[0] ?? fail("Usage: tsf auth test <provider>");
+        const result = await api.call<ProviderTestResult>("authTest", { params: { provider: id }, timeoutMs: 60_000 });
+        if (result.status === "unauthorized" && /No API key/.test(result.reason)) {
+          out(result, () => `${id} cannot be tested: ${result.reason}`);
+        } else {
+          out(result, () => `${id} ${result.ok ? "ok" : result.status}${result.model ? ` (${result.model})` : ""}: ${result.reason}`);
+        }
+        // Non-zero so scripts can gate on `tsf auth test`.
+        return process.exit(result.ok ? 0 : 1);
+      }
       if (sub === "refresh") {
         const auth = await api.call<AuthState>("authRefresh", { params: { provider }, timeoutMs: 30_000 });
         return out(auth, () => {
-          const models = auth.providers.find((p) => p.id === provider)?.models ?? [];
-          return `Refreshed ${provider} models (${models.length}): ${models.map((m) => m.id).join(", ")}`;
+          const entry = auth.providers.find((p) => p.id === provider);
+          const models = entry?.models ?? [];
+          const status = entry?.status ? ` [${entry.status}${entry.reason ? `: ${entry.reason}` : ""}]` : "";
+          return `Refreshed ${provider} models (${models.length})${status}${models.length ? `: ${models.map((m) => m.id).join(", ")}` : ""}`;
         });
       }
       if (sub === "logout") {
@@ -617,7 +891,7 @@ async function main() {
         return out(auth, () => `Signed out of ${provider}.`);
       }
       return fail(
-        `Unknown auth command ${sub}. Use: tsf auth [status | login [openai-codex|antigravity] [--device] | refresh [antigravity] | logout [openai-codex|antigravity]]`,
+        `Unknown auth command ${sub}. Use: tsf auth [status | login [openai-codex|antigravity] [--device] | refresh [antigravity|<relay id>] | test <provider> | logout [openai-codex|antigravity]]`,
       );
     }
     case "tools":

@@ -1,6 +1,6 @@
 # Specialize: a list of items, end to end
 
-The smallest correct wiring for a Running Factory's own list: a table in `tsf.sqlite`, a store that streams its changes, two routes, a field in the factory state, the client's copy and a list component. Rename "item" to the thing your factory works on (ticket, signal, run) and grow it from here. [init.md](../../cookbooks/init.md) phase 2 says when to use each piece.
+The smallest correct wiring for a Running Factory's own list: a table in `tsf.sqlite`, a store that streams its changes, two routes, a field in the factory state, the client's copy and a list component. Rename "item" to the thing your factory works on (ticket, signal, run) and grow it from here. [configure.md](../../cookbooks/configure.md) step 2 says when to use each piece.
 
 Every path below is relative to `.tsf/apps/`. Paste in this order: shared first, so the server and the client compile against it.
 

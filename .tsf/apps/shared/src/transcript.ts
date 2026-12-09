@@ -31,11 +31,17 @@ export type AssistantBlockView =
 
 /** Where a user turn came from when it was not typed in the chat. */
 export interface InputSource {
-  type: "cron" | "page" | "answer";
-  /** The cron job's name, the page's title, or the ticket's title. */
+  /** cron: a cron prompt. page: a page button. subagent: a subagent's task, or its answer coming back. job: a job step
+   * handing work to the agent. answer: a human gate answer on a ticket. */
+  type: "cron" | "page" | "subagent" | "job" | "answer";
+  /** The cron job's name, the page's title, the subagent's name, the job's name, or the ticket's title. */
   label: string;
   id: string;
 }
+
+/** The label a source shows with: "Cron Morning pulse", "Subagent Funnel analyst". */
+export const sourceLabel = (source: InputSource): string =>
+  `${{ cron: "Cron", page: "Page", subagent: "Subagent", job: "Job", answer: "Answer" }[source.type]} ${source.label}`;
 
 export type TranscriptItem =
   | { kind: "user"; id: number; text: string; source?: InputSource; images?: string[] }
@@ -75,12 +81,16 @@ export function assistantError(message: WireAssistantMessage): string | undefine
   return undefined;
 }
 
-/** Input entries TSF writes with their own kind: a cron run, a button in a page, or a human gate answer. */
+/** Input entries TSF writes with their own kind: a cron run, a button in a page, a human gate answer, a subagent's task or report, a job step. */
 export function inputSource(entry: WireEntry): InputSource | undefined {
-  const content = (entry.data ?? {}) as { jobId?: string; name?: string; pageId?: string; ticketId?: string; title?: string };
-  if (entry.kind === "tsf.cron") return { type: "cron", label: content.name ?? content.jobId ?? "cron", id: content.jobId ?? "" };
-  if (entry.kind === "tsf.page") return { type: "page", label: content.title ?? content.pageId ?? "page", id: content.pageId ?? "" };
-  if (entry.kind === "tsf.answer") return { type: "answer", label: content.title ?? content.ticketId ?? "answer", id: content.ticketId ?? "" };
+  const data = (entry.data ?? {}) as { jobId?: string; name?: string; pageId?: string; ticketId?: string; title?: string; subagentId?: string; runId?: number };
+  if (entry.kind === "tsf.cron") return { type: "cron", label: data.name ?? data.jobId ?? "cron", id: data.jobId ?? "" };
+  if (entry.kind === "tsf.page") return { type: "page", label: data.title ?? data.pageId ?? "page", id: data.pageId ?? "" };
+  if (entry.kind === "tsf.answer") return { type: "answer", label: data.title ?? data.ticketId ?? "answer", id: data.ticketId ?? "" };
+  if (entry.kind === "tsf.subagent" || entry.kind === "tsf.subagent-report")
+    return { type: "subagent", label: data.name ?? data.subagentId ?? "subagent", id: data.subagentId ?? "" };
+  if (entry.kind === "tsf.subagent-last-turn") return { type: "subagent", label: "Time is up", id: data.subagentId ?? "" };
+  if (entry.kind === "tsf.job" || entry.kind === "tsf.job-report") return { type: "job", label: data.name ?? data.jobId ?? "job", id: String(data.runId ?? data.jobId ?? "") };
   return undefined;
 }
 
@@ -184,24 +194,21 @@ export function toTranscript(
 export function toMarkdown(items: readonly TranscriptItem[]): string {
   const out: string[] = [];
   for (const item of items) {
-    if (item.kind === "user") {
-      const srcLabel = item.source
-        ? `${item.source.type === "cron" ? "Cron" : item.source.type === "answer" ? "Answer" : "Page"}: ${item.source.label}`
-        : "You";
+    if (item.kind === "user")
       out.push(
-        `### ${srcLabel} (#${item.id})\n\n${item.text}` +
+        `### ${item.source ? sourceLabel(item.source).replace(" ", ": ") : "You"} (#${item.id})\n\n${item.text}` +
           (item.images ?? []).map((url) => `\n\n![image](${url})`).join(""),
       );
-    } else if (item.kind === "assistant") {
-      const chunks = item.blocks.map((block) =>
+    else if (item.kind === "assistant") {
+      const parts = item.blocks.map((block) =>
         block.type === "text"
           ? block.text
           : block.type === "thinking"
             ? `> thinking: ${block.text.replaceAll("\n", " ").slice(0, 400)}`
             : `- \`${block.call.name}\` ${block.call.status}${block.call.result ? `\n\n\`\`\`\n${block.call.result.slice(0, 2000)}\n\`\`\`` : ""}`,
       );
-      if (item.error) chunks.push(`> ${item.error}`);
-      out.push(`### Agent (${item.id === "live" ? "working" : `#${item.id}`})\n\n${chunks.join("\n\n")}`);
+      if (item.error) parts.push(`> ${item.error}`);
+      out.push(`### Agent (${item.id === "live" ? "working" : `#${item.id}`})\n\n${parts.join("\n\n")}`);
     } else if (item.kind === "tool") out.push(`- \`${item.call.name}\` ${item.call.status}`);
     else out.push(`_${item.text}_`);
   }
@@ -232,8 +239,8 @@ export function contextTokens(entries: readonly WireEntry[]): number {
 }
 
 export function sumCost(state?: WireUsageState): number {
-  let n = 0;
-  for (const u of Object.values(state?.models ?? {})) n += u.cost?.total ?? 0;
-  for (const u of Object.values(state?.tools ?? {})) n += u.cost?.total ?? 0;
-  return n;
+  let total = 0;
+  for (const u of Object.values(state?.models ?? {})) total += u.cost?.total ?? 0;
+  for (const u of Object.values(state?.tools ?? {})) total += u.cost?.total ?? 0;
+  return total;
 }

@@ -5,7 +5,7 @@ import type { FactoryDeps } from "../../../src/factory/deps.ts";
 
 const ACTIONS = ["focus", "unfocus", "mode", "layout", "toast", "settings"] as const;
 const PANELS = ["list", "page", "agent"] as const;
-const TABS = ["agent", "kanban", "context", "cron", "traces", "models", "tools", "prompt", "extensions", "theme", "animations", "navBars", "hotkeys"] as const;
+const TABS = ["agent", "kanban", "context", "cron", "jobs", "subagents", "preferences", "toolSummary", "traces", "models", "tools", "prompt", "extensions", "theme", "animations", "navBars", "hotkeys"] as const;
 
 export function uiTool(deps: FactoryDeps) {
   return defineAppTool({

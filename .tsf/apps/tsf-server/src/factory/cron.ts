@@ -1,15 +1,28 @@
-// Cron: scheduled prompts. Each job is a schedule plus the user prompt the agent gets on every run. Jobs live in
-// settings.json; run history lives in tsf.sqlite. A tick every 10 s sends whatever came due since the last tick, once:
-// the run row is unique per (job, scheduled time) and the send carries a request id built from the same pair, so a
-// restart or a retry never runs a job twice. Runs missed while the server was down are skipped, not replayed.
+// Cron: work on a schedule, in two kinds. A cron prompt is a schedule plus the user prompt the agent gets on every run:
+// quick, free form agent work. A cron job is a schedule plus a durable job (apps/tsf-server/jobs/<id>.ts): code based
+// work that calls the classifier, subagents or the agent only where it needs them. Entries live in settings.json; run
+// history lives in tsf.sqlite. A job file that suggests a schedule shows as a cron job, off, until someone turns it on.
+// A tick every 10 s fires whatever came due since the last tick, once: the run row is unique per (entry, scheduled
+// time) and the send carries a request id built from the same pair, so a restart or a retry never runs anything twice.
+// Runs missed while the server was down are skipped, not replayed.
 import type { DatabaseSync } from "node:sqlite";
 import { Cron } from "croner";
-import { describeCron, slug, type CronJob, type CronStatus } from "@tsf/shared";
+import { cronKind, describeCron, slug, type CronJob, type CronStatus, type JobInfo } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
 import type { Bus } from "./bus.ts";
 import { cronError, SettingsError, validateJob, type SettingsStore } from "./settings.ts";
 
 export type CronSender = (job: CronJob, scheduledFor: number, requestId: string) => Promise<{ submissionId: number; queued: boolean }>;
+/** Starts a cron job's durable job and returns its run id. */
+export type CronJobRunner = (job: CronJob, requestId: string) => { runId: number };
+/** What the cron service knows about job files. */
+export interface JobCatalog {
+  list(): JobInfo[];
+  get(id: string): JobInfo | undefined;
+}
+
+/** What a fire did: a cron prompt's submission, or a cron job's run. */
+export type CronFired = { submissionId: number; queued: boolean; jobRunId?: number };
 
 const TICK_MS = 10_000;
 
@@ -19,6 +32,8 @@ export class CronService {
   private readonly bus: Bus;
   private readonly log: LoggerLike;
   private send?: CronSender;
+  private runJob?: CronJobRunner;
+  private jobs: JobCatalog = { list: () => [], get: () => undefined };
   private timer?: ReturnType<typeof setTimeout>;
   private cursor = Date.now();
 
@@ -29,17 +44,39 @@ export class CronService {
     this.log = log;
   }
 
+  /** Where job files come from (the job service). */
+  setJobs(jobs: JobCatalog): void {
+    this.jobs = jobs;
+  }
+
+  /** Job files that suggest a schedule and have no cron entry yet: shown as cron jobs, off. */
+  private suggested(): CronJob[] {
+    const entries = this.settings.get().cron;
+    return this.jobs
+      .list()
+      .filter((j) => j.schedule && !j.error && !entries.some((e) => e.job === j.id))
+      .map((j) => ({ id: entries.some((e) => e.id === j.id) ? `${j.id}-job` : j.id, name: j.name, schedule: j.schedule!, prompt: "", job: j.id, enabled: false }));
+  }
+
   list(): CronStatus[] {
-    return this.settings.get().cron.map((job) => {
-      const error = cronError(job.schedule);
-      const last = this.db.prepare("SELECT at, status, error FROM cron_runs WHERE job_id = ? ORDER BY id DESC LIMIT 1").get(job.id) as
-        | { at: number; status: "sent" | "queued" | "failed"; error: string | null }
+    const suggested = new Set(this.suggested().map((j) => j.id));
+    return [...this.settings.get().cron, ...this.suggested()].map((job) => {
+      const kind = cronKind(job);
+      const info = job.job ? this.jobs.get(job.job) : undefined;
+      const error =
+        cronError(job.schedule) ??
+        (job.job && !info ? `No job "${job.job}" in jobs/. Jobs: ${this.jobs.list().map((j) => j.id).join(", ") || "none"}.` : info?.error ? `Job ${job.job} does not load: ${info.error}` : undefined);
+      const last = this.db.prepare("SELECT at, status, error, job_run_id FROM cron_runs WHERE job_id = ? ORDER BY id DESC LIMIT 1").get(job.id) as
+        | { at: number; status: "sent" | "queued" | "failed"; error: string | null; job_run_id: number | null }
         | undefined;
       return {
         ...job,
+        kind,
         description: describeCron(job.schedule),
+        ...(info ? { jobInfo: { name: info.name, description: info.description } } : {}),
+        ...(suggested.has(job.id) ? { suggested: true } : {}),
         ...(job.enabled && !error ? { nextRun: new Cron(job.schedule, { paused: true }).nextRun()?.getTime() } : {}),
-        ...(last ? { lastRun: { at: last.at, status: last.status, ...(last.error ? { error: last.error } : {}) } } : {}),
+        ...(last ? { lastRun: { at: last.at, status: last.status, ...(last.error ? { error: last.error } : {}), ...(last.job_run_id ? { jobRunId: last.job_run_id } : {}) } } : {}),
         ...(this.skips.has(job.id) ? { skipped: { ...this.skips.get(job.id)! } } : {}),
         ...(error ? { error } : {}),
       };
@@ -47,15 +84,17 @@ export class CronService {
   }
 
   get(id: string): CronJob | undefined {
-    return this.settings.get().cron.find((j) => j.id === id);
+    return this.settings.get().cron.find((j) => j.id === id) ?? this.suggested().find((j) => j.id === id);
   }
 
-  create(input: Omit<CronJob, "id" | "enabled"> & { id?: string; enabled?: boolean }): CronJob {
+  create(input: Omit<CronJob, "id" | "enabled" | "prompt"> & { id?: string; enabled?: boolean; prompt?: string }): CronJob {
     const jobs = this.settings.get().cron;
     const id = slug(input.id || input.name || "");
-    if (!id) throw new SettingsError("A cron job needs a name.");
-    if (jobs.some((j) => j.id === id)) throw new SettingsError(`A cron job "${id}" already exists. Update it, or pick another name.`);
-    const job = validateJob({ ...input, id, enabled: input.enabled !== false });
+    if (!id) throw new SettingsError("A cron entry needs a name.");
+    if (jobs.some((j) => j.id === id)) throw new SettingsError(`A cron entry "${id}" already exists. Update it, or pick another name.`);
+    if (input.job && !this.jobs.get(input.job))
+      throw new SettingsError(`No job "${input.job}" in jobs/. Jobs: ${this.jobs.list().map((j) => j.id).join(", ") || "none"}.`);
+    const job = validateJob({ ...input, prompt: input.prompt ?? "", id, enabled: input.enabled !== false });
     this.settings.setCron([...jobs, job]);
     this.log.info("cron.created", { id, schedule: job.schedule, enabled: job.enabled });
     return job;
@@ -63,27 +102,30 @@ export class CronService {
 
   update(id: string, change: Partial<Omit<CronJob, "id">>): CronJob {
     const jobs = this.settings.get().cron;
-    const current = jobs.find((j) => j.id === id);
-    if (!current) throw new SettingsError(`No cron job "${id}". Jobs: ${jobs.map((j) => j.id).join(", ") || "none"}.`);
+    const suggestion = this.suggested().find((j) => j.id === id);
+    const current = jobs.find((j) => j.id === id) ?? suggestion;
+    if (!current) throw new SettingsError(`No cron entry "${id}". Entries: ${this.list().map((j) => j.id).join(", ") || "none"}.`);
     const job = validateJob({ ...current, ...Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined)), id });
-    this.settings.setCron(jobs.map((j) => (j.id === id ? job : j)));
+    // A job file's suggestion lands in settings.json the first time anyone changes it.
+    this.settings.setCron(suggestion ? [...jobs, job] : jobs.map((j) => (j.id === id ? job : j)));
     this.log.info("cron.updated", { id, enabled: job.enabled, schedule: job.schedule });
     return job;
   }
 
   delete(id: string): void {
     const jobs = this.settings.get().cron;
-    if (!jobs.some((j) => j.id === id)) throw new SettingsError(`No cron job "${id}".`);
+    if (this.suggested().some((j) => j.id === id)) throw new SettingsError(`"${id}" is the schedule its job file suggests; it is off and nothing to delete. Remove schedule from the job file to hide it.`);
+    if (!jobs.some((j) => j.id === id)) throw new SettingsError(`No cron entry "${id}".`);
     this.settings.setCron(jobs.filter((j) => j.id !== id));
     this.log.info("cron.deleted", { id });
   }
 
-  /** Run a job now, whatever its schedule says and even when it is off. */
-  async run(id: string): Promise<{ submissionId: number; queued: boolean }> {
+  /** Run an entry now, whatever its schedule says and even when it is off. */
+  async run(id: string): Promise<CronFired> {
     const job = this.get(id);
-    if (!job) throw new SettingsError(`No cron job "${id}".`);
-    const ts = Date.now();
-    return this.fire(job, ts, `cron:${id}:manual:${ts}`);
+    if (!job) throw new SettingsError(`No cron entry "${id}".`);
+    const now = Date.now();
+    return this.fire(job, now, `cron:${id}:manual:${now}`);
   }
 
   /** Asked before a scheduled job fires: a reason skips it (manual runs always go). A Running Factory uses it to fire
@@ -96,8 +138,9 @@ export class CronService {
     this.gate = gate;
   }
 
-  start(send: CronSender): void {
+  start(send: CronSender, runJob?: CronJobRunner): void {
     this.send = send;
+    this.runJob = runJob;
     this.cursor = Date.now();
     const loop = () => {
       this.timer = setTimeout(() => {
@@ -119,7 +162,7 @@ export class CronService {
       if (!job.enabled || cronError(job.schedule)) continue;
       const cron = new Cron(job.schedule, { paused: true });
       let due: number | undefined;
-      for (let at = cron.nextRun(new Date(since)), num = 0; at && at.getTime() <= now && num < 1000; at = cron.nextRun(at), num++) due = at.getTime();
+      for (let at = cron.nextRun(new Date(since)), n = 0; at && at.getTime() <= now && n < 1000; at = cron.nextRun(at), n++) due = at.getTime();
       if (due === undefined) continue;
       const skip = this.gate(job);
       if (skip) {
@@ -132,27 +175,38 @@ export class CronService {
     }
   }
 
-  private async fire(job: CronJob, scheduledFor: number, requestId: string): Promise<{ submissionId: number; queued: boolean }> {
+  private async fire(job: CronJob, scheduledFor: number, requestId: string): Promise<CronFired> {
     if (!this.send) throw new Error("Cron is not started");
     const inserted = this.db
       .prepare("INSERT OR IGNORE INTO cron_runs (job_id, scheduled_for, at, status) VALUES (?, ?, ?, 'sent')")
       .run(job.id, scheduledFor, Date.now());
     if (!inserted.changes) {
-      const row = this.db.prepare("SELECT submission_id FROM cron_runs WHERE job_id = ? AND scheduled_for = ?").get(job.id, scheduledFor) as { submission_id: number | null };
-      return { submissionId: row.submission_id ?? 0, queued: false };
+      const row = this.db.prepare("SELECT submission_id, job_run_id FROM cron_runs WHERE job_id = ? AND scheduled_for = ?").get(job.id, scheduledFor) as {
+        submission_id: number | null;
+        job_run_id: number | null;
+      };
+      return { submissionId: row.submission_id ?? 0, queued: false, ...(row.job_run_id ? { jobRunId: row.job_run_id } : {}) };
     }
     try {
-      const res = await this.send(job, scheduledFor, requestId);
+      if (job.job) {
+        if (!this.runJob) throw new Error("Cron jobs need the job service");
+        const { runId } = this.runJob(job, requestId);
+        this.skips.delete(job.id);
+        this.db.prepare("UPDATE cron_runs SET status = 'sent', job_run_id = ? WHERE job_id = ? AND scheduled_for = ?").run(runId, job.id, scheduledFor);
+        this.log.info("cron.fired", { id: job.id, job: job.job, runId, scheduledFor: new Date(scheduledFor).toISOString() });
+        return { submissionId: 0, queued: false, jobRunId: runId };
+      }
+      const result = await this.send(job, scheduledFor, requestId);
       this.skips.delete(job.id);
       this.db
         .prepare("UPDATE cron_runs SET status = ?, submission_id = ? WHERE job_id = ? AND scheduled_for = ?")
-        .run(res.queued ? "queued" : "sent", res.submissionId, job.id, scheduledFor);
-      this.log.info("cron.fired", { id: job.id, scheduledFor: new Date(scheduledFor).toISOString(), queued: res.queued });
-      return res;
-    } catch (err) {
-      this.db.prepare("UPDATE cron_runs SET status = 'failed', error = ? WHERE job_id = ? AND scheduled_for = ?").run(String(err), job.id, scheduledFor);
-      this.log.error("cron.failed", { id: job.id, error: String(err) });
-      throw err;
+        .run(result.queued ? "queued" : "sent", result.submissionId, job.id, scheduledFor);
+      this.log.info("cron.fired", { id: job.id, scheduledFor: new Date(scheduledFor).toISOString(), queued: result.queued });
+      return result;
+    } catch (error) {
+      this.db.prepare("UPDATE cron_runs SET status = 'failed', error = ? WHERE job_id = ? AND scheduled_for = ?").run(String(error), job.id, scheduledFor);
+      this.log.error("cron.failed", { id: job.id, error: String(error) });
+      throw error;
     } finally {
       this.bus.changed();
     }

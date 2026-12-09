@@ -9,7 +9,11 @@ import ContextTab from "./settings/ContextTab.vue";
 import CronTab from "./settings/CronTab.vue";
 import HarnessTab from "./settings/HarnessTab.vue";
 import HotkeysTab from "./settings/HotkeysTab.vue";
+import JobsTab from "./settings/JobsTab.vue";
 import KanbanTab from "./settings/KanbanTab.vue";
+import PreferencesTab from "./settings/PreferencesTab.vue";
+import ToolSummaryTab from "./settings/ToolSummaryTab.vue";
+import SubagentsTab from "./settings/SubagentsTab.vue";
 import ModelsTab from "./settings/ModelsTab.vue";
 import NavBarsTab from "./settings/NavBarsTab.vue";
 import PromptTab from "./settings/PromptTab.vue";
@@ -28,6 +32,10 @@ const VIEWS: Record<SettingsTab, Component> = {
   prompt: PromptTab,
   tools: ToolsTab,
   cron: CronTab,
+  jobs: JobsTab,
+  subagents: SubagentsTab,
+  preferences: PreferencesTab,
+  toolSummary: ToolSummaryTab,
   traces: TracesTab,
   extensions: HarnessTab,
   theme: ThemeTab,

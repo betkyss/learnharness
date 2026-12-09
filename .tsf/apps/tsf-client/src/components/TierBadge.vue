@@ -3,18 +3,13 @@
 // tier. The real model name shows too when Full Model Names is on (Settings > Agent settings or Model), that is `models.showAsTiers` off.
 import { computed } from "vue";
 import { Bot } from "@lucide/vue";
-import { emphasis, TIER_OF, type Grade, type ModelProvider } from "@tsf/shared";
+import { emphasis, qualifiedModelId, TIER_OF, type Grade, type ModelProvider } from "@tsf/shared";
 import { factory } from "../lib/store";
 
 const props = defineProps<{ grade: Grade; model?: string; provider?: ModelProvider; large?: boolean }>();
 const level = computed(() => emphasis(props.grade));
 const reveal = computed(() => factory.value?.settings.models.showAsTiers === false && props.model);
-const realLabel = computed(() => {
-  if (!props.model) return props.model;
-  if (props.provider === "openai-codex") return `codex:${props.model}`;
-  if (props.provider === "antigravity") return `antigravity:${props.model}`;
-  return props.model;
-});
+const realLabel = computed(() => (props.model ? qualifiedModelId(props.model, props.provider) : props.model));
 </script>
 
 <template>

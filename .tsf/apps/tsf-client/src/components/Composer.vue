@@ -192,7 +192,7 @@ watch(
         ref="box"
         v-model="text"
         rows="1"
-        :placeholder="busy ? (mode === 'steer' ? 'Steer the current run' : 'Queue a message for after this run') : 'Message the agent'"
+        :placeholder="busy ? (mode === 'steer' ? 'Steer the current run' : 'Queue a message for after this run') : `Message ${factory?.settings.agentName || 'the agent'}`"
         aria-label="Message the agent"
         @input="onInput"
         @keydown="onKey"

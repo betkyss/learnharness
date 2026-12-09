@@ -3,7 +3,7 @@
 // .tsf/apps/tsf-server/harness_engineering/. Turning one off removes its tools and its section from the next request.
 import { computed } from "vue";
 import { Lock } from "@lucide/vue";
-import { factory, setExtension } from "../../lib/store";
+import { factory, openSettings, setExtension } from "../../lib/store";
 
 const extensions = computed(() => factory.value?.extensions ?? []);
 </script>
@@ -29,6 +29,7 @@ const extensions = computed(() => factory.value?.extensions ?? []);
         <div v-if="e.tools.length" class="meta">
           <span v-for="t in e.tools" :key="t" class="chip mono">{{ t }}</span>
         </div>
+        <button v-if="e.name === 'tool-summary'" class="btn small ghost" style="margin-top: 12px" @click="openSettings('toolSummary')">Tool Summary settings</button>
       </article>
     </div>
   </div>

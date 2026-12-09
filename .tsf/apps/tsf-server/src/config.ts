@@ -22,7 +22,7 @@ export interface Config {
   version: string;
   timeZone: string;
   envFiles: string[];
-  /** Startup configuration warnings. Provider warnings depend on the active grade. */
+  /** Problems the UI shows in a banner, such as a missing OPENROUTER_API_KEY. */
   warnings: string[];
 }
 

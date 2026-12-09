@@ -21,6 +21,9 @@ export const ROUTES = {
   authCode: { method: "POST", path: "/v1/auth/:provider/code" },
   authCancel: { method: "POST", path: "/v1/auth/:provider/cancel" },
   authRefresh: { method: "POST", path: "/v1/auth/:provider/refresh" },
+  authTest: { method: "POST", path: "/v1/auth/:provider/test" },
+  authKeySet: { method: "PUT", path: "/v1/auth/:provider/key" },
+  authKeyDelete: { method: "DELETE", path: "/v1/auth/:provider/key" },
   authLogout: { method: "DELETE", path: "/v1/auth/:provider" },
   toolSet: { method: "PATCH", path: "/v1/tools/:name" },
   extensionSet: { method: "PATCH", path: "/v1/extensions/:name" },
@@ -66,6 +69,32 @@ export const ROUTES = {
 
   traces: { method: "GET", path: "/v1/traces" },
   trace: { method: "GET", path: "/v1/traces/:id" },
+
+  subagentList: { method: "GET", path: "/v1/subagents" },
+  subagentGet: { method: "GET", path: "/v1/subagents/:id" },
+  subagentRun: { method: "POST", path: "/v1/subagents" },
+  subagentStop: { method: "POST", path: "/v1/subagents/:id/stop" },
+
+  jobList: { method: "GET", path: "/v1/jobs" },
+  jobRun: { method: "POST", path: "/v1/jobs/:id/run" },
+  jobRuns: { method: "GET", path: "/v1/job-runs" },
+  jobRunGet: { method: "GET", path: "/v1/job-runs/:id" },
+  jobRunStop: { method: "POST", path: "/v1/job-runs/:id/stop" },
+
+  preferenceList: { method: "GET", path: "/v1/preferences" },
+  preferenceCreate: { method: "POST", path: "/v1/preferences" },
+  preferenceUpdate: { method: "PATCH", path: "/v1/preferences/:id" },
+  preferenceDelete: { method: "DELETE", path: "/v1/preferences/:id" },
+  preferenceRate: { method: "POST", path: "/v1/preferences/rate" },
+  preferenceLoad: { method: "POST", path: "/v1/preferences/load" },
+
+  classify: { method: "POST", path: "/v1/classify" },
+  toolSummaries: { method: "GET", path: "/v1/agent/tool-summaries" },
+  toolSummaryPrompt: { method: "GET", path: "/v1/agent/tool-summaries/prompt" },
+  toolSummaryTotal: { method: "GET", path: "/v1/agent/tool-summaries/total" },
+  componentList: { method: "GET", path: "/v1/components" },
+  componentSave: { method: "PUT", path: "/v1/components/:name" },
+  componentDelete: { method: "DELETE", path: "/v1/components/:name" },
 
   ui: { method: "POST", path: "/v1/ui" },
 } as const satisfies Record<string, { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string; open?: boolean }>;

@@ -3,7 +3,7 @@
 // with its model and tool steps. Search and filter by time and source. Refreshes as the agent works.
 import { computed, onMounted, ref, watch } from "vue";
 import { Check, ChevronLeft, ChevronRight, CircleAlert, LoaderCircle, Search, Square, Wrench } from "@lucide/vue";
-import { ago, duration, gradeOf, modelLabel, tokens, usd, type TraceDetail, type TracesPage, type TraceSource } from "@tsf/shared";
+import { ago, duration, gradeOf, modelLabel, relativeDates, tokens, usd, type TraceDetail, type TracesPage, type TraceSource } from "@tsf/shared";
 import TierBadge from "../TierBadge.vue";
 import { factory, getTrace, getTraces } from "../../lib/store";
 
@@ -14,13 +14,8 @@ const RANGES = [
   { label: "30d", hours: 720 },
   { label: "All", hours: 0 },
 ];
-const SOURCES: { label: string; value?: TraceSource }[] = [
-  { label: "All" },
-  { label: "Chat", value: "chat" },
-  { label: "Cron", value: "cron" },
-  { label: "Answer", value: "answer" },
-  { label: "Page", value: "page" },
-];
+const SOURCE_LABEL: Record<TraceSource, string> = { chat: "Chat", cron: "Cron", answer: "Answer", page: "Page", job: "Job", subagent: "Subagent" };
+const SOURCES: { label: string; value?: TraceSource }[] = [{ label: "All" }, ...(["chat", "cron", "answer", "page", "job", "subagent"] as const).map((value) => ({ label: SOURCE_LABEL[value], value }))];
 
 const hours = ref(24);
 const source = ref<TraceSource>();
@@ -163,7 +158,7 @@ const maxToolCalls = computed(() => Math.max(1, ...(s.value?.byTool.map((t) => t
               <Check v-else :size="14" class="ok" />
             </td>
             <td class="muted" style="white-space: nowrap">{{ ago(run.startedAt) }}</td>
-            <td><span class="chip" :class="{ accent: run.source !== 'chat' }">{{ run.source === "chat" ? "You" : `${run.source === "cron" ? "Cron" : "Page"} ${run.label}` }}</span></td>
+            <td><span class="chip" :class="{ accent: run.source !== 'chat' }">{{ run.source === "chat" ? "You" : `${SOURCE_LABEL[run.source]} ${run.label}` }}</span></td>
             <td class="prompt-cell" :title="run.prompt">{{ run.prompt }}</td>
             <td style="white-space: nowrap">
               <TierBadge v-if="tiers && run.models[0] && gradeOf(stack, run.models[0])" :grade="gradeOf(stack, run.models[0])!" />
@@ -188,7 +183,7 @@ const maxToolCalls = computed(() => Math.max(1, ...(s.value?.byTool.map((t) => t
                       <template v-if="step.kind === 'model'">{{ label(step.name) }}</template>
                       <template v-else>{{ step.name }}</template>
                     </span>
-                    <span class="preview">{{ step.args ? `${step.args}\n` : "" }}{{ step.preview }}</span>
+                    <span class="preview">{{ relativeDates(`${step.args ? `${step.args}\n` : ""}${step.preview}`) }}</span>
                     <span class="figures">
                       <template v-if="step.tokens">{{ tokens(step.tokens.input + step.tokens.cacheRead) }} in {{ tokens(step.tokens.output) }} out<br />{{ usd(step.cost) }}<br /></template>
                       {{ duration(step.durationMs) }}

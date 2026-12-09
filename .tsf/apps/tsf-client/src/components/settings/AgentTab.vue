@@ -4,7 +4,7 @@
 // works and where it works. Compaction lives on the Context page (Settings > Context). The Settings button under the
 // message box opens this tab.
 import { computed, onMounted, ref, watch } from "vue";
-import { Minimize2, ScrollText, Wrench } from "@lucide/vue";
+import { BadgeCheck, Minimize2, ScrollText, Wrench } from "@lucide/vue";
 import { tokens, type PromptInfo } from "@tsf/shared";
 import ContextBar from "../ContextBar.vue";
 import CoreFourIcon from "../CoreFourIcon.vue";
@@ -37,6 +37,24 @@ const rendered = computed(() => (prompt.value ? markdown(prompt.value.rendered) 
     </div>
 
     <div class="cards">
+      <div class="card">
+        <div class="card-head">
+          <h4><BadgeCheck :size="18" />Name</h4>
+          <span class="spacer" />
+          <span class="faint" style="font-size: calc(12px * var(--text-scale))">Or ask the agent to name itself</span>
+        </div>
+        <input
+          class="input"
+          style="margin-top: 12px"
+          aria-label="The agent's name"
+          placeholder="No name yet"
+          maxlength="40"
+          :value="s.agentName"
+          @keydown.enter="($event.target as HTMLInputElement).blur()"
+          @change="patchSettings({ agentName: ($event.target as HTMLInputElement).value })"
+        />
+      </div>
+
       <div class="card">
         <div class="card-head">
           <h4><CoreFourIcon part="context" :size="20" />Context</h4>

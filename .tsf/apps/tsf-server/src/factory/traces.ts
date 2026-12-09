@@ -1,5 +1,7 @@
 // Traces, costs and tokens. A projector turns every committed agent entry into rows: one run per input (a chat message,
-// a cron run, a page button) and one step per model answer or tool result inside it. Queries feed Settings > Traces.
+// a cron run, a page button, a subagent's task, a job step) and one step per model answer or tool result inside it.
+// Model calls outside agent runs (the classifier model, tool summaries) are aux calls, counted in spend too. Queries
+// feed Settings > Traces.
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CommitChange, EntryRecord, Harness } from "@earendil-works/pi-durable";
@@ -7,6 +9,7 @@ import {
   clip,
   inputSource,
   messageText,
+  qualifiedModelId,
   type TraceDetail,
   type TraceRun,
   type TracesPage,
@@ -100,6 +103,9 @@ export class TraceStore {
   private readonly log: LoggerLike;
   /** Arguments of tool calls seen in answers, until their results arrive. */
   private args = new Map<string, string>();
+  /** Every model answer that came back as an error passes its provider and message here; the factory flips a refused
+   * provider to unauthorized. Set once the auth service exists. */
+  onModelError?: (provider: string, message: string) => void;
 
   constructor(db: DatabaseSync, log: LoggerLike) {
     this.db = db;
@@ -162,7 +168,8 @@ export class TraceStore {
     if (entry.kind === "pi.assistant" && message?.role === "assistant") {
       const m = message as AssistantMessage;
       const u = m.usage;
-      const model = m.provider === "openai-codex" || m.provider === "antigravity" ? `${m.provider}:${m.model}` : m.model;
+      const model = qualifiedModelId(m.model, m.provider || undefined);
+      if (m.errorMessage && m.provider) this.onModelError?.(m.provider, m.errorMessage);
       for (const block of m.content) if (block.type === "toolCall") this.args.set(block.id, clip(JSON.stringify(block.arguments ?? {}), 2000));
       const text = m.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("");
       const thinking = m.content.filter((b) => b.type === "thinking").reduce((n, b) => n + ((b as { thinking: string }).thinking?.length ?? 0), 0);
@@ -236,9 +243,27 @@ export class TraceStore {
 
   spend(now = new Date()): { today: number; total: number } {
     const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const today = (this.db.prepare("SELECT COALESCE(SUM(cost), 0) c FROM runs WHERE started_at >= ?").get(midnight) as { c: number }).c;
-    const total = (this.db.prepare("SELECT COALESCE(SUM(cost), 0) c FROM runs").get() as { c: number }).c;
+    const sum = (sql: string, ...args: SQLInputValue[]) => (this.db.prepare(sql).get(...args) as { c: number }).c;
+    const today = sum("SELECT COALESCE(SUM(cost), 0) c FROM runs WHERE started_at >= ?", midnight) + sum("SELECT COALESCE(SUM(cost), 0) c FROM aux_calls WHERE at >= ?", midnight);
+    const total = sum("SELECT COALESCE(SUM(cost), 0) c FROM runs") + sum("SELECT COALESCE(SUM(cost), 0) c FROM aux_calls");
     return { today, total };
+  }
+
+  /** Dollars one run spent, by its input entry id. */
+  runCost(id: number): number {
+    return (this.db.prepare("SELECT cost FROM runs WHERE id = ?").get(id) as { cost: number } | undefined)?.cost ?? 0;
+  }
+
+  /** Dollars one conversation spent: a subagent's budget is checked against this. */
+  spendOf(conversationId: number): number {
+    return (this.db.prepare("SELECT COALESCE(SUM(cost), 0) c FROM runs WHERE conversation_id = ?").get(conversationId) as { c: number }).c;
+  }
+
+  /** A model call outside an agent run: the classifier model or a tool summary. */
+  recordAux(call: { kind: "classifier" | "summary"; caller: string; model: string; cost: number; ms: number; detail?: string }): void {
+    this.db
+      .prepare("INSERT INTO aux_calls (kind, caller, model, at, ms, cost, detail) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(call.kind, call.caller, call.model, Date.now(), Math.round(call.ms), call.cost, call.detail ?? "");
   }
 
   page(query: TracesQuery = {}): TracesPage {
@@ -291,6 +316,10 @@ export class TraceStore {
     const bySource = this.db
       .prepare(`SELECT source, COUNT(*) runs, COALESCE(SUM(cost),0) cost FROM runs r ${w} GROUP BY source ORDER BY runs DESC`)
       .all(...params) as unknown as TracesPage["stats"]["bySource"];
+    const auxSince = query.hours && query.hours > 0 ? Date.now() - query.hours * 3600_000 : 0;
+    const byKind = this.db
+      .prepare("SELECT kind, COUNT(*) calls, COALESCE(SUM(cost),0) cost FROM aux_calls WHERE at >= ? GROUP BY kind ORDER BY calls DESC")
+      .all(auxSince) as unknown as TracesPage["stats"]["aux"]["byKind"];
     return {
       stats: {
         runs: totals.runs,
@@ -302,6 +331,7 @@ export class TraceStore {
         byModel,
         byTool,
         bySource,
+        aux: { calls: byKind.reduce((n, k) => n + k.calls, 0), cost: byKind.reduce((n, k) => n + k.cost, 0), byKind },
       },
       runs,
       total: totals.runs,

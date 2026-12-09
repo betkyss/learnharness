@@ -7,4 +7,6 @@ export * from "./prompts.ts";
 export * from "./tools.ts";
 export * from "./faux.ts";
 export * from "./models.ts";
+export * from "./relay-probe.ts";
+export * from "./relay-models.ts";
 export * from "./harness.ts";

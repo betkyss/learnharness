@@ -776,6 +776,7 @@ kbd {
 .card-head { display: flex; align-items: center; gap: 12px; }
 .card-head h4 { margin: 0; font-size: calc(15px * var(--text-scale)); font-weight: 600; }
 .card-head .spacer { flex: 1; }
+.card-head + .textarea { margin-top: 14px; }
 .card .desc { margin: 8px 0 0; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
 /* A cron job's prompt, rendered: tall ones scroll inside the card. */
 .card .cron-prompt { margin-top: 6px; padding: 14px 18px; max-height: 360px; overflow-y: auto; }
@@ -1010,9 +1011,18 @@ kbd {
 .provider-list { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; }
 .provider-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .provider-row:last-child { border-bottom: 0; padding-bottom: 0; }
-.provider-title { font-weight: 600; font-size: calc(14px * var(--text-scale)); }
+.provider-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; font-size: calc(14px * var(--text-scale)); }
+.provider-key-chip { font-weight: 500; font-size: calc(11px * var(--text-scale)); }
 .provider-sub { font-size: calc(12.5px * var(--text-scale)); margin-top: 2px; }
 .provider-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.provider-form { margin-top: 12px; }
+.provider-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px; }
+.provider-field { display: flex; flex-direction: column; gap: 4px; font-size: calc(12px * var(--text-scale)); min-width: 0; }
+.provider-field-wide { grid-column: 1 / -1; }
+.provider-key-row { display: flex; gap: 6px; align-items: center; }
+.provider-key-row .input { flex: 1; min-width: 0; }
+.provider-hint { font-size: calc(11.5px * var(--text-scale)); margin-top: 2px; }
+.provider-form-actions { display: flex; gap: 8px; margin-top: 12px; }
 .auth-box { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
 .auth-box-head { display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--text-scale)); }
 .auth-box-head .spacer { flex: 1; }
@@ -1068,6 +1078,74 @@ kbd {
   color: var(--text); background: color-mix(in srgb, var(--bg) 80%, transparent); border: 0; border-radius: 50%; cursor: pointer;
 }
 .attached-image.pending { color: var(--muted); }
+
+/* ------------------------------------------------------------------ level 2: cron kinds, jobs, subagents, preferences, tool summary */
+
+.cron-section { margin-top: 26px; }
+.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.section-head h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: calc(15px * var(--text-scale)); font-weight: 600; }
+.section-head .desc { margin: 4px 0 0; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
+.cron-section .empty-note { padding: 18px 2px; color: var(--faint); font-size: calc(13px * var(--text-scale)); }
+.card.suggested { border-style: dashed; }
+.card-head h4 svg { vertical-align: -3px; margin-right: 6px; color: var(--accent); }
+
+.inline-field { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
+.input.small { width: 76px; height: 32px; padding: 0 8px; font-variant-numeric: tabular-nums; }
+
+.subagents { display: grid; gap: 6px; }
+.subagent-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--text); text-align: left; font-size: calc(13px * var(--text-scale));
+  transition: border-color 0.2s;
+}
+.subagent-row:hover, .subagent-row.on { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.subagent-row .name { font-weight: 500; }
+.subagent-row .spacer { flex: 1; }
+.subagent-row .chip svg { vertical-align: -2px; margin-right: 4px; }
+.subagent-row .budget { display: grid; gap: 3px; width: 90px; }
+.subagent-row .track { display: block; height: 4px; background: var(--raised); border-radius: 999px; overflow: hidden; }
+.subagent-row .track > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.5s var(--ease); }
+.subagent-row .track > span.warn { background: var(--warn); }
+.subagent-detail { margin-top: 14px; border-color: var(--accent); }
+.subagent-run { display: grid; gap: 6px; margin-top: 6px; max-height: 420px; overflow: auto; }
+
+.prefs { display: grid; gap: 6px; }
+.pref-row {
+  display: flex; align-items: center; gap: 14px; padding: 10px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.pref-row .weight { display: flex; align-items: center; gap: 2px; flex: none; }
+.pref-row .weight .mono { min-width: 34px; text-align: center; font-weight: 600; font-size: calc(13px * var(--text-scale)); }
+.pref-row .weight.up .mono { color: var(--ok); }
+.pref-row .weight.down .mono { color: var(--bad); }
+.pref-row .what { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.pref-row .text { font-size: calc(14px * var(--text-scale)); }
+.pref-row .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: calc(12px * var(--text-scale)); }
+.chip.link, button.chip { cursor: pointer; font: inherit; }
+button.chip:hover { border-color: var(--accent); color: var(--text); }
+
+.tool-summary .summary-text { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; overflow-wrap: anywhere; font-size: calc(13px * var(--text-scale)); color: var(--text); }
+.tool-summary .tool-row { height: auto; min-height: 36px; padding-top: 7px; padding-bottom: 7px; }
+.tool-summary .summary-text.full { display: block; -webkit-line-clamp: unset; }
+.tool-summary .chevron { flex: none; transition: transform 0.2s var(--ease); }
+.tool-summary .chevron.open { transform: rotate(90deg); }
+.summary-calls { padding: 0 10px 8px; animation: rise 0.25s var(--ease) both; }
+.summary-calls .tool { margin: 4px 0; background: var(--bg); }
+.subagent-chip { flex: none; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+
+/* A list row with a headline: the list as a feed of reports or briefs (settings pages.label, a page's tag and headline). */
+.tree-row.rich { height: auto; min-height: 52px; padding-top: 7px; padding-bottom: 7px; align-items: flex-start; }
+.tree-row .rich-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.tree-row .rich-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tree-row .rich-top .name { color: var(--text); font-weight: 500; }
+.tree-row .headline {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: calc(12px * var(--text-scale)); line-height: 1.35; color: var(--muted);
+}
+.page-head .made { display: inline-flex; align-items: center; gap: 8px; font-size: calc(12px * var(--text-scale)); color: var(--faint); }
+.brand-app { width: 20px; height: 20px; flex: none; border-radius: 6px; }
+
 
 /* ---------------------------------------------------------------- Kanban board and ticket stage */
 
@@ -1239,4 +1317,3 @@ kbd {
 
 .deploy-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: calc(13px * var(--text-scale)); margin-top: 8px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-

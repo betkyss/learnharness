@@ -12,6 +12,7 @@ import {
   type GateDecision,
   type Ticket,
   type TicketGate,
+  type TicketGateKind,
   type TicketMeta,
   type TicketNote,
   type TicketPriority,
@@ -81,7 +82,7 @@ function toTicket(row: TicketRow): Ticket {
     proofCount: proofs.length,
     ...(row.worktree ? { worktree: row.worktree } : {}),
     ...(row.branch ? { branch: row.branch } : {}),
-    ...(gate ? { gate, gateStatus: gate.status } : {}),
+    ...(gate ? { gate, gateStatus: gate.status, gateKind: gate.kind ?? "approval" } : {}),
     ...(row.merged_commit ? { mergedCommit: row.merged_commit } : {}),
     ...(row.deployed_commit ? { deployedCommit: row.deployed_commit } : {}),
     ...(row.deploy_error ? { deployError: row.deploy_error, hasDeployError: true } : {}),
@@ -102,6 +103,7 @@ function toMeta(t: Ticket): TicketMeta {
     proofCount: t.proofCount,
     ...(t.branch ? { branch: t.branch } : {}),
     ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
+    ...(t.gateKind ? { gateKind: t.gateKind } : {}),
     ...(t.mergedCommit ? { mergedCommit: t.mergedCommit } : {}),
     ...(t.deployedCommit ? { deployedCommit: t.deployedCommit } : {}),
     ...(t.hasDeployError ? { hasDeployError: true } : {}),
@@ -271,18 +273,20 @@ export class TicketStore {
     return this.changed(id);
   }
 
-  /** Record a non-blocking approval request pinned to a specific commit SHA and move the ticket to Review. */
-  askGate(id: string, input: { question: string; commit: string }): Ticket {
+  /** Record a non-blocking approval or question gate pinned to a commit SHA and move the ticket to Review. */
+  askGate(id: string, input: { question: string; commit: string; kind?: TicketGateKind }): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
     const question = input.question?.trim();
-    if (!question) throw new TicketError("An approval request needs a question.");
+    if (!question) throw new TicketError("A gate request needs a question.");
     const commit = input.commit?.trim();
     if (!commit || !COMMIT_SHA.test(commit)) throw new TicketError(`Invalid commit SHA "${input.commit ?? ""}".`);
-    const gate: TicketGate = { status: "pending", question: question.slice(0, 1000), commit, askedAt: Date.now() };
+    const kind: TicketGateKind = input.kind === "question" ? "question" : "approval";
+    const gate: TicketGate = { kind, status: "pending", question: question.slice(0, 3500), commit, askedAt: Date.now() };
+    const notePrefix = kind === "question" ? "Asked developer questions" : "Requested approval";
     const notes: TicketNote[] = [
       ...cur.notes,
-      { id: SHORT_ID(), at: Date.now(), by: "agent" as const, text: `Requested approval on commit ${commit.slice(0, 9)}: ${gate.question}` },
+      { id: SHORT_ID(), at: Date.now(), by: "agent" as const, text: `${notePrefix} on commit ${commit.slice(0, 9)}: ${gate.question}` },
     ].slice(-100);
     this.db
       .prepare("UPDATE tickets SET status = 'review', gate = ?, notes = ?, updated_at = ? WHERE id = ?")
@@ -290,23 +294,33 @@ export class TicketStore {
     return this.changed(id);
   }
 
-  /** Human-only decision on a pending approval gate. */
+  /** Human-only decision on a pending approval or question gate. */
   answerGate(id: string, decision: GateDecision, note?: string): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
-    if (!cur.gate || cur.gate.status !== "pending") throw new TicketError(`Ticket "${id}" has no pending approval request.`);
+    if (!cur.gate || cur.gate.status !== "pending") throw new TicketError(`Ticket "${id}" has no pending gate request.`);
+    const kind: TicketGateKind = cur.gate.kind === "question" ? "question" : "approval";
+    if (kind === "question" && decision === "approved") {
+      throw new TicketError(`Ticket "${id}" is waiting for developer answers, not merge approval. Send your answers instead.`);
+    }
     const cleanNote = note?.trim().slice(0, 4000);
+    if (kind === "question" && !cleanNote) {
+      throw new TicketError(`Please include your answers for ticket "${id}".`);
+    }
     const gate: TicketGate = {
       ...cur.gate,
+      kind,
       status: decision,
       answeredAt: Date.now(),
       ...(cleanNote ? { note: cleanNote } : {}),
     };
     const nextStatus: TicketStatus = decision === "needs_work" ? "in_progress" : cur.status;
     const summary =
-      decision === "approved"
-        ? `Approved merge & deploy for commit ${gate.commit.slice(0, 9)}${cleanNote ? `: ${cleanNote}` : ""}`
-        : `Needs work on commit ${gate.commit.slice(0, 9)}${cleanNote ? `: ${cleanNote}` : ""}`;
+      kind === "question"
+        ? `Developer answered questions on commit ${gate.commit.slice(0, 9)}: ${cleanNote}`
+        : decision === "approved"
+          ? `Approved merge & deploy for commit ${gate.commit.slice(0, 9)}${cleanNote ? `: ${cleanNote}` : ""}`
+          : `Needs work on commit ${gate.commit.slice(0, 9)}${cleanNote ? `: ${cleanNote}` : ""}`;
     const notes: TicketNote[] = [...cur.notes, { id: SHORT_ID(), at: Date.now(), by: "user" as const, text: summary }].slice(-100);
     this.db
       .prepare("UPDATE tickets SET status = ?, gate = ?, notes = ?, updated_at = ? WHERE id = ?")

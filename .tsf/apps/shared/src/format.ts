@@ -9,6 +9,9 @@ export const tokens = (n: number): string =>
 export function usd(amount: number | undefined): string {
   const n = amount ?? 0;
   if (n === 0) return "$0";
+  // A classifier call or a tool summary costs a few millionths of a dollar: show it, not "$0.0000".
+  if (n < 0.000001) return "<$0.000001";
+  if (n < 0.0001) return `$${n.toPrecision(2)}`;
   if (n < 0.01) return `$${n.toFixed(4)}`;
   if (n < 100) return `$${n.toFixed(2)}`;
   return `$${Math.round(n).toLocaleString("en-US")}`;
@@ -52,3 +55,29 @@ export const slug = (text: string): string =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
+
+/** One line of plain text from markdown: no emphasis, code ticks, headings, links or line breaks. */
+export function plainText(markdown: string): string {
+  return markdown
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|\*|`)/g, "")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const ISO_DATE = /\b(20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[T ](\d\d):(\d\d)(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?\b/g;
+
+/** Calendar dates in machine text (tool results, query rows, step notes) as relative times, for display only: a day
+ * becomes "yesterday" or "9 days ago" (UTC days, as the data stores them), a moment becomes "3h ago". */
+export function relativeDates(text: string, now = Date.now()): string {
+  return text.replace(ISO_DATE, (match, y: string, m: string, d: string, hh?: string) => {
+    if (hh !== undefined) {
+      const at = Date.parse(match.replace(" ", "T"));
+      return Number.isNaN(at) ? match : at > now ? until(at, now) : ago(at, now);
+    }
+    const n = new Date(now);
+    const days = Math.round((Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate()) - Date.UTC(+y, +m - 1, +d)) / 86_400_000);
+    return days === 0 ? "today" : days === 1 ? "yesterday" : days > 1 ? `${days} days ago` : days === -1 ? "tomorrow" : `in ${-days} days`;
+  });
+}

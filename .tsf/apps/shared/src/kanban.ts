@@ -42,8 +42,11 @@ export interface TicketProof {
 
 export type GateDecision = "approved" | "needs_work";
 export type GateStatus = "pending" | GateDecision;
+export type TicketGateKind = "approval" | "question";
 
 export interface TicketGate {
+  /** approval: Approve & Deploy or Needs work; question: developer answers required before merge (Approve disabled). */
+  kind?: TicketGateKind;
   status: GateStatus;
   question: string;
   /** Exact branch HEAD commit SHA when the agent asked; merge refuses if the branch moved. */
@@ -65,6 +68,7 @@ export interface TicketMeta {
   proofCount: number;
   branch?: string;
   gateStatus?: GateStatus;
+  gateKind?: TicketGateKind;
   mergedCommit?: string;
   deployedCommit?: string;
   hasDeployError?: boolean;
@@ -86,6 +90,9 @@ export interface Ticket extends TicketMeta {
 export interface KanbanSettings {
   baseBranch: string;
   remote: string;
+  upstreamRemote: string;
+  upstreamUrl: string;
+  upstreamBranch: string;
   pushOnMerge: boolean;
   sshHost: string;
   remoteAppPath: string;
@@ -98,6 +105,9 @@ export interface KanbanSettings {
 export const DEFAULT_KANBAN_SETTINGS: KanbanSettings = {
   baseBranch: "main-fork",
   remote: "origin",
+  upstreamRemote: "upstream",
+  upstreamUrl: "https://github.com/amosblomqvist/learnharness.git",
+  upstreamBranch: "main",
   pushOnMerge: true,
   sshHost: "macbook",
   remoteAppPath: "/Applications/LearnHarness.app",
@@ -120,6 +130,8 @@ export interface DeployTargetStatus {
 
 export const WORK_BOARD_JOB_ID = "work-the-board";
 export const DEPLOY_PENDING_JOB_ID = "deploy-pending";
+export const UPSTREAM_SYNC_JOB_ID = "upstream-sync";
+export const UPSTREAM_TICKET_PREFIX = "upstream-sync-";
 
 export const isTicketStatus = (v: unknown): v is TicketStatus =>
   typeof v === "string" && (TICKET_STATUSES as readonly string[]).includes(v);

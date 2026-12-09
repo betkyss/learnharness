@@ -3,11 +3,38 @@
 // With Full Model Names off (the default), real model names never show; turn it on to see and change them. Agent
 // settings has the same switch.
 import { computed, ref, watch } from "vue";
-import { Eye, ExternalLink, RefreshCw } from "@lucide/vue";
-import { DEFAULT_STACK, providerOf, type AuthLoginMethod, type ModelView, type ModelProvider, THINKING_LEVELS, tokens, type Grade, type StackModel, type Thinking, type ThinkingDisplay } from "@tsf/shared";
+import { Eye, EyeOff, ExternalLink, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import {
+  DEFAULT_STACK,
+  providerLabel,
+  providerOf,
+  type AuthLoginMethod,
+  type ModelView,
+  type ModelProvider,
+  type ProviderConfig,
+  type RelayApi,
+  THINKING_LEVELS,
+  tokens,
+  type Grade,
+  type StackModel,
+  type Thinking,
+  type ThinkingDisplay,
+} from "@tsf/shared";
 import CoreFourIcon from "../CoreFourIcon.vue";
 import TierBadge from "../TierBadge.vue";
-import { factory, patchSettings, toast, startAuthLogin, cancelAuthLogin, submitAuthCode, refreshProviderModels, logoutProvider } from "../../lib/store";
+import {
+  factory,
+  patchSettings,
+  toast,
+  startAuthLogin,
+  cancelAuthLogin,
+  submitAuthCode,
+  refreshProviderModels,
+  logoutProvider,
+  testProvider,
+  setProviderKey,
+  deleteProviderKey,
+} from "../../lib/store";
 
 const state = computed(() => factory.value!);
 const s = computed(() => state.value.settings);
@@ -18,6 +45,11 @@ const THINKING_DISPLAY_LABELS: { id: ThinkingDisplay; label: string }[] = [
 ];
 const current = computed(() => state.value.agent.model);
 const drafts = ref<Record<string, string>>({});
+// Subscription providers read by their registry name; relays and OpenRouter read by price.
+const providerInfo = computed(() => new Map(state.value.providers.map((p) => [p.id, p])));
+const providerName = (id: string) => providerInfo.value.get(id)?.name ?? providerLabel(id);
+const isSubscription = (id: string) => providerInfo.value.get(id)?.isSubscription ?? false;
+const unavailableText = (m: ModelView) => `${isSubscription(m.provider) ? "Not in" : "Not on"} ${providerName(m.provider)}`;
 
 const login = computed(() => state.value.authLogin);
 const pending = computed(() => login.value?.status === "pending" || login.value?.status === "starting");
@@ -43,6 +75,184 @@ function sendCode(provider: ModelProvider) {
   });
 }
 
+const statusClass = (status?: string) => (status === "ok" ? "ok" : status === "no_models" ? "warn" : status ? "bad" : "");
+
+const RELAY_API_OPTIONS: { id: RelayApi; label: string; placeholder: string }[] = [
+  { id: "openai-completions", label: "OpenAI Completions (/chat/completions)", placeholder: "https://relay.example/v1" },
+  { id: "openai-responses", label: "OpenAI Responses (/responses)", placeholder: "https://relay.example/v1" },
+  { id: "anthropic-messages", label: "Anthropic Messages (/v1/messages)", placeholder: "https://relay.example" },
+  { id: "google-generative-ai", label: "Google Generative AI (:generateContent)", placeholder: "https://generativelanguage.googleapis.com/v1beta" },
+];
+
+const formOpen = ref(false);
+const editingId = ref<string | null>(null);
+const idTouched = ref(false);
+const showFormKey = ref(false);
+const form = ref({ name: "", id: "", api: "openai-completions" as RelayApi, baseUrl: "", keyInput: "" });
+
+const keyEditId = ref<string | null>(null);
+const keyDraft = ref("");
+const showRowKey = ref(false);
+
+const slugifyId = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+
+/** UPPER_SNAKE_CASE names an env variable in .env; anything else (sk-..., mixed case, etc.) is saved as a secret token in auth.json. */
+function isEnvVarInput(value: string): boolean {
+  const trimmed = value.trim();
+  return /^[A-Z][A-Z0-9_]*_[A-Z0-9_]+$/.test(trimmed) || (/^[A-Z][A-Z0-9_]{1,24}$/.test(trimmed) && !/^[A-F0-9]{16,}$/.test(trimmed));
+}
+
+const formKeyMode = computed(() => {
+  const v = form.value.keyInput.trim();
+  if (!v) return "empty";
+  return isEnvVarInput(v) ? "env" : "secret";
+});
+
+const baseUrlPlaceholder = computed(() => RELAY_API_OPTIONS.find((o) => o.id === form.value.api)?.placeholder ?? "https://relay.example/v1");
+
+function onNameInput(value: string) {
+  form.value.name = value;
+  if (!editingId.value && !idTouched.value) form.value.id = slugifyId(value);
+}
+
+function onIdInput(value: string) {
+  idTouched.value = true;
+  form.value.id = value;
+}
+
+function openAddProvider() {
+  editingId.value = null;
+  idTouched.value = false;
+  showFormKey.value = false;
+  keyEditId.value = null;
+  keyDraft.value = "";
+  form.value = { name: "", id: "", api: "openai-completions", baseUrl: "", keyInput: "" };
+  formOpen.value = true;
+}
+
+function openEditProvider(id: string) {
+  const cfg = s.value.providers.find((p) => p.id === id);
+  if (!cfg) return;
+  editingId.value = id;
+  idTouched.value = true;
+  showFormKey.value = false;
+  keyEditId.value = null;
+  keyDraft.value = "";
+  // Never prefill a secret token; only an env var name from settings.json is shown.
+  form.value = { name: cfg.name, id: cfg.id, api: cfg.api, baseUrl: cfg.baseUrl, keyInput: cfg.apiKeyEnv ?? "" };
+  formOpen.value = true;
+}
+
+function closeForm() {
+  formOpen.value = false;
+  editingId.value = null;
+  form.value.keyInput = "";
+}
+
+function openRowKey(id: string) {
+  formOpen.value = false;
+  keyEditId.value = id;
+  keyDraft.value = "";
+  showRowKey.value = false;
+}
+
+function closeRowKey() {
+  keyEditId.value = null;
+  keyDraft.value = "";
+}
+
+function saveProvider() {
+  return authAction(async () => {
+    const id = form.value.id.trim();
+    const name = form.value.name.trim();
+    const baseUrl = form.value.baseUrl.trim();
+    const keyInput = form.value.keyInput.trim();
+    const existing = editingId.value ? s.value.providers.find((p) => p.id === editingId.value) : undefined;
+    const isEnv = keyInput !== "" && isEnvVarInput(keyInput);
+    const rawToken = keyInput !== "" && !isEnv ? keyInput : "";
+
+    const nextEntry: ProviderConfig = {
+      ...(existing?.discoverModels !== undefined ? { discoverModels: existing.discoverModels } : {}),
+      ...(existing?.models ? { models: existing.models } : {}),
+      ...(existing?.compat ? { compat: existing.compat } : {}),
+      id,
+      name,
+      api: form.value.api,
+      baseUrl,
+      ...(isEnv ? { apiKeyEnv: keyInput } : {}),
+    };
+    const nextProviders = editingId.value
+      ? s.value.providers.map((p) => (p.id === editingId.value ? nextEntry : p))
+      : [...s.value.providers, nextEntry];
+
+    const saved = await patchSettings({ providers: nextProviders });
+    if (!saved) return;
+
+    if (rawToken) {
+      const keySaved = await setProviderKey(id, rawToken);
+      if (!keySaved) return;
+    }
+
+    // Probe the endpoint immediately on add/save (when running against real providers).
+    if (state.value.provider !== "faux") await refreshProviderModels(id);
+
+    const wasEdit = !!editingId.value;
+    closeForm();
+    toast(`${wasEdit ? "Updated" : "Added"} ${name}`, "ok");
+  });
+}
+
+function saveRowKey(id: string) {
+  return authAction(async () => {
+    const key = keyDraft.value.trim();
+    if (!key) return;
+    const saved = await setProviderKey(id, key);
+    if (!saved) return;
+    closeRowKey();
+    if (state.value.provider !== "faux") await refreshProviderModels(id);
+    toast(`API key saved for ${providerName(id)}`, "ok");
+  });
+}
+
+function removeRowKey(id: string) {
+  return authAction(async () => {
+    const removed = await deleteProviderKey(id);
+    if (!removed) return;
+    if (keyEditId.value === id) closeRowKey();
+    toast(`Stored key removed for ${providerName(id)}`, "ok");
+  });
+}
+
+function deleteProvider(id: string) {
+  return authAction(async () => {
+    if (s.value.models.stack.some((r) => providerOf(r) === id)) {
+      toast(`Cannot delete ${providerName(id)} while it is assigned to a model grade.`, "bad");
+      return;
+    }
+    const hadStoredKey = providerInfo.value.get(id)?.hasStoredKey;
+    if (hadStoredKey) {
+      const keyRemoved = await deleteProviderKey(id);
+      if (!keyRemoved) return;
+    }
+    const ok = await patchSettings({ providers: s.value.providers.filter((p) => p.id !== id) });
+    if (!ok) return;
+    if (editingId.value === id) closeForm();
+    if (keyEditId.value === id) closeRowKey();
+    toast(`Removed ${providerName(id)}`, "ok");
+  });
+}
+
+async function runTest(provider: ModelProvider) {
+  const result = await testProvider(provider);
+  if (!result) return;
+  toast(`${result.id}: ${result.ok ? "ok" : result.status}${result.model ? ` (${result.model})` : ""}: ${result.reason}`, result.ok ? "ok" : "bad");
+}
+
 function catalog(provider: ModelProvider) {
   return state.value.providers.find((p) => p.id === provider)?.models ?? [];
 }
@@ -52,21 +262,34 @@ function modelOptions(row: ModelView) {
   return options.some((m) => m.id === row.model) ? options : [{ id: row.model, name: row.model }, ...options];
 }
 
-async function setProvider(row: ModelView, provider: ModelProvider) {
+async function setProvider(row: ModelView, select: HTMLSelectElement) {
+  const provider = select.value as ModelProvider;
   const defaults = DEFAULT_STACK.filter((m) => providerOf(m) === provider);
   const preferred = defaults.find((m) => m.grade === row.grade) ?? defaults[0];
   const options = catalog(provider);
   const model = provider === "openrouter" ? preferred?.model :
-    (options.find((m) => m.id === row.model || m.id === preferred?.model) ?? options[0])?.id;
-  if (!model) return;
+    (options.find((m) => m.id === row.model) ?? options.find((m) => m.id === preferred?.model) ?? options[0])?.id;
+  if (!model) {
+    select.value = row.provider;
+    toast(`${providerName(provider)} has no models yet. Refresh it or declare models in settings.json.`, "bad");
+    return;
+  }
   delete drafts.value[row.grade];
-  await patchSettings({ models: { stack: stackWith(row.grade, { provider, model }) } });
+  const ok = await patchSettings({ models: { stack: stackWith(row.grade, { provider, model }) } });
+  if (!ok) select.value = row.provider;
 }
 
 const price = (n: number) => (n < 1 ? `$${n.toFixed(2)}` : `$${n % 1 ? n.toFixed(1) : n}`);
 
 function stackWith(grade: Grade, change: Partial<StackModel>): StackModel[] {
-  return s.value.models.stack.map((row) => (row.grade === grade ? { ...row, ...change } : row));
+  // A new model or non-OpenRouter provider drops the old endpoint pin.
+  return s.value.models.stack.map((row) => {
+    if (row.grade !== grade) return row;
+    const next = { ...row, ...change };
+    const nextProvider = change.provider ?? providerOf(row);
+    if (nextProvider !== "openrouter" || (change.model && change.model !== row.model)) delete next.openrouterProvider;
+    return next;
+  });
 }
 async function setModel(grade: Grade, id = drafts.value[grade]?.trim()) {
   if (!id || id === s.value.models.stack.find((r) => r.grade === grade)?.model) return;
@@ -121,29 +344,161 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
       </div>
 
       <div class="card">
-        <div class="card-head"><h4>Providers</h4></div>
+        <div class="card-head">
+          <h4>Providers</h4>
+          <span class="spacer" />
+          <button v-if="!formOpen" class="btn small" :disabled="busy" @click="openAddProvider"><Plus :size="13" /> Add provider</button>
+        </div>
+
+        <form v-if="formOpen" class="auth-box provider-form" @submit.prevent="saveProvider">
+          <div class="auth-box-head">
+            <strong>{{ editingId ? `Edit ${form.name || editingId}` : "Add relay provider" }}</strong>
+            <span class="spacer" />
+            <button type="button" class="btn small ghost" :disabled="busy" @click="closeForm">Cancel</button>
+          </div>
+          <div class="provider-form-grid">
+            <label class="provider-field">
+              <span class="faint">Name</span>
+              <input
+                class="input"
+                aria-label="Provider name"
+                placeholder="Code Key"
+                :value="form.name"
+                required
+                @input="onNameInput(($event.target as HTMLInputElement).value)"
+              />
+            </label>
+            <label class="provider-field">
+              <span class="faint">ID</span>
+              <input
+                class="input mono"
+                aria-label="Provider ID"
+                placeholder="codekey"
+                :value="form.id"
+                :disabled="!!editingId"
+                required
+                @input="onIdInput(($event.target as HTMLInputElement).value)"
+              />
+            </label>
+            <label class="provider-field">
+              <span class="faint">Protocol</span>
+              <select v-model="form.api" class="select" aria-label="Protocol">
+                <option v-for="opt in RELAY_API_OPTIONS" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
+              </select>
+            </label>
+            <label class="provider-field">
+              <span class="faint">Base URL</span>
+              <input
+                v-model="form.baseUrl"
+                class="input mono"
+                aria-label="Base URL"
+                :placeholder="baseUrlPlaceholder"
+                required
+              />
+            </label>
+            <label class="provider-field provider-field-wide">
+              <span class="faint">API key or env variable</span>
+              <div class="provider-key-row">
+                <input
+                  v-model="form.keyInput"
+                  class="input mono"
+                  :type="formKeyMode === 'secret' && !showFormKey ? 'password' : 'text'"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="API key or env variable"
+                  placeholder="sk-... or CODEKEY_API_KEY"
+                />
+                <button
+                  v-if="formKeyMode === 'secret'"
+                  type="button"
+                  class="btn small ghost"
+                  :aria-label="showFormKey ? 'Hide key' : 'Show key'"
+                  @click="showFormKey = !showFormKey"
+                >
+                  <EyeOff v-if="showFormKey" :size="13" />
+                  <Eye v-else :size="13" />
+                </button>
+              </div>
+              <span class="faint provider-hint">
+                <template v-if="formKeyMode === 'env'">Reads from environment variable <span class="mono">{{ form.keyInput.trim() }}</span> in .env.</template>
+                <template v-else-if="formKeyMode === 'secret'">Saves token privately in .data/auth.json (never written to settings.json).</template>
+                <template v-else-if="editingId && providerInfo.get(editingId)?.hasStoredKey">Leave blank to keep the stored key in .data/auth.json.</template>
+                <template v-else>Paste an API token (saved to .data/auth.json) or an env variable name (read from .env).</template>
+              </span>
+            </label>
+          </div>
+          <div class="provider-form-actions">
+            <button type="submit" class="btn small primary" :disabled="busy || !form.name.trim() || !form.id.trim() || !form.baseUrl.trim()">
+              {{ editingId ? "Save changes" : "Add provider" }}
+            </button>
+            <button type="button" class="btn small ghost" :disabled="busy" @click="closeForm">Cancel</button>
+          </div>
+        </form>
+
         <div class="provider-list">
           <div v-for="p in state.providers" :key="p.id">
             <div class="provider-row">
               <div>
-                <div class="provider-title">{{ p.name }}</div>
+                <div class="provider-title">
+                  {{ p.name }}
+                  <span v-if="p.hasStoredKey" class="chip ok provider-key-chip">Key saved</span>
+                </div>
                 <div class="faint provider-sub">
                   <template v-if="p.configured">Connected via {{ p.source ?? p.name }}</template>
-                  <template v-else-if="p.id === 'openrouter'">Set OPENROUTER_API_KEY in .env</template>
+                  <template v-else-if="p.hasStoredKey">Key saved in auth.json</template>
+                  <template v-else-if="p.keyEnv">Set {{ p.keyEnv }} in .env or save a key</template>
+                  <template v-else-if="p.isRelay">No API key saved</template>
                   <template v-else>Subscription disconnected</template>
                 </div>
+                <div v-if="p.status" class="faint provider-sub">
+                  <span class="chip" :class="statusClass(p.status)">{{ p.status }}</span> {{ p.reason }}
+                </div>
+                <div v-if="p.models?.length" class="faint provider-sub">
+                  {{ p.models.length }} model{{ p.models.length === 1 ? "" : "s" }}: {{ p.models.slice(0, 6).map((m) => m.id).join(", ") }}<template v-if="p.models.length > 6">, +{{ p.models.length - 6 }} more</template>
+                </div>
               </div>
-              <div v-if="p.isSubscription" class="provider-actions">
-                <template v-if="p.configured">
+              <div class="provider-actions">
+                <button v-if="!p.isSubscription" class="btn small" :disabled="busy || state.provider === 'faux'" title="One tiny chat with the real key" @click="authAction(() => runTest(p.id))">Test</button>
+                <button v-if="p.isRelay" class="btn small" :disabled="busy || state.provider === 'faux'" title="Re-probe the endpoint and rediscover models" @click="authAction(() => refreshProviderModels(p.id))"><RefreshCw :size="13" /> Refresh</button>
+                <template v-if="p.isRelay">
+                  <button class="btn small" :disabled="busy" @click="openRowKey(p.id)"><KeyRound :size="13" /> {{ p.hasStoredKey ? "Replace key" : "Set key" }}</button>
+                  <button v-if="p.hasStoredKey" class="btn small ghost" :disabled="busy" @click="removeRowKey(p.id)">Remove key</button>
+                  <button class="btn small ghost" :disabled="busy" :aria-label="`Edit ${p.name}`" @click="openEditProvider(p.id)"><Pencil :size="13" /> Edit</button>
+                  <button class="btn small ghost" :disabled="busy" :aria-label="`Delete ${p.name}`" @click="deleteProvider(p.id)"><Trash2 :size="13" /> Delete</button>
+                </template>
+                <template v-if="p.isSubscription && p.configured">
                   <button v-if="p.id === 'antigravity'" class="btn small" :disabled="busy" @click="authAction(() => refreshProviderModels(p.id))"><RefreshCw :size="13" /> Refresh</button>
                   <button class="btn small ghost" :disabled="busy" @click="authAction(() => logoutProvider(p.id))">Sign out</button>
                 </template>
-                <template v-else>
+                <template v-else-if="p.isSubscription">
                   <button class="btn small primary" :disabled="busy || pending || state.provider === 'faux'" @click="signIn(p.id, 'browser')">Sign in</button>
                   <button v-if="p.id === 'openai-codex'" class="btn small" :disabled="busy || pending || state.provider === 'faux'" @click="signIn(p.id, 'device_code')">Device code</button>
                 </template>
               </div>
             </div>
+            <form v-if="keyEditId === p.id" class="auth-box" @submit.prevent="saveRowKey(p.id)">
+              <div class="auth-box-head">
+                <span>{{ p.hasStoredKey ? `Replace stored key for ${p.name}` : `Save API key for ${p.name}` }}</span>
+                <span class="spacer" />
+                <button type="button" class="btn small ghost" :disabled="busy" @click="closeRowKey">Cancel</button>
+              </div>
+              <div class="auth-code-form">
+                <input
+                  v-model="keyDraft"
+                  class="input mono"
+                  :type="showRowKey ? 'text' : 'password'"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :aria-label="`New API key for ${p.id}`"
+                  placeholder="Paste API token (stored in .data/auth.json)"
+                />
+                <button type="button" class="btn small ghost" :aria-label="showRowKey ? 'Hide key' : 'Show key'" @click="showRowKey = !showRowKey">
+                  <EyeOff v-if="showRowKey" :size="13" />
+                  <Eye v-else :size="13" />
+                </button>
+                <button type="submit" class="btn small primary" :disabled="busy || !keyDraft.trim()">Save key</button>
+              </div>
+            </form>
             <div v-if="login?.provider === p.id && (pending || login.error)" class="auth-box">
               <div class="auth-box-head">
                 <span v-if="login.error" class="bad">{{ login.error }}</span>
@@ -179,10 +534,8 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
             <div>
               <TierBadge :grade="m.grade" :model="m.model" :provider="m.provider" />
               <div v-if="!s.models.showAsTiers" class="stack-edit">
-                <select class="select stack-provider" :value="m.provider" :aria-label="`Provider for ${m.grade}`" @change="setProvider(m, ($event.target as HTMLSelectElement).value as ModelProvider)">
-                  <option value="openrouter">OpenRouter</option>
-                  <option value="openai-codex">Codex</option>
-                  <option value="antigravity">Antigravity</option>
+                <select class="select stack-provider" :value="m.provider" :aria-label="`Provider for ${m.grade}`" @change="setProvider(m, $event.target as HTMLSelectElement)">
+                  <option v-for="p in state.providers" :key="p.id" :value="p.id" :disabled="p.status === 'not_chat' && p.id !== m.provider">{{ p.name }}</option>
                 </select>
                 <input v-if="m.provider === 'openrouter'" class="input mono stack-model-input"
                   :value="drafts[m.grade] ?? m.model" :aria-label="`Model for ${m.grade}`"
@@ -197,12 +550,11 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
             <div class="muted" style="font-size: calc(12.5px * var(--text-scale)); font-variant-numeric: tabular-nums">
               <template v-if="m.available">
                 {{ tokens(m.contextWindow) }} context<br />
-                <template v-if="m.provider === 'openai-codex'">Codex subscription</template>
-                <template v-else-if="m.provider === 'antigravity'">Antigravity subscription</template>
-                <template v-else>{{ price(m.cost.input) }} in {{ price(m.cost.output) }} out per M</template>
+                <template v-if="isSubscription(m.provider)">{{ providerName(m.provider) }} subscription</template>
+                <template v-else>{{ price(m.cost.input) }} in {{ price(m.cost.output) }} out per M<template v-if="m.estimated"> (estimated)</template></template>
                 <Eye v-if="m.vision" :size="12" style="margin-left: 6px; vertical-align: -1px" />
               </template>
-              <span v-else class="warn">{{ m.provider === "antigravity" ? "Not in Antigravity" : m.provider === "openai-codex" ? "Not in OpenAI Codex" : "Not on OpenRouter" }}</span>
+              <span v-else class="warn">{{ unavailableText(m) }}</span>
             </div>
             <select class="select stack-thinking" :value="m.thinking" :aria-label="`Default thinking for ${m.grade}`" @change="setDefaultThinking(m.grade, ($event.target as HTMLSelectElement).value as Thinking)">
               <option v-for="level in THINKING_LEVELS" :key="level" :value="level">{{ level }}</option>

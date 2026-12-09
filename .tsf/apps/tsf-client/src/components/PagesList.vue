@@ -2,6 +2,7 @@
 // The left side: the list. Folders and pages as a file tree. Click a folder to open or close it, a page to show it in the
 // center. Double-click to rename. Drag onto a folder to move into it, or onto the head to move to the top of the list.
 import { computed, nextTick, ref, watch } from "vue";
+import { ago, type PageMeta } from "@tsf/shared";
 import { ChevronRight, FileText, Folder, FolderOpen, X } from "@lucide/vue";
 import NavItems from "./NavItems.vue";
 import BarPulse from "./BarPulse.vue";
@@ -25,11 +26,19 @@ interface Row {
   title: string;
   depth: number;
   open: boolean;
+  page?: PageMeta;
 }
+
+/** The list's name ("Pages", or "Reports" in a factory that writes them) and whether it has folders. */
+const label = computed(() => factory.value?.settings.pages.label ?? "Pages");
+const folders = computed(() => factory.value?.settings.pages.folders !== false);
 
 const rows = computed(() => {
   const state = factory.value;
   if (!state) return [];
+  // Without folders the list is a feed: newest first, flat.
+  if (!folders.value)
+    return [...state.pages].sort((a, b) => b.createdAt - a.createdAt).map((p): Row => ({ kind: "page", id: p.id, title: p.title, depth: 0, open: false, page: p }));
   const out: Row[] = [];
   const walk = (parent: string | null, depth: number) => {
     for (const f of state.folders.filter((f) => f.parent === parent)) {
@@ -37,7 +46,7 @@ const rows = computed(() => {
       out.push({ kind: "folder", id: f.id, title: f.title, depth, open });
       if (open) walk(f.id, depth + 1);
     }
-    for (const p of state.pages.filter((p) => p.folder === parent)) out.push({ kind: "page", id: p.id, title: p.title, depth, open: false });
+    for (const p of state.pages.filter((p) => p.folder === parent)) out.push({ kind: "page", id: p.id, title: p.title, depth, open: false, page: p });
   };
   walk(null, 0);
   return out;
@@ -114,10 +123,10 @@ async function drop(folder: string | null) {
   <div class="list">
     <div class="list-head" :class="{ drop: target === null }" @dragover="over($event, null)" @dragleave="target = undefined" @drop="drop(null)">
       <BarPulse panel="list" />
-      <span class="title">Pages</span>
+      <span class="title">{{ label }}</span>
       <NavItems bar="pages" />
     </div>
-    <div class="tree" role="tree" aria-label="Pages">
+    <div class="tree" role="tree" :aria-label="label">
       <div v-if="editing === ''" class="tree-row" style="--depth: 0">
         <Folder :size="15" />
         <input
@@ -135,6 +144,7 @@ async function drop(folder: string | null) {
         :key="`${row.kind}:${row.id}`"
         class="tree-row"
         :class="{
+          rich: !!(row.page?.headline || row.page?.tag),
           on: row.kind === 'page' && row.id === ui.activePage,
           updated: row.kind === 'page' && ui.updated.includes(row.id),
           drop: row.kind === 'folder' && target === row.id,
@@ -142,7 +152,7 @@ async function drop(folder: string | null) {
         :style="{ '--depth': row.depth }"
         role="treeitem"
         :aria-expanded="row.kind === 'folder' ? row.open : undefined"
-        draggable="true"
+        :draggable="folders"
         @click="click(row)"
         @dblclick="edit(row.id, row.title)"
         @dragstart="start($event, row)"
@@ -164,11 +174,19 @@ async function drop(folder: string | null) {
           @blur="finish(row)"
           @click.stop
         />
+        <span v-else-if="row.page?.headline || row.page?.tag" class="rich-body">
+          <span class="rich-top">
+            <span class="name">{{ row.title }}</span>
+            <span v-if="row.page.tag" class="chip small">{{ row.page.tag }}</span>
+            <span class="faint small" :data-at="row.page.createdAt">{{ ago(row.page.createdAt) }}</span>
+          </span>
+          <span v-if="row.page.headline" class="headline">{{ row.page.headline }}</span>
+        </span>
         <span v-else class="name">{{ row.title }}</span>
         <span v-if="row.kind === 'page' && ui.updated.includes(row.id)" class="unread-dot" title="Changed since you last looked" />
         <span class="close" role="button" :aria-label="`Delete ${row.kind}`" @click.stop="remove(row)"><X :size="13" /></span>
       </button>
-      <p v-if="!rows.length && editing !== ''" class="tree-empty">Pages the agent builds show up here.</p>
+      <p v-if="!rows.length && editing !== ''" class="tree-empty">{{ label }} the agent builds show up here.</p>
     </div>
   </div>
 </template>

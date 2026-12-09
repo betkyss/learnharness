@@ -7,15 +7,17 @@ import {
   BAR_PULSES,
   GRADES,
   HOTKEY_ACTIONS,
-  MODEL_PROVIDERS,
   NAV_BARS,
   NAV_ITEMS,
   NAV_WIDTHS,
   THINKING_DISPLAYS,
   THINKING_LEVELS,
+  TOOL_SUMMARY_LINES_MAX,
   allThemes,
   hotkeyMap,
+  providerLabel,
   providerOf,
+  qualifiedModelId,
   tierLabel,
   type Grade,
   type ModelProvider,
@@ -24,27 +26,41 @@ import {
   type Thinking,
 } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
-import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { AuthError } from "../../../src/factory/auth.ts";
+import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { SettingsError } from "../../../src/factory/settings.ts";
 
 const ACTIONS = ["read", "update"] as const;
 
-/** The stack with each changed row applied; a grade that's not in the stack yet is added. */
-function stackWith(stack: StackModel[], changes: { grade: Grade; provider?: ModelProvider; model?: string; thinking?: Thinking }[]): StackModel[] {
+/** The stack with each changed row applied; a grade that is not in the stack yet is added. */
+function stackWith(
+  stack: StackModel[],
+  changes: { grade: Grade; provider?: ModelProvider; model?: string; thinking?: Thinking; openrouter_provider?: string }[],
+): StackModel[] {
   const next = stack.map((row) => ({ ...row }));
   for (const change of changes) {
-    const line = next.find((r) => r.grade === change.grade);
-    if (line) {
-      if (change.provider !== undefined) line.provider = change.provider;
-      if (change.model) line.model = change.model;
-      if (change.thinking) line.thinking = change.thinking;
+    const row = next.find((r) => r.grade === change.grade);
+    if (row) {
+      const nextProvider = change.provider ?? providerOf(row);
+      // A new model or non-OpenRouter provider drops the old endpoint pin unless the change names one.
+      if (nextProvider !== "openrouter" || (change.model && change.model !== row.model)) delete row.openrouterProvider;
+      if (change.provider !== undefined) {
+        if (change.provider === "openrouter") delete row.provider;
+        else row.provider = change.provider;
+      }
+      Object.assign(row, change.model ? { model: change.model } : {}, change.thinking ? { thinking: change.thinking } : {});
+      if (change.openrouter_provider !== undefined) {
+        if (change.openrouter_provider) row.openrouterProvider = change.openrouter_provider;
+        else delete row.openrouterProvider;
+      }
     } else if (change.model) {
+      const provider = change.provider && change.provider !== "openrouter" ? change.provider : undefined;
       next.push({
         grade: change.grade,
-        ...(change.provider ? { provider: change.provider } : {}),
+        ...(provider ? { provider } : {}),
         model: change.model,
         thinking: change.thinking ?? "medium",
+        ...(change.openrouter_provider ? { openrouterProvider: change.openrouter_provider } : {}),
       });
     }
   }
@@ -65,7 +81,7 @@ export function settingsTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "tsf_settings",
     description:
-      "Read or change the factory's settings. read returns the theme, the model stack as tiers, thinking, tools, extensions, compaction, hotkeys, animations, nav bars and the system prompt template. update changes only the fields you pass, including rows of the model stack, hotkeys, animations and nav bars.",
+      "Read or change the factory's settings. read returns the theme, the model stack as tiers, thinking, tools, extensions, compaction, subagent defaults, tool summary, hotkeys, animations, nav bars and the system prompt template. update changes only the fields you pass, including rows of the model stack, subagent defaults, tool summary, hotkeys, animations and nav bars.",
     parameters: Type.Object({
       action: StringEnum(ACTIONS, { description: "read or update." }),
       theme: Type.Optional(Type.String({ description: "A theme id: built-in or custom. tsf_themes list shows them." })),
@@ -79,17 +95,22 @@ export function settingsTool(deps: FactoryDeps) {
       thinking_display: Type.Optional(
         StringEnum(THINKING_DISPLAYS, { description: "How your thinking shows in the chat: full (every block open), entry (a closed Thinking entry) or hide." }),
       ),
-      refresh_provider: Type.Optional(StringEnum(["antigravity"] as const, { description: "Refresh the signed-in account's model catalog." })),
       stack: Type.Optional(
         Type.Array(
           Type.Object({
             grade: StringEnum(GRADES),
-            provider: Type.Optional(StringEnum(MODEL_PROVIDERS, { description: 'Provider: "openrouter" (default), "openai-codex", or "antigravity".' })),
+            provider: Type.Optional(Type.String({ description: 'Provider: "openrouter" (default), "openai-codex", "antigravity", or a configured relay id from settings.json providers.' })),
             model: Type.Optional(Type.String({ description: "The model id this grade runs on its provider." })),
             thinking: Type.Optional(StringEnum(THINKING_LEVELS, { description: "The thinking level picked with this grade." })),
+            openrouter_provider: Type.Optional(
+              Type.String({ description: 'Pin one OpenRouter endpoint by its tag, such as "azure/eu" (OpenRouter rows only). "" removes the pin.' }),
+            ),
           }),
-          { description: "Change rows of the model stack: provider, model and default thinking. Only change models when the engineer asks." },
+          { description: "Change rows of the model stack: provider, model, default thinking and optional OpenRouter endpoint pin. Only change models when the engineer asks." },
         ),
+      ),
+      refresh_provider: Type.Optional(
+        Type.String({ description: 'Refresh a dynamic provider model catalog ("antigravity" or a configured relay id).' }),
       ),
       compaction: Type.Optional(
         Type.Object({ enabled: Type.Optional(Type.Boolean()), background: Type.Optional(Type.Integer()), force: Type.Optional(Type.Integer()) }),
@@ -128,6 +149,49 @@ export function settingsTool(deps: FactoryDeps) {
       enable_extensions: names,
       disable_extensions: names,
       system_prompt: Type.Optional(Type.String({ description: "The whole new SYSTEM_PROMPT.md template. Read it first; keep its {{variables}}." })),
+      subagents: Type.Optional(
+        Type.Object(
+          {
+            model: Type.Optional(StringEnum(GRADES)),
+            thinking: Type.Optional(StringEnum(THINKING_LEVELS)),
+            max_spend: Type.Optional(Type.Number({ description: "Dollars per subagent." })),
+            max_minutes: Type.Optional(Type.Integer({ description: "Minutes per subagent." })),
+            max_running: Type.Optional(Type.Integer({ description: "How many run at once." })),
+          },
+          { description: "Defaults for subagents a call leaves a field out of (Settings > Subagents)." },
+        ),
+      ),
+      tool_summary: Type.Optional(
+        Type.Object(
+          {
+            every: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: "Sum up every N tool calls in one line." })),
+            model: Type.Optional(StringEnum(GRADES, { description: "The grade that writes the summaries. Lightweight C+ by default." })),
+            thinking: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking per summary. Low by default." })),
+            lines: Type.Optional(Type.Integer({ minimum: 1, maximum: TOOL_SUMMARY_LINES_MAX, description: "Lines a summary shows in the agent panel before it is cut off. 2 by default." })),
+            prompt: Type.Optional(Type.String({ description: 'The one custom prompt for the summarizer. Saving one also runs it unless custom says otherwise; "" deletes it and runs the default.' })),
+            custom: Type.Optional(Type.Boolean({ description: "true runs the custom prompt, false runs the default one. The custom prompt is kept either way." })),
+          },
+          { description: "The Tool Summary extension (Settings > Tool Summary). Turn it on or off with enable_extensions or disable_extensions tool-summary." },
+        ),
+      ),
+      pages: Type.Optional(
+        Type.Object(
+          {
+            label: Type.Optional(Type.String({ description: 'The list\'s plural name: "Pages", or "Reports" in a factory that writes reports.' })),
+            folders: Type.Optional(Type.Boolean({ description: "Whether the list has folders." })),
+          },
+          { description: "The list on the left." },
+        ),
+      ),
+      brand: Type.Optional(
+        Type.Object(
+          {
+            icon: Type.Optional(Type.String({ description: 'The product\'s icon as SVG markup, shown after the factory\'s mark. "" removes it.' })),
+            favicon: Type.Optional(Type.String({ description: 'The browser tab\'s icon as SVG markup. "" keeps the factory\'s own.' })),
+          },
+          { description: "The product the factory works on." },
+        ),
+      ),
     }),
     enums: { action: ACTIONS },
     example: { action: "update", theme: "midnight" },
@@ -140,14 +204,15 @@ export function settingsTool(deps: FactoryDeps) {
         const stack = s.models.stack.map((row) => {
           const m = agent.modelView(row);
           const provider = providerOf(row);
-          const modelDesc = provider === "openrouter" ? row.model : `${provider}:${row.model}`;
+          const modelDesc = qualifiedModelId(row.model, provider);
           const billing =
             provider === "openai-codex"
               ? "Codex subscription"
               : provider === "antigravity"
                 ? "Antigravity subscription"
                 : `$${m.cost.input}/$${m.cost.output} per M tokens`;
-          return `${tierLabel(row.grade)}${s.models.showAsTiers ? "" : ` = ${modelDesc}`}: ${provider}, ${m.available ? Math.round(m.contextWindow / 1000) + "k context" : "unavailable"}, ${billing}${row.grade === s.agent.model ? " (current)" : ""}`;
+          const pin = row.openrouterProvider ? `, endpoint ${row.openrouterProvider}` : "";
+          return `${tierLabel(row.grade)}${s.models.showAsTiers ? "" : ` = ${modelDesc}`}: ${provider}, ${m.available ? Math.round(m.contextWindow / 1000) + "k context" : "unavailable"}, ${billing}${pin}${row.grade === s.agent.model ? " (current)" : ""}`;
         });
         return toolText(
           [
@@ -157,13 +222,21 @@ export function settingsTool(deps: FactoryDeps) {
             `model: ${tierLabel(s.agent.model)}, thinking ${s.agent.thinking}, when busy ${s.agent.whenBusy}`,
             `thinking in the chat: ${s.models.thinkingDisplay}`,
             `show cron runs: ${s.showCronRuns ? "on" : "off"}`,
-            `providers:\n${providers.map((p) =>
-              `  ${p.id}: configured=${p.configured}, source=${p.source ?? "none"}${p.models ? ", models=" + p.models.map((m) => m.id).join(", ") : ""}`
-            ).join("\n")}`,
+            `providers:\n${providers
+              .map(
+                (p) =>
+                  `  ${p.id}: configured=${p.configured}, source=${p.source ?? "none"}${p.status ? `, status=${p.status}${p.reason ? ` (${p.reason})` : ""}` : ""}${p.models ? ", models=" + p.models.map((m) => m.id).join(", ") : ""}`,
+              )
+              .join("\n")}`,
             `model stack:\n${stack.map((l) => `  ${l}`).join("\n")}`,
             `compaction: ${s.agent.compaction.enabled ? "on" : "off"}, background at ${s.agent.compaction.background} tokens, force at ${s.agent.compaction.force}`,
             `extensions:\n${agent.extensions().map((e) => `  ${e.name} ${e.enabled ? "on" : "off"}${e.locked ? " (locked)" : ""}: ${e.tools.join(", ") || "prompt only"}`).join("\n")}`,
             `disabled tools: ${s.agent.disabledTools.join(", ") || "none"}`,
+            `your name: ${s.agentName || "none yet"} (agent_identity changes it)`,
+            `subagent defaults: ${tierLabel(s.subagents.model)}, thinking ${s.subagents.thinking}, $${s.subagents.maxSpend} and ${s.subagents.maxMinutes} minutes each, up to ${s.subagents.maxRunning} at once`,
+            `list: "${s.pages.label}", folders ${s.pages.folders ? "on" : "off"}`,
+            `brand: product icon ${s.brand.icon ? "set" : "none"}, tab icon ${s.brand.favicon ? "set" : "the factory's"}`,
+            `tool summary: every ${s.toolSummary.every} tool calls on ${tierLabel(s.toolSummary.model)}, thinking ${s.toolSummary.thinking}, ${s.toolSummary.lines} lines in the panel, ${s.toolSummary.custom ? "the custom prompt" : s.toolSummary.prompt.trim() ? "the default prompt (a custom one is saved)" : "the default prompt"}, ${s.agent.disabledExtensions.includes("tool-summary") ? "off" : "on"}`,
             `hotkeys: ${Object.entries(hotkeyMap(s.hotkeys)).map(([id, combo]) => `${id} ${combo}`).join(", ")}`,
             `animations: ${ANIMATION_SWITCHES.map((a) => `${a.id} ${s.animations[a.id] ? "on" : "off"}`).join(", ")}, bar pulse ${s.animations.barPulse}`,
             `nav bars (shown items with their width, then hidden ones):\n${NAV_BARS.map((b) => {
@@ -178,7 +251,8 @@ export function settingsTool(deps: FactoryDeps) {
       try {
         if (args.refresh_provider) {
           await deps.auth.refreshModels(args.refresh_provider);
-          if (Object.keys(args).length === 2) return toolText("Refreshed Antigravity models.");
+          const hasOther = Object.entries(args).some(([k, v]) => k !== "action" && k !== "refresh_provider" && v !== undefined);
+          if (!hasOther) return toolText(`Refreshed ${providerLabel(args.refresh_provider)} models.`);
         }
         const s = deps.settings.get();
         const toggle = (list: string[], on?: string[], off?: string[]) => [...new Set([...list.filter((n) => !(on ?? []).includes(n)), ...(off ?? [])])];
@@ -200,6 +274,31 @@ export function settingsTool(deps: FactoryDeps) {
               }
             : {}),
           ...(args.show_cron_runs !== undefined ? { showCronRuns: args.show_cron_runs } : {}),
+          ...(args.subagents
+            ? {
+                subagents: {
+                  ...(args.subagents.model !== undefined ? { model: args.subagents.model } : {}),
+                  ...(args.subagents.thinking !== undefined ? { thinking: args.subagents.thinking } : {}),
+                  ...(args.subagents.max_spend !== undefined ? { maxSpend: args.subagents.max_spend } : {}),
+                  ...(args.subagents.max_minutes !== undefined ? { maxMinutes: args.subagents.max_minutes } : {}),
+                  ...(args.subagents.max_running !== undefined ? { maxRunning: args.subagents.max_running } : {}),
+                },
+              }
+            : {}),
+          ...(args.tool_summary
+            ? {
+                toolSummary: {
+                  ...(args.tool_summary.every !== undefined ? { every: args.tool_summary.every } : {}),
+                  ...(args.tool_summary.model !== undefined ? { model: args.tool_summary.model } : {}),
+                  ...(args.tool_summary.thinking !== undefined ? { thinking: args.tool_summary.thinking } : {}),
+                  ...(args.tool_summary.lines !== undefined ? { lines: args.tool_summary.lines } : {}),
+                  ...(args.tool_summary.prompt !== undefined ? { prompt: args.tool_summary.prompt, custom: args.tool_summary.prompt.trim() !== "" } : {}),
+                  ...(args.tool_summary.custom !== undefined ? { custom: args.tool_summary.custom } : {}),
+                },
+              }
+            : {}),
+          ...(args.pages ? { pages: args.pages } : {}),
+          ...(args.brand ? { brand: args.brand } : {}),
           ...(args.show_models_as_tiers !== undefined || args.thinking_display !== undefined || args.stack
             ? {
                 models: {
@@ -221,16 +320,16 @@ export function settingsTool(deps: FactoryDeps) {
           },
         };
         if (args.model !== undefined && args.thinking === undefined) {
-          const line = (patch.models?.stack ?? s.models.stack).find((r) => r.grade === args.model);
-          if (line) patch.agent!.thinking = line.thinking;
+          const row = (patch.models?.stack ?? s.models.stack).find((r) => r.grade === args.model);
+          if (row) patch.agent!.thinking = row.thinking;
         }
         await deps.patchSettings(patch);
         if (args.system_prompt !== undefined) agent.writePrompt(args.system_prompt);
         const changed = Object.keys(args).filter((k) => k !== "action");
         return toolText(`Updated ${changed.join(", ")}. Model, tool and prompt changes apply from your next request.`);
-      } catch (exc) {
-        if (exc instanceof SettingsError || exc instanceof AuthError || (exc as Error).name === "PromptError") return toolError((exc as Error).message);
-        throw exc;
+      } catch (error) {
+        if (error instanceof SettingsError || error instanceof AuthError || (error as Error).name === "PromptError") return toolError((error as Error).message);
+        throw error;
       }
     },
   });

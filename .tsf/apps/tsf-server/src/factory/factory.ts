@@ -1,10 +1,12 @@
-// openFactory: everything the server runs, opened in order. Settings, tsf.sqlite (pages, cron runs, traces), the model
-// catalog, the extensions, the durable harness and its root conversation (the factory agent), the trace projector and
-// the cron scheduler. close() shuts it all down.
+// openFactory: everything the server runs, opened in order. Settings, tsf.sqlite (pages, cron runs, traces, subagents,
+// job runs, preferences, tool summaries), the model catalog, the classifier model, the extensions, the durable harness
+// and its root conversation (the factory agent), the trace projector, subagents and jobs picking up where they were,
+// and the cron scheduler. close() shuts it all down.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { DEPLOY_PENDING_JOB_ID, WORK_BOARD_JOB_ID, tierLabel, toPolicy, type FactoryState } from "@tsf/shared";
+import { DEPLOY_PENDING_JOB_ID, WORK_BOARD_JOB_ID, providerLabel, providerOf, tierLabel, toPolicy, type FactoryState, type ModelProvider } from "@tsf/shared";
 import { createModelCatalog, FileCredentialStore, FileModelsStore, openHarness, type DurableHarness } from "#durable";
+import { createClassifier } from "#classifier";
 import { createExtensions, FAUX_RULES } from "../../harness_engineering/index.ts";
 import type { Config } from "../config.ts";
 import type { Logger } from "../log.ts";
@@ -20,7 +22,13 @@ import { SnippetService } from "./snippets.ts";
 import { ThemeService } from "./themes.ts";
 import { TicketStore } from "./tickets.ts";
 import { TraceStore } from "./traces.ts";
-import { PageStore } from "./pages.ts";
+import { ComponentStore, PageStore } from "./pages.ts";
+import { JobService, jobsDir } from "./jobs.ts";
+import { runText } from "../../harness_engineering/jobs/tools/jobs.ts";
+import { PreferenceService } from "./preferences.ts";
+import { SubagentService } from "./subagents.ts";
+import { ToolSummaryService } from "./summaries.ts";
+import { TelegramService, type TelegramApi } from "./telegram.ts";
 
 export interface Factory extends FactoryDeps {
   durable: DurableHarness;
@@ -30,7 +38,15 @@ export interface Factory extends FactoryDeps {
 export async function openFactory(
   config: Config,
   log: Logger,
-  options: { cron?: boolean; deployMonitor?: boolean; deployExecutor?: DeployExecutor } = {},
+  options: {
+    cron?: boolean;
+    jobsDir?: string;
+    deployMonitor?: boolean;
+    deployExecutor?: DeployExecutor;
+    telegramMonitor?: boolean;
+    telegramApi?: TelegramApi;
+    telegramToken?: string;
+  } = {},
 ): Promise<Factory> {
   const { dataDir } = config.paths;
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -38,11 +54,25 @@ export async function openFactory(
   const db = openDb(join(dataDir, "tsf.sqlite"));
   const settings = new SettingsStore(config.paths.settingsFile, log);
   const pages = new PageStore(db, bus);
+  const components = new ComponentStore(db, join(config.harnessDir, "pages", "components"), bus);
   const tickets = new TicketStore(db, bus);
   const deploy = new DeployService(
     { rootDir: config.paths.rootDir, tsfDir: config.paths.tsfDir, dataDir, settings, tickets, bus, log },
     options.deployExecutor,
   );
+  const telegram = new TelegramService({
+    settings,
+    tickets,
+    deploy,
+    log,
+    dataDir,
+    agent: () => deps.agent(),
+    api: options.telegramApi,
+    token: options.telegramToken,
+  });
+  deploy.setOnReachability((status) => {
+    void telegram.notifyReachability(status);
+  });
   const cron = new CronService(settings, db, bus, log);
   const snippets = new SnippetService(settings, () => promptVars({ config, settings }));
   const themes = new ThemeService(settings);
@@ -56,27 +86,78 @@ export async function openFactory(
     modelsStore,
     fauxRules: FAUX_RULES,
     log,
+    // Relay providers come from settings.json; their keys from the environment loadEnv filled.
+    relay: { cacheDir: join(dataDir, "relay-models"), providers: settings.get().providers },
   });
   await catalog.refreshProvider("antigravity", { allowNetwork: false });
+  const classifier = createClassifier({
+    offline: config.provider === "faux",
+    log,
+    onCall: (call) => {
+      traces.recordAux({ kind: "classifier", caller: call.caller, model: call.model, cost: call.cost, ms: call.ms, detail: call.questions.join(", ") });
+      bus.changed();
+    },
+  });
+  const preferences = new PreferenceService(db, bus, log);
+
+  const lifecycle = new AbortController();
   let agent: AgentService | undefined;
   let applied: Promise<void> = Promise.resolve();
   function applySettings(changeCatalog?: () => Promise<void>): Promise<void> {
-    applied = applied.catch(() => {}).then(async () => {
-      try {
-        if (changeCatalog) await changeCatalog();
-      } finally {
-        const current = settings.get();
-        await catalog.ensure(current.models.stack);
-        await deps.agent().apply(current);
-      }
-    }).finally(() => bus.changed());
+    applied = applied
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const current = settings.get();
+          // A settings change may add, change or drop relays; the catalog follows before the stack is checked.
+          catalog.setRelayProviders(current.providers);
+          if (changeCatalog) await changeCatalog();
+        } finally {
+          const current = settings.get();
+          await catalog.ensure(current.models.stack);
+          await auth.refresh();
+          await deps.agent().apply(current);
+          if (config.provider !== "faux") {
+            for (const provider of current.providers) if (catalog.relayStale(provider.id)) discoverInBackground(provider.id);
+          }
+        }
+      })
+      .finally(() => bus.changed());
     return applied;
   }
-  const auth = new AuthService(catalog, bus, log, config.provider === "faux", credentials,
-    (change) => applySettings(change));
+  const auth = new AuthService(
+    catalog,
+    bus,
+    log,
+    config.provider === "faux",
+    credentials,
+    (change) => applySettings(change),
+    // What the test button asks: the stack's model for that provider, else the first one discovery or an override knows.
+    (provider) =>
+      settings.get().models.stack.find((row) => providerOf(row) === provider)?.model ?? catalog.providerModels(provider)[0]?.id,
+  );
   await auth.refresh();
-  const lifecycle = new AbortController();
+  /** Probe a relay off the boot path: a slow or dead endpoint never delays the factory. */
+  function discoverInBackground(provider: ModelProvider) {
+    if (config.provider === "faux" || process.env.PI_OFFLINE !== undefined || lifecycle.signal.aborted) return;
+    void catalog
+      .refreshProvider(provider, { force: true, signal: lifecycle.signal })
+      .then(async () => {
+        if (lifecycle.signal.aborted) return;
+        await auth.refresh();
+        if (agent && !lifecycle.signal.aborted) await agent.apply();
+        if (!lifecycle.signal.aborted) bus.changed();
+      })
+      .catch((error) => {
+        if (!lifecycle.signal.aborted) log.warn("models.relay_refresh_failed", { provider, error: String(error) });
+      });
+  }
+  if (config.provider !== "faux") {
+    for (const provider of catalog.providers()) if (provider.relay && catalog.relayStale(provider.id)) discoverInBackground(provider.id);
+  }
+  traces.onModelError = (provider, message) => auth.providerError(provider, message);
   await catalog.ensure(settings.get().models.stack);
+  const subagents = new SubagentService({ config, log, bus, catalog, auth, settings, traces }, db);
 
   const deps: FactoryDeps = {
     config,
@@ -86,17 +167,30 @@ export async function openFactory(
     auth,
     settings,
     async patchSettings(patch) {
-      const next = settings.patch(patch);
+      // A provider whose probe found no chat route cannot run a model: refuse a stack row that names it, with the reason.
+      const next = settings.patch(patch, {
+        providerProblem: (id) => {
+          const status = catalog.relayStatus(id);
+          return status?.status === "not_chat" ? status.reason : undefined;
+        },
+      });
       await applied;
       return next;
     },
     pages,
+    components,
     tickets,
     deploy,
     cron,
     snippets,
     themes,
     traces,
+    classifier,
+    subagents,
+    preferences,
+    jobs: undefined as unknown as JobService,
+    summaries: undefined as unknown as ToolSummaryService,
+    telegram,
     agent: () => {
       if (!agent) throw new Error("The agent is not open yet");
       return agent;
@@ -104,6 +198,14 @@ export async function openFactory(
     state: () => state(),
     ui: (command) => bus.emit({ type: "ui", command }),
   };
+
+  deps.jobs = new JobService(() => deps, db, options.jobsDir ?? jobsDir(config.appDir));
+  deps.summaries = new ToolSummaryService(() => deps, db);
+  const jobs = deps.jobs;
+  // A page shows what the run that wrote it cost: the whole job run when a job asked for it.
+  pages.costOf = (origin) => (origin.jobRunId !== undefined ? (jobs.getRun(origin.jobRunId)?.cost ?? 0) : traces.runCost(origin.runId));
+  await jobs.discover();
+  cron.setJobs(jobs);
 
   const entries = createExtensions(deps);
   const durable = await openHarness({
@@ -119,7 +221,19 @@ export async function openFactory(
   agent = new AgentService(deps, durable, entries, root);
   await agent.apply();
   await agent.watch();
+  // Eager preferences load into a context when it starts: a new context or a compaction refreshes the snapshot.
+  const stopPreferences = durable.harness.subscribeCommits((publication) => {
+    for (const change of publication.changes)
+      if (change.type === "entry" && change.value.conversationId === root.id && (change.value.kind === "pi.compaction" || change.value.kind === "pi.reset"))
+        preferences.load(change.value.kind === "pi.reset" ? "new context" : "compaction");
+  });
+  const stopSummaries = deps.summaries.start(durable.harness, root.id as number);
+  subagents.attach(durable, entries, (info) => agent!.sendSubagentReport(info, subagents.reporting(info.id)));
+  const stopSubagentChecks = bus.onChange(() => subagents.check());
   durable.harness.resume();
+  jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
+  jobs.resume();
+  jobs.watch();
 
   const unsubscribe = settings.subscribe(() => {
     void applySettings().catch((error) => log.error("agent.apply_failed", { error: String(error) }));
@@ -148,22 +262,47 @@ export async function openFactory(
     return undefined;
   });
   if (options.deployMonitor !== false) deploy.start();
-  if (options.cron !== false) cron.start((job, at, requestId) => agent!.sendCron(job, at, requestId));
+  if (options.telegramMonitor !== false) telegram.start();
+  if (options.cron !== false)
+    cron.start(
+      (job, at, requestId) => agent!.sendCron(job, at, requestId),
+      (job, requestId) => ({ runId: jobs.run(job.job!, { trigger: "cron", request: requestId }).id }),
+    );
 
   function state(): FactoryState {
     const s = settings.get();
     const a = deps.agent();
     const active = a.model(s);
     const authWarnings: string[] = [];
+    const envFile = join(config.paths.rootDir, ".env");
+    /** What a person should do about a provider the active model needs: its own key variable, never OpenRouter's. */
+    const notConnected = (provider: string): string => {
+      const known = auth.providers().find((p) => p.id === provider);
+      if (provider === "openai-codex") return "OpenAI Codex is not connected. Sign in under Settings > Model or run: tsf auth login openai-codex.";
+      if (provider === "antigravity") return "Google Antigravity is not connected. Sign in under Settings > Model or run: tsf auth login antigravity.";
+      if (provider === "openrouter")
+        return `OPENROUTER_API_KEY is not set. Add it to ${envFile} and restart, or select a grade with a connected subscription in Settings > Model.`;
+      if (known?.keyEnv)
+        return `${known.name} is not connected: set ${known.keyEnv} in ${envFile} (and restart) or save a key under Settings > Model > Providers. Check it with: tsf auth test ${provider}.`;
+      return `${known?.name ?? provider} is not connected: save an API key under Settings > Model > Providers. Check it with: tsf auth test ${provider}.`;
+    };
     if (config.provider !== "faux") {
-      if (active.provider === "openrouter" && !auth.isConfigured("openrouter")) {
-        authWarnings.push(
-          `OPENROUTER_API_KEY is not set. Add it to ${join(config.paths.rootDir, ".env")} and restart, or select a grade with a connected subscription in Settings > Model.`,
-        );
-      } else if (active.provider === "openai-codex" && !auth.isConfigured("openai-codex")) {
-        authWarnings.push("OpenAI Codex is not connected. Sign in under Settings > Model or run: tsf auth login openai-codex.");
-      } else if (active.provider === "antigravity" && !auth.isConfigured("antigravity")) {
-        authWarnings.push("Google Antigravity is not connected. Sign in under Settings > Model or run: tsf auth login antigravity.");
+      if (!auth.isConfigured(active.provider)) {
+        authWarnings.push(notConnected(active.provider));
+      } else {
+        const status = auth.relayProblem(active.provider);
+        if (status) authWarnings.push(`${auth.providers().find((p) => p.id === active.provider)?.name ?? active.provider}: ${status}`);
+      }
+      if (deps.summaries.enabled()) {
+        const summaryRow = s.models.stack.find((r) => r.grade === s.toolSummary.model) ?? s.models.stack.at(-1);
+        const summaryProvider = summaryRow ? providerOf(summaryRow) : undefined;
+        if (summaryRow && summaryProvider && summaryProvider !== active.provider && !auth.isConfigured(summaryProvider)) {
+          const label = tierLabel(summaryRow.grade);
+          const summaryName = auth.providers().find((p) => p.id === summaryProvider)?.name;
+          authWarnings.push(
+            `Tool Summary (${label}) uses ${providerLabel(summaryProvider, summaryName)}, which is not connected. ${notConnected(summaryProvider)} Pick another grade in Settings > Tool Summary or turn off Tool Summary.`,
+          );
+        }
       }
     }
     const providers = auth.providers();
@@ -185,6 +324,12 @@ export async function openFactory(
       tickets: tickets.list(),
       deployTarget: deploy.status(),
       cron: cron.list(),
+      subagents: subagents.list(),
+      jobs: jobs.list(),
+      jobRuns: jobs.runs(),
+      preferences: preferences.list(),
+      preferencesLoaded: preferences.loaded(),
+      classifier: { backend: classifier.backend, model: classifier.model },
       spend: traces.spend(),
       today: traces.today(),
       warnings: [
@@ -215,10 +360,17 @@ export async function openFactory(
       lifecycle.abort();
       cron.stop();
       deploy.stop();
+      telegram.stop();
       settings.close();
       unsubscribe();
       await auth.close();
       await applied.catch(() => {});
+      jobs.close();
+      subagents.close();
+      stopSubagentChecks();
+      stopPreferences();
+      stopSummaries();
+      await deps.summaries.settle();
       await agent?.close();
       stopTraces();
       await durable.close();

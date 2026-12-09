@@ -17,6 +17,42 @@ export const FAUX_RULES: FauxRule[] = [
     if (!/^# Scheduled Run:/m.test(turn.lastUser)) return undefined;
     return say("Cron run done. Nothing changed.");
   },
+  // A subagent's task: "Sleeper" runs past its time limit, anything else answers at once.
+  (turn) => {
+    const name = turn.lastUser.match(/^# Task: (.+)$/m)?.[1];
+    if (!name) return undefined;
+    if (name === "Sleeper" && !turn.results.length) return call("bash", { command: "sleep 4" });
+    if (name === "Deep sleeper" && !turn.results.length) return call("bash", { command: "sleep 30" });
+    if (/check budget/i.test(turn.lastUser) && !turn.results.length) return call("check_spend", {});
+    return say(`Faux answer from ${name}: done.${turn.results.length ? ` ${turn.results[0].text}` : ""}`);
+  },
+  (turn) => (/^# Time Is Up/m.test(turn.lastUser) ? say("Faux last answer: out of time, here is what I have.") : undefined),
+  (turn) => (/^# Subagent Report:/m.test(turn.lastUser) ? say(`Noted the subagent's answer. Still running: ${/STILL_RUNNING`: (.*)/.exec(turn.lastUser)?.[1]}.`) : undefined),
+  (turn) => (/^# Job Step:/m.test(turn.lastUser) ? say("Job step done.") : undefined),
+  (turn) => (/^# Job Report:/m.test(turn.lastUser) ? say("Reported the job run.") : undefined),
+  (turn) => {
+    const id = turn.lastUser.match(/^start job (\S+)$/i)?.[1];
+    if (!id) return undefined;
+    const result = turn.results.find((r) => r.name === "jobs_run");
+    if (result) return say(`Started: ${result.text.slice(0, 400)}`);
+    return call("jobs_run", { id, wait_seconds: 30 });
+  },
+  (turn) => {
+    if (!/\bsubagent\b/i.test(turn.lastUser)) return undefined;
+    if (turn.results.some((r) => r.name === "subagent_run")) return say(`Subagent result: ${turn.results.find((r) => r.name === "subagent_run")!.text.slice(0, 200)}`);
+    return call("subagent_run", { name: "Faux researcher", prompt: "Say that the research is done.", model: "C", max_spend: 0.05, max_minutes: 1 });
+  },
+  (turn) => {
+    if (!/\bname yourself\b/i.test(turn.lastUser)) return undefined;
+    if (turn.results.some((r) => r.name === "agent_identity")) return say("I am Faux now.");
+    return call("agent_identity", { action: "set", name: "Faux" });
+  },
+  (turn) => {
+    const what = turn.lastUser.match(/^remember I like (.+)$/i)?.[1];
+    if (!what) return undefined;
+    if (turn.results.some((r) => r.name === "create_user_preference")) return say("Saved.");
+    return call("create_user_preference", { what, weight: 2 });
+  },
   (turn) => {
     if (!/\b(page|dashboard|panel)\b/i.test(turn.lastUser) || /refresh/i.test(turn.lastUser)) return undefined;
     if (turn.results.some((r) => r.name === "pages_create")) return say("Built the Hello page.");

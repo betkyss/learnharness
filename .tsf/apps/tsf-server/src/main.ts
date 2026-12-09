@@ -14,9 +14,14 @@ for (const warning of config.warnings) log.warn("config.warning", { warning });
 const factory = await openFactory(config, log);
 const { http, hub } = createHttpApp(factory);
 const server = http.listen(config.port, config.host);
-await new Promise<void>((resolve, reject) => {
+await new Promise<void>((resolve) => {
   server.once("listening", resolve);
-  server.once("error", reject);
+  // A taken port: exit, so the process does not hold the data dir without serving.
+  server.once("error", (error) => {
+    log.error("server.listen_failed", { port: config.port, error: String(error) });
+    console.error(`\n  Cannot listen on ${config.host}:${config.port}: ${(error as NodeJS.ErrnoException).code ?? error}\n`);
+    process.exit(1);
+  });
 });
 server.keepAliveTimeout = 65_000;
 const url = `http://${config.host === "0.0.0.0" ? "localhost" : config.host}:${config.port}`;

@@ -42,10 +42,11 @@ In git mode the box is a real checkout with your git identity, so a factory that
 
 - **Code**: rsync sends everything git would keep (`.gitignore` is respected), without `.git/`, `node_modules/`, `dist/`, `.data/` and `.env`. Git mode fast-forwards the box's checkout instead. If the box has its own commits or edits that conflict, the sync stops and changes nothing.
 - **Settings**: the device owns its `.tsf/settings.json`. The first deploy takes yours, and later syncs keep the device's (cron jobs and themes changed there survive). In git mode it stays out of commits made on the box. `TSF_DEPLOY_SETTINGS=push just tsf deploy sync <target>` takes yours again.
+
 On the box, connect subscriptions through Settings > Model after `just tsf deploy open <target>`. From a terminal, run `just tsf deploy cli <target> auth login openai-codex --device` or `just tsf deploy cli <target> auth login antigravity`. For Google, open the printed URL locally and paste the complete callback into the waiting terminal. Check the connection with `just tsf deploy cli <target> auth status`.
 
-- **Secrets**: when supplied, the box's `.env` gets `OPENROUTER_API_KEY` from your shell, else the codebase root `.env` (the order the factory itself uses, so the box gets the key your factory runs with), plus `TSF_HOST` and `TSF_PORT`. `up` stops before touching the box when OpenRouter rejects the key. Add more with `TSF_DEPLOY_ENV_KEYS="GITHUB_TOKEN,SENTRY_TOKEN"`. Written over ssh stdin, mode 600. The git token goes only to the credential file, never to the `.env` or the remote URL.
-- **Data**: conversations, pages, traces and the device's own token stay on the device in `.tsf/apps/tsf-server/.data/`. A first `up` starts the device with empty data. `move` switches a factory you ran here to the device: it stops the factory here, then sends `tsf.sqlite` (pages, folders, traces, cron runs and the tables your extensions add, like a board's tickets) and `images/`. When present, it also moves `auth.json` and `models-cache.json` with mode 0600. Replaced provider files have a `.before-move-<time>` backup beside them. The device keeps its token, settings and its own conversation (`agent.sqlite` holds this machine's paths), and its previous `tsf.sqlite` stays beside the new one as `tsf.sqlite.before-move-<time>`. Do not start the factory here again while the device runs it.
+- **Secrets**: when supplied, the box's `.env` gets `OPENROUTER_API_KEY`, `TYPESAFE_API_KEY` and `TSF_CLASSIFIER_MODEL` from your shell, else the codebase root `.env` (the order the factory itself uses, so the box gets the keys your factory runs with), plus `TSF_HOST` and `TSF_PORT`. `up` stops before touching the box when OpenRouter rejects a supplied key. Add more with `TSF_DEPLOY_ENV_KEYS="GITHUB_TOKEN,SENTRY_TOKEN"`, set in the shell or the codebase root `.env` (`.env.example` only documents names, and deploy never reads it). Written over ssh stdin, mode 600. The git token goes only to the credential file, never to the `.env` or the remote URL.
+- **Data**: conversations, pages, traces and the device's own token stay on the device in `.tsf/apps/tsf-server/.data/`. A first `up` starts the device with empty data. `move` switches a factory you ran here to the device: it stops the factory here, then sends `tsf.sqlite` (pages, folders, traces, cron runs and the tables your extensions add, like a board's tickets) and `images/`. When present, it also moves `auth.json` and `models-cache.json` with mode 0600 (replaced provider files get a `.before-move-<time>` backup beside them). The device keeps its token, settings and its own conversation (`agent.sqlite` holds this machine's paths), and its previous `tsf.sqlite` stays beside the new one as `tsf.sqlite.before-move-<time>`. Do not start the factory here again while the device runs it.
 
 ## The application on the box
 
@@ -59,6 +60,32 @@ just app build
 ```
 
 On exe.dev, an application port between 3000 and 9999 answers at `https://<vm>.exe.xyz:<port>/` behind your login when it listens on `0.0.0.0`.
+
+The application as a service on Linux (exe.dev): a systemd unit that reads the codebase's `.env` and listens on `0.0.0.0` on the box only, so your laptop's copy keeps its own host.
+
+```bash
+if [ "$(uname -s)" = Linux ]; then
+  sudo -n tee /etc/systemd/system/app.service >/dev/null <<UNIT
+[Unit]
+Description=The application
+After=network-online.target
+
+[Service]
+User=$(id -un)
+WorkingDirectory=$PWD
+EnvironmentFile=$PWD/.env
+Environment=APP_HOST=0.0.0.0
+ExecStart=$(command -v just) app start
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo -n systemctl daemon-reload && sudo -n systemctl enable app >/dev/null 2>&1 && sudo -n systemctl restart app
+  echo "service app $(systemctl is-active app)"
+fi
+```
 
 ## Security
 

@@ -7,9 +7,10 @@ Start with `tsf health`, `tsf status` (it lists warnings) and `just tsf logs`.
 | `The factory is not running at http://127.0.0.1:4900` | Server down | `just tsf up`; if it exits, read `just tsf logs` |
 | `No token` from the CLI | The server never started in this checkout | `just tsf up` once; it writes `.data/token` |
 | Browser shows the lock screen | No session cookie for this origin | `tsf open` (it signs in); or paste the token from `just tsf token` yourself |
-| Banner: `OPENROUTER_API_KEY is not set` | Key missing from the codebase root `.env` | The user adds it, then `just tsf restart` |
+| Banner: `OPENROUTER_API_KEY is not set` | Active grade (or enabled Tool Summary) uses OpenRouter and the key is missing from the codebase root `.env` | Add `OPENROUTER_API_KEY` to `.env` and `just tsf restart`, or pick a grade on a connected subscription in Settings > Model (or Settings > Tool Summary) |
+| Banner: `OpenAI Codex is not connected` or `Google Antigravity is not connected` | Active grade (or enabled Tool Summary) uses a subscription that is not signed in | Sign in under Settings > Model > Providers, run `tsf auth login openai-codex` or `tsf auth login antigravity`, or switch to a grade on a connected provider |
 | Requests fail with 401, or spend lands on another account, though `.env` holds a good key | A key exported in your shell wins over `.env` (factory, `just` and deploy) | Compare fingerprints with the snippet in [init.md](init.md#1-init-copy-the-template), never the keys; then `env -u OPENROUTER_API_KEY just tsf restart`, or remove the export from the shell profile |
-| Banner: a grade `points at ... which OpenRouter does not list` | A stack model id is wrong or retired | Settings > Model with tiers off, or edit `models.stack` |
+| Banner: `<tier> is unavailable on <provider>` | A stack model id is wrong, retired, or not enabled on the signed-in account | Turn on Full Model Names in Settings > Model to pick an available model, refresh Antigravity (`tsf auth refresh antigravity`), or edit `models.stack` |
 | Banner: `settings.json ...` | A hand edit is invalid; the old value is in use | Fix the field named in the banner and save |
 | `The factory database is already open in process N` | Another server owns `agent.sqlite` | `just tsf down`, or kill N if it is a stale dev server |
 | `EADDRINUSE` in the log | Port taken (often `just tsf dev` and `up` together) | Stop one, or set `TSF_PORT` in `.env` |

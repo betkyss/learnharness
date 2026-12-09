@@ -8,15 +8,17 @@ import { pagesCreateTool } from "./tools/pages-create.ts";
 import { pagesDeleteTool } from "./tools/pages-delete.ts";
 import { pagesReadTool } from "./tools/pages-read.ts";
 import { pagesUpdateTool } from "./tools/pages-update.ts";
+import { componentsStashTool } from "./tools/components-stash.ts";
 
 export function pagesExtension(deps: FactoryDeps): ExtensionEntry {
   return {
     extension: defineExtension({
       name: "pages",
-      tools: [pagesReadTool(deps), pagesCreateTool(deps), pagesUpdateTool(deps), pagesDeleteTool(deps)],
+      tools: [pagesReadTool(deps), pagesCreateTool(deps), pagesUpdateTool(deps), pagesDeleteTool(deps), componentsStashTool(deps)],
       sections: [fileSection("pages", join(deps.config.harnessDir, "pages", "prompt.md"), deps)],
     }),
     title: "Pages",
-    description: "pages_read, pages_create, pages_update and pages_delete: the agent keeps the list of folders and pages on the left current.",
+    description:
+      "pages_read, pages_create, pages_update and pages_delete: the agent keeps the list on the left current. components_stash: the page-kit parts it reuses.",
   };
 }

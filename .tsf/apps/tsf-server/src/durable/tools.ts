@@ -20,13 +20,31 @@ export interface AppToolSpec<P extends TSchema, D extends JsonValue = JsonValue>
   example?: Record<string, unknown>;
 }
 
+/** Models sometimes send an array or object field as a JSON string. Parse it back when the schema wants one. */
+function unstring(schema: TSchema, args: unknown): unknown {
+  const props = (schema as { properties?: Record<string, { type?: string }> }).properties;
+  if (!props || !args || typeof args !== "object") return args;
+  const out = { ...(args as Record<string, unknown>) };
+  for (const [field, prop] of Object.entries(props)) {
+    const value = out[field];
+    if (typeof value !== "string" || (prop.type !== "array" && prop.type !== "object")) continue;
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (prop.type === "array" ? Array.isArray(parsed) : parsed && typeof parsed === "object" && !Array.isArray(parsed)) out[field] = parsed;
+    } catch {
+      // Not JSON: schema validation reports it.
+    }
+  }
+  return out;
+}
+
 export function defineAppTool<P extends TSchema, D extends JsonValue = JsonValue>(spec: AppToolSpec<P, D>): ToolRegistration<P, D> {
   const { enums, example, ...tool } = spec;
-  if (!enums) return defineTool<P, D>(tool);
   return defineTool<P, D>({
     ...tool,
-    prepareArguments: (args: unknown) => {
-      if (args && typeof args === "object")
+    prepareArguments: (raw: unknown) => {
+      const args = unstring(tool.parameters, raw);
+      if (enums && args && typeof args === "object")
         for (const [field, allowed] of Object.entries(enums)) {
           const value = (args as Record<string, unknown>)[field];
           if (value === undefined || (typeof value === "string" && allowed.includes(value))) continue;

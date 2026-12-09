@@ -1,8 +1,10 @@
 // Pages and folders: the list on the left of the factory. The agent writes pages (HTML panels) with the pages tools and
 // sorts them into folders; people can rename, move and delete both. Stored in tsf.sqlite; a page's version bumps when its
 // title or html changes, and every change goes out on the stream.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { slug, type Folder, type Page, type PageMeta, type PageTree } from "@tsf/shared";
+import { slug, type Folder, type Page, type PageComponent, type PageMeta, type PageTree } from "@tsf/shared";
 import type { Bus } from "./bus.ts";
 
 export class PageError extends Error {
@@ -13,7 +15,8 @@ export class PageError extends Error {
 }
 
 const MAX_HTML = 400_000;
-const MAX_PAGES = 24;
+// A running factory's list grows by itself (a report a day), so the cap is generous; the list scrolls.
+const MAX_PAGES = 200;
 const MAX_FOLDERS = 24;
 
 interface PageRow {
@@ -26,6 +29,16 @@ interface PageRow {
   created_at: number;
   updated_at: number;
   by: "agent" | "user";
+  tag: string | null;
+  headline: string | null;
+  origin_run: number | null;
+  origin_job_run: number | null;
+}
+
+/** Who wrote a page last: the run (its input entry id, as in traces) and the job run that asked for it. */
+export interface PageOrigin {
+  runId: number;
+  jobRunId?: number;
 }
 
 interface FolderRow {
@@ -38,17 +51,7 @@ interface FolderRow {
   by: "agent" | "user";
 }
 
-const pageMeta = (r: PageRow): PageMeta => ({
-  id: r.id,
-  title: r.title,
-  folder: r.folder ?? null,
-  position: r.position,
-  version: r.version,
-  createdAt: r.created_at,
-  updatedAt: r.updated_at,
-  by: r.by,
-});
-const fullPage = (r: PageRow): Page => ({ ...pageMeta(r), html: r.html });
+
 const folderOf = (r: FolderRow): Folder => ({
   id: r.id,
   title: r.title,
@@ -62,10 +65,29 @@ const folderOf = (r: FolderRow): Folder => ({
 export class PageStore {
   private readonly db: DatabaseSync;
   private readonly bus: Bus;
+  /** What a run cost, set by the factory once traces and jobs exist: a job run's total, else the run's own cost. */
+  costOf: (origin: PageOrigin) => number = () => 0;
 
   constructor(db: DatabaseSync, bus: Bus) {
     this.db = db;
     this.bus = bus;
+  }
+
+  private meta(r: PageRow): PageMeta {
+    const origin = r.origin_run === null ? undefined : { runId: r.origin_run, ...(r.origin_job_run !== null ? { jobRunId: r.origin_job_run } : {}) };
+    return {
+      id: r.id,
+      title: r.title,
+      folder: r.folder ?? null,
+      position: r.position,
+      version: r.version,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      by: r.by,
+      ...(r.tag ? { tag: r.tag } : {}),
+      ...(r.headline ? { headline: r.headline } : {}),
+      ...(origin ? { made: { ...origin, cost: this.costOf(origin) } } : {}),
+    };
   }
 
   tree(): PageTree {
@@ -73,7 +95,7 @@ export class PageStore {
   }
 
   pages(): PageMeta[] {
-    return (this.db.prepare("SELECT * FROM pages ORDER BY position, created_at").all() as unknown as PageRow[]).map(pageMeta);
+    return (this.db.prepare("SELECT * FROM pages ORDER BY position, created_at").all() as unknown as PageRow[]).map((r) => this.meta(r));
   }
 
   folders(): Folder[] {
@@ -82,7 +104,7 @@ export class PageStore {
 
   get(id: string): Page | undefined {
     const row = this.db.prepare("SELECT * FROM pages WHERE id = ?").get(id) as PageRow | undefined;
-    return row ? fullPage(row) : undefined;
+    return row ? { ...this.meta(row), html: row.html } : undefined;
   }
 
   folder(id: string): Folder | undefined {
@@ -92,17 +114,35 @@ export class PageStore {
 
   // ---------------------------------------------------------------- pages
 
-  create(input: { id?: string; title: string; html: string; folder?: string | null }, by: Page["by"]): Page {
+  create(
+    input: { id?: string; title: string; html: string; folder?: string | null; tag?: string; headline?: string; origin?: PageOrigin },
+    by: Page["by"],
+  ): Page {
     const title = input.title?.trim();
     if (!title) throw new PageError("A page needs a title.");
-    const id = this.newId(input.id ?? title);
+    const id = this.newId(input.id ?? title, !!input.id);
     if (this.pages().length >= MAX_PAGES) throw new PageError(`The factory holds at most ${MAX_PAGES} pages. Delete one first.`);
     this.checkHtml(input.html);
     const directory = this.parent(input.folder);
     const ts = Date.now();
     this.db
-      .prepare("INSERT INTO pages (id, title, html, folder, version, position, created_at, updated_at, by) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)")
-      .run(id, title.slice(0, 60), input.html, directory, this.nextPosition("pages", "folder", directory), ts, ts, by);
+      .prepare(
+        "INSERT INTO pages (id, title, html, folder, version, position, created_at, updated_at, by, tag, headline, origin_run, origin_job_run) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        title.slice(0, 60),
+        input.html,
+        directory,
+        this.nextPosition("pages", "folder", directory),
+        ts,
+        ts,
+        by,
+        clean(input.tag, 16),
+        clean(input.headline, 200),
+        input.origin?.runId ?? null,
+        input.origin?.jobRunId ?? null,
+      );
     const page = this.get(id)!;
     this.bus.emit({ type: "page", page });
     this.bus.changed();
@@ -111,7 +151,16 @@ export class PageStore {
 
   update(
     id: string,
-    change: { title?: string; html?: string; edits?: { find: string; replace: string }[]; folder?: string | null; position?: number },
+    change: {
+      title?: string;
+      html?: string;
+      edits?: { find: string; replace: string }[];
+      folder?: string | null;
+      position?: number;
+      tag?: string;
+      headline?: string;
+      origin?: PageOrigin;
+    },
     by: Page["by"],
   ): Page {
     const page = this.get(id);
@@ -127,10 +176,14 @@ export class PageStore {
     const title = change.title?.trim() ? change.title.trim().slice(0, 60) : page.title;
     if (change.folder !== undefined || change.position !== undefined)
       this.place("pages", "folder", id, change.folder === undefined ? page.folder : this.parent(change.folder), change.position);
-    if (html !== page.html || title !== page.title)
+    const tag = change.tag === undefined ? (page.tag ?? null) : clean(change.tag, 16);
+    const headline = change.headline === undefined ? (page.headline ?? null) : clean(change.headline, 200);
+    if (html !== page.html || title !== page.title || tag !== (page.tag ?? null) || headline !== (page.headline ?? null)) {
+      const origin = html !== page.html && change.origin ? change.origin : page.made;
       this.db
-        .prepare("UPDATE pages SET title = ?, html = ?, version = version + 1, updated_at = ?, by = ? WHERE id = ?")
-        .run(title, html, Date.now(), by, id);
+        .prepare("UPDATE pages SET title = ?, html = ?, tag = ?, headline = ?, origin_run = ?, origin_job_run = ?, version = version + 1, updated_at = ?, by = ? WHERE id = ?")
+        .run(title, html, tag, headline, origin?.runId ?? null, origin?.jobRunId ?? null, Date.now(), by, id);
+    }
     const next = this.get(id)!;
     if (next.version !== page.version) this.bus.emit({ type: "page", page: next });
     this.bus.changed();
@@ -149,7 +202,8 @@ export class PageStore {
   createFolder(input: { id?: string; title: string; parent?: string | null }, by: Folder["by"]): Folder {
     const title = input.title?.trim();
     if (!title) throw new PageError("A folder needs a title.");
-    const id = this.newId(input.id ?? title);
+    // Two folders of one name confuse the tree: a taken folder id is always an error.
+    const id = this.newId(input.id ?? title, true);
     if (this.folders().length >= MAX_FOLDERS) throw new PageError(`The factory holds at most ${MAX_FOLDERS} folders. Delete one first.`);
     const parent = this.parent(input.parent);
     const ts = Date.now();
@@ -205,11 +259,15 @@ export class PageStore {
     return id;
   }
 
-  private newId(from: string): string {
+  /** An id from a title gets a number when taken ("daily-report-2"), so a list can hold many pages of one title. An id
+   * someone names is theirs to pick: taken is an error. */
+  private newId(from: string, named = false): string {
     const id = slug(from);
     if (!id) throw new PageError("An id must contain letters or digits.");
-    if (this.get(id) || this.folder(id)) throw new PageError(`"${id}" is already taken. Update it, or pick another id.`);
-    return id;
+    const taken = (x: string) => !!(this.get(x) || this.folder(x));
+    if (!taken(id)) return id;
+    if (named) throw new PageError(`"${id}" is already taken. Update it, or pick another id.`);
+    for (let n = 2; ; n++) if (!taken(`${id}-${n}`)) return `${id}-${n}`;
   }
 
   private nextPosition(table: "pages" | "folders", column: "folder" | "parent", parent: string | null): number {
@@ -230,5 +288,95 @@ export class PageStore {
   private checkHtml(html: string) {
     if (typeof html !== "string" || !html.trim()) throw new PageError("A page needs html: the body of the panel.");
     if (html.length > MAX_HTML) throw new PageError(`Page html is ${html.length} characters; the limit is ${MAX_HTML}. Show less, or split it into two pages.`);
+  }
+}
+
+const clean = (text: string | undefined, max: number): string | null => {
+  const val = text?.replace(/\s+/g, " ").trim();
+  return val ? val.slice(0, max) : null;
+};
+
+// ---------------------------------------------------------------- components
+
+interface ComponentRow {
+  name: string;
+  description: string;
+  html: string;
+  by: string;
+  created_at: number;
+  updated_at: number;
+}
+
+const MAX_COMPONENTS = 60;
+
+/**
+ * The component stash: page-kit snippets the agent reuses, so a new page starts from proven parts instead of a blank
+ * file. Built-in ones ship as files in harness_engineering/pages/components/ (the first line is an HTML comment with the
+ * description); the agent stashes its own in tsf.sqlite, and a stashed one with a built-in's name takes its place.
+ */
+export class ComponentStore {
+  private readonly db: DatabaseSync;
+  private readonly dir: string;
+  private readonly bus: Bus;
+
+  constructor(db: DatabaseSync, dir: string, bus: Bus) {
+    this.db = db;
+    this.dir = dir;
+    this.bus = bus;
+  }
+
+  private builtIns(): PageComponent[] {
+    if (!existsSync(this.dir)) return [];
+    return readdirSync(this.dir)
+      .filter((f) => f.endsWith(".html"))
+      .sort()
+      .map((f) => {
+        const text = readFileSync(join(this.dir, f), "utf8");
+        const description = text.match(/^\s*<!--\s*([\s\S]*?)\s*-->/)?.[1] ?? "";
+        return { name: basename(f, ".html"), description, html: text.replace(/^\s*<!--[\s\S]*?-->\s*/, ""), builtIn: true, updatedAt: 0 };
+      });
+  }
+
+  list(): PageComponent[] {
+    const stashed = (this.db.prepare("SELECT * FROM components ORDER BY name").all() as unknown as ComponentRow[]).map(
+      (r): PageComponent => ({ name: r.name, description: r.description, html: r.html, builtIn: false, updatedAt: r.updated_at }),
+    );
+    const names = new Set(stashed.map((c) => c.name));
+    return [...this.builtIns().filter((c) => !names.has(c.name)), ...stashed];
+  }
+
+  get(name: string): PageComponent | undefined {
+    return this.list().find((c) => c.name === name);
+  }
+
+  save(input: { name: string; description: string; html: string }, by: "agent" | "user"): PageComponent {
+    const name = slug(input.name ?? "");
+    if (!name) throw new PageError("A component needs a name, in kebab-case.");
+    const description = input.description?.replace(/\s+/g, " ").trim();
+    if (!description) throw new PageError("A component needs a one-line description: what it shows and when to use it.");
+    if (!input.html?.trim()) throw new PageError("A component needs html.");
+    if (input.html.length > 40_000) throw new PageError("A component is a part of a page: keep it under 40,000 characters.");
+    if (/\{\{/.test(input.html)) throw new PageError("Write slots as [[name]], not {{name}}: double braces are prompt variables.");
+    const exists = this.db.prepare("SELECT 1 FROM components WHERE name = ?").get(name);
+    if (!exists && (this.db.prepare("SELECT COUNT(*) n FROM components").get() as { n: number }).n >= MAX_COMPONENTS)
+      throw new PageError(`The stash holds at most ${MAX_COMPONENTS} components. Delete one first.`);
+    const ts = Date.now();
+    this.db
+      .prepare(
+        "INSERT INTO components (name, description, html, by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET description = excluded.description, html = excluded.html, by = excluded.by, updated_at = excluded.updated_at",
+      )
+      .run(name, description.slice(0, 200), input.html, by, ts, ts);
+    this.bus.changed();
+    return this.get(name)!;
+  }
+
+  delete(name: string): void {
+    const row = this.db.prepare("SELECT 1 FROM components WHERE name = ?").get(name);
+    if (!row) {
+      if (this.builtIns().some((c) => c.name === name)) throw new PageError(`"${name}" is built in; save one with the same name to replace it.`);
+      throw new PageError(`No component "${name}".`);
+    }
+    this.db.prepare("DELETE FROM components WHERE name = ?").run(name);
+    this.bus.changed();
   }
 }

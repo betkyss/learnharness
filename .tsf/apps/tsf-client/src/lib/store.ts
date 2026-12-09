@@ -12,20 +12,27 @@ import {
   type AuthLoginMethod,
   type AuthLoginState,
   type AuthState,
+  type ProviderTestResult,
   type CronJob,
   type CustomTheme,
   type DeployTargetStatus,
   type FactoryState,
   type Frame,
   type GateDecision,
+  type JobRunInfo,
   type ModelProvider,
+  type Preference,
+  type PreferenceLoad,
+  type SubagentInfo,
+  type SubagentSpec,
+  type ToolSummary,
+  type TranscriptItem,
   type Page,
   type Panel,
   type PromptInfo,
   type SettingsPatch,
   type Snippet,
   type Ticket,
-  type TicketMeta,
   type TicketPriority,
   type TicketStatus,
   type TicketSubtask,
@@ -41,7 +48,24 @@ import {
 export const api = new TsfClient("");
 
 export type Connection = "connecting" | "live" | "offline" | "locked";
-export type SettingsTab = "agent" | "kanban" | "context" | "cron" | "traces" | "models" | "tools" | "prompt" | "extensions" | "theme" | "animations" | "navBars" | "hotkeys";
+export type SettingsTab =
+  | "agent"
+  | "kanban"
+  | "context"
+  | "cron"
+  | "jobs"
+  | "subagents"
+  | "preferences"
+  | "toolSummary"
+  | "traces"
+  | "models"
+  | "tools"
+  | "prompt"
+  | "extensions"
+  | "theme"
+  | "animations"
+  | "navBars"
+  | "hotkeys";
 
 /** A question for ConfirmDialog.vue. `danger` marks an action that deletes something. */
 export interface Ask {
@@ -98,6 +122,10 @@ export const ui = reactive({
   updated: [] as string[],
   /** Tickets that changed while someone looked elsewhere. */
   updatedTickets: [] as string[],
+  /** The subagent Settings > Subagents opens on. */
+  focusSubagent: null as string | null,
+  /** A job run to open in Settings > Jobs, from a page header's job run link. */
+  focusJobRun: null as number | null,
 });
 
 export const factory = shallowRef<FactoryState | null>(null);
@@ -105,6 +133,16 @@ const model = new AgentModel();
 export const agent = shallowRef<AgentViewState>({ ...model.state });
 export const pages = reactive(new Map<string, Page>());
 export const tickets = reactive(new Map<string, Ticket>());
+/** Tool Summary: each summary by every tool call it covers. */
+export const summaries = reactive(new Map<string, ToolSummary>());
+function addSummary(summary: ToolSummary) {
+  for (const id of summary.callIds) summaries.set(id, summary);
+}
+async function loadSummaries() {
+  const list = await attempt(() => api.call<ToolSummary[]>("toolSummaries"));
+  summaries.clear();
+  for (const s of list ?? []) addSummary(s);
+}
 
 /** Water drop: how many times each panel has updated. A header ripples when its count goes up (Settings > Animations). */
 export const pulses = reactive({ list: 0, page: 0, agent: 0 } as Record<Panel, number>);
@@ -343,6 +381,7 @@ function apply(frame: Frame) {
       model.clear();
       model.conversationId = frame.conversationId;
     }
+    void loadSummaries();
   } else if (frame.type === "agent.snapshot" || frame.type === "agent.batch") {
     const before = spoken(agent.value);
     if (model.apply(frame)) agent.value = { ...model.state };
@@ -365,6 +404,8 @@ function apply(frame: Frame) {
   } else if (frame.type === "ticket.deleted") {
     tickets.delete(frame.id);
     if (ui.activeTicket === frame.id) ui.activeTicket = null;
+  } else if (frame.type === "toolSummary") {
+    addSummary(frame.summary);
   } else if (frame.type === "ui") command(frame.command);
 }
 
@@ -422,8 +463,8 @@ export function togglePanel(panel: Panel) {
   if (!ui.layout.list && !ui.layout.page && !ui.layout.agent) ui.layout[panel] = true;
 }
 
-export const send = (content: string, mode?: WhenBusy, pageId?: string, images?: string[]) =>
-  attempt(() => api.call("send", { body: { content, mode, pageId, images, requestId: newRequestId() } }));
+export const send = (content: string, mode?: WhenBusy, pageId?: string, images?: string[], pageTitle?: string) =>
+  attempt(() => api.call("send", { body: { content, mode, pageId, pageTitle, images, requestId: newRequestId() } }));
 
 /** Save an image dropped on the message box on the server, ready to attach to the next message. */
 export async function uploadImage(file: File): Promise<UploadResult | undefined> {
@@ -451,11 +492,20 @@ export const refreshProviderModels = (provider: ModelProvider) =>
   attempt(() => api.call<AuthState>("authRefresh", { params: { provider }, timeoutMs: 30_000 }));
 export const logoutProvider = (provider: ModelProvider) =>
   attempt(() => api.call<AuthState>("authLogout", { params: { provider } }));
+/** One tiny chat through an API-key provider with its real key: proves the key and the chat route work together. */
+export const testProvider = (provider: ModelProvider) =>
+  attempt(() => api.call<ProviderTestResult>("authTest", { params: { provider }, timeoutMs: 60_000 }));
+/** Save an API key in .data/auth.json (never settings.json). Response never echoes the key. */
+export const setProviderKey = (provider: ModelProvider, key: string) =>
+  attempt(() => api.call<AuthState>("authKeySet", { params: { provider }, body: { key } }));
+/** Remove a stored API key from .data/auth.json. */
+export const deleteProviderKey = (provider: ModelProvider) =>
+  attempt(() => api.call<AuthState>("authKeyDelete", { params: { provider } }));
 export const setTool = (name: string, enabled: boolean) => attempt(() => api.call("toolSet", { params: { name }, body: { enabled } }));
 export const setExtension = (name: string, enabled: boolean) =>
   attempt(() => api.call("extensionSet", { params: { name }, body: { enabled } }));
 
-export const createCron = (job: Omit<CronJob, "id"> & { id?: string }) => attempt(() => api.call<CronJob>("cronCreate", { body: job }));
+export const createCron = (job: Omit<CronJob, "id" | "prompt"> & { id?: string; prompt?: string }) => attempt(() => api.call<CronJob>("cronCreate", { body: job }));
 export const updateCron = (id: string, change: Partial<CronJob>) => attempt(() => api.call<CronJob>("cronUpdate", { params: { id }, body: change }));
 export const deleteCron = (id: string) => attempt(() => api.call("cronDelete", { params: { id } }));
 export const runCron = (id: string) => attempt(() => api.call("cronRun", { params: { id } }));
@@ -481,9 +531,32 @@ export const deleteTheme = (id: string) => attempt(() => api.call("themeDelete",
 export const getPrompt = () => attempt(() => api.call<PromptInfo>("promptGet"));
 export const setPrompt = (template: string) => attempt(() => api.call<PromptInfo>("promptSet", { body: { template } }));
 
+export const runSubagent = (spec: SubagentSpec) => attempt(() => api.call<SubagentInfo>("subagentRun", { body: { ...spec, requestId: newRequestId() } }));
+export const stopSubagent = (id: string) => attempt(() => api.call<SubagentInfo>("subagentStop", { params: { id } }));
+export const getSubagent = (id: string) => attempt(() => api.call<SubagentInfo & { budget: string; items: TranscriptItem[] }>("subagentGet", { params: { id } }));
+
+export const runJob = (id: string, input?: Record<string, unknown>) => attempt(() => api.call<JobRunInfo>("jobRun", { params: { id }, body: { input, requestId: newRequestId() } }));
+export const stopJobRun = (id: number) => attempt(() => api.call<JobRunInfo>("jobRunStop", { params: { id } }));
+export const getJobRuns = (job?: string, limit = 30) => attempt(() => api.call<JobRunInfo[]>("jobRuns", { query: { job, limit } }));
+
+export const createPreference = (p: { text: string; weight: number; load?: PreferenceLoad; condition?: string }) =>
+  attempt(() => api.call<Preference>("preferenceCreate", { body: p }));
+export const updatePreference = (id: string, change: { text?: string; weight?: number; load?: PreferenceLoad; condition?: string }) =>
+  attempt(() => api.call<Preference>("preferenceUpdate", { params: { id }, body: change }));
+export const deletePreference = (id: string) => attempt(() => api.call("preferenceDelete", { params: { id } }));
+export const loadPreferences = () => attempt(() => api.call<{ eager: number; lazy: number }>("preferenceLoad"));
+export const ratePage = (pageId: string, text: string, weight: number, pageTitle?: string) =>
+  attempt(() => api.call("preferenceRate", { body: { pageId, pageTitle, text, weight } }));
+
 export const getTraces = (query: TracesQuery) =>
   attempt(() => api.call<TracesPage>("traces", { query: query as Record<string, string | number | undefined> }));
 export const getTrace = (id: number) => attempt(() => api.call<TraceDetail>("trace", { params: { id } }));
+
+/** Open Settings > Jobs on one run: a page's header links the job run that wrote it. */
+export function openJobRun(id: number) {
+  ui.focusJobRun = id;
+  openSettings("jobs");
+}
 
 // ------------------------------------------------------------------ kanban & deploy
 

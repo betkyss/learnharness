@@ -9,14 +9,16 @@ import type { FactoryDeps } from "../src/factory/deps.ts";
 /** Each file-backed section's file, by key: where the prompt view says a section comes from. */
 export const SECTION_FILES = new Map<string, string>();
 
-export function fileSection(key: string, file: string, deps: FactoryDeps): PromptSection {
+export function fileSection(key: string, file: string, deps: FactoryDeps, extra?: (conversationId: number) => Record<string, string> | undefined): PromptSection {
   SECTION_FILES.set(key, file);
   return section(
     key,
-    () => {
+    (input) => {
       const text = readFileSync(file, "utf8");
       try {
-        return renderTemplate(text, promptVars(deps), file).trim();
+        const more = extra?.(input.conversationId as number);
+        if (extra && !more) return undefined;
+        return renderTemplate(text, { ...promptVars(deps), ...more }, file).trim();
       } catch (error) {
         deps.log.warn("prompt.render_failed", { file, error: String(error) });
         return text.trim();

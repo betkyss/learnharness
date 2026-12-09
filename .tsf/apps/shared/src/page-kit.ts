@@ -46,7 +46,8 @@ ul, ol { margin: 0 0 10px; padding-left: 22px }
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) }
 .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)) }
 @media (max-width: 820px) { .grid-3, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
-@media (max-width: 560px) { .grid-2, .grid-3, .grid-4 { grid-template-columns: minmax(0, 1fr) } body { padding: 24px } }
+@media (max-width: 560px) { .grid-2 { grid-template-columns: minmax(0, 1fr) } body { padding: 24px } }
+@media (max-width: 380px) { .grid-3, .grid-4 { grid-template-columns: minmax(0, 1fr) } }
 
 /* Surfaces */
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px }
@@ -83,6 +84,24 @@ dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; m
 .btn:hover { border-color: var(--accent); color: var(--accent) } .btn:active { transform: translateY(1px) }
 .btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent) } .btn-primary:hover { color: var(--on-accent); filter: brightness(1.08) }
 .btn.sent { opacity: .55; pointer-events: none }
+
+/* Times: <span data-ago="1730550000000"></span> reads "3 hours ago" and stays current. Never write a calendar date. */
+[data-ago] { font-variant-numeric: tabular-nums }
+
+/* Ratings: anything with data-rate="<what it is>" gets stacked thumbs (1x to 3x either way) on hover; rated ones keep them */
+[data-rate] { position: relative }
+.tsf-rate { position: absolute; top: 8px; right: 8px; z-index: 5; display: flex; gap: 2px; padding: 3px; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 999px; opacity: 0; transform: translateY(-2px); transition: opacity .15s, transform .15s; backdrop-filter: blur(6px) }
+[data-rate]:hover > .tsf-rate, .tsf-rate:has(:focus-visible) { opacity: 1; transform: none }
+.tsf-rate button { display: inline-flex; align-items: center; gap: 3px; height: 24px; min-width: 24px; padding: 0 6px; font: 600 calc(11px * var(--text-scale, 1))/1 var(--sans); color: var(--faint); background: none; border: 0; border-radius: 999px; cursor: pointer; transition: color .15s, background .15s }
+.tsf-rate button:hover { color: var(--text); background: var(--raised) }
+.tsf-rate button svg { width: 14px; height: 14px }
+.tsf-rate button.on.up { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent) }
+.tsf-rate button.on.down { color: var(--bad); background: color-mix(in srgb, var(--bad) 16%, transparent) }
+.tsf-rate button.bump svg { animation: tsf-bump .42s cubic-bezier(.3,1.6,.5,1) }
+.tsf-rate .n { min-width: 1.4em; text-align: left }
+@keyframes tsf-bump { 0% { transform: scale(1) } 35% { transform: scale(1.45) rotate(-12deg) } 100% { transform: scale(1) } }
+.tsf-rate .spark { position: absolute; pointer-events: none; font: 700 calc(11px * var(--text-scale, 1))/1 var(--sans); animation: tsf-spark .7s ease-out forwards }
+@keyframes tsf-spark { from { opacity: 1; transform: translateY(0) } to { opacity: 0; transform: translateY(-18px) } }
 img { max-width: 100%; height: auto; border-radius: var(--radius) }
 ::-webkit-scrollbar { width: 10px; height: 10px } ::-webkit-scrollbar-thumb { background: var(--line); border: 3px solid var(--bg); border-radius: 10px }
 `.trim();

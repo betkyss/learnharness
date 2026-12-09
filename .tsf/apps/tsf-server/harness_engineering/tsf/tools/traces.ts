@@ -1,7 +1,7 @@
 // tsf_traces: the agent's side of Settings > Traces. Spend, tokens and runs, so it can answer "what did you do and what
 // did it cost" from records instead of memory.
 import { StringEnum, Type } from "@earendil-works/pi-ai";
-import { duration, modelLabel, tokens, usd } from "@tsf/shared";
+import { ago, duration, modelLabel, tokens, usd } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 
@@ -9,10 +9,10 @@ export function tracesTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "tsf_traces",
     description:
-      "Spend, tokens and recent runs of this factory. Filter by hours back (default 24, 0 for all time), source (chat, cron, page, answer) and a search query. Pass run with a run id for its steps.",
+      "Spend, tokens and recent runs of this factory: your runs, subagents' runs and classifier and summary calls. Filter by hours back (default 24, 0 for all time), source (chat, cron, page, subagent, job, answer) and a search query. Pass run with a run id for its steps.",
     parameters: Type.Object({
       hours: Type.Optional(Type.Number({ minimum: 0 })),
-      source: Type.Optional(StringEnum(["chat", "cron", "page", "answer"] as const)),
+      source: Type.Optional(StringEnum(["chat", "cron", "page", "subagent", "job", "answer"] as const)),
       query: Type.Optional(Type.String()),
       run: Type.Optional(Type.Integer({ description: "A run id: list its model and tool steps." })),
     }),
@@ -44,8 +44,10 @@ export function tracesTool(deps: FactoryDeps) {
           `${hours ? `Last ${hours}h` : "All time"}: ${st.runs} runs, ${usd(st.cost)}, ${tokens(st.tokens.input + st.tokens.cacheRead)} tokens in, ${tokens(st.tokens.output)} out, ${st.toolCalls} tool calls, ${st.errors} errors.`,
           `By model: ${st.byModel.map((m) => `${label(m.model)} ${usd(m.cost)}`).join(", ") || "none"}`,
           `By tool: ${st.byTool.slice(0, 8).map((t) => `${t.name} ${t.calls}`).join(", ") || "none"}`,
+          `By source: ${st.bySource.map((b) => `${b.source} ${b.runs} runs ${usd(b.cost)}`).join(", ") || "none"}`,
+          `Outside runs: ${st.aux.byKind.map((k) => `${k.kind} ${k.calls} calls ${usd(k.cost)}`).join(", ") || "none"}`,
           "Recent runs:",
-          ...page.runs.map((r) => `- ${r.id} ${new Date(r.startedAt).toISOString()} ${r.source}:${r.label} ${r.status} ${usd(r.cost)}: ${r.prompt.slice(0, 80).replace(/\s+/g, " ")}`),
+          ...page.runs.map((r) => `- ${r.id} ${ago(r.startedAt)} ${r.source}:${r.label} ${r.status} ${usd(r.cost)}: ${r.prompt.slice(0, 80).replace(/\s+/g, " ")}`),
         ].join("\n"),
       );
     },

@@ -2,8 +2,13 @@
 // the CLI all import these, so a change here is a change everywhere.
 import type { CompactionPoints } from "./compaction.ts";
 import type { DeployTargetStatus, KanbanSettings, Ticket, TicketMeta } from "./kanban.ts";
+import type { TelegramSettings } from "./telegram.ts";
 import type { Grade, ModelProvider, ModelView, StackModel, Thinking } from "./models.ts";
 import type { NavBarId, NavBars, NavItemId, NavWidth } from "./nav-bars.ts";
+import type { JobInfo, JobRunInfo } from "./jobs.ts";
+import type { Preference } from "./preferences.ts";
+import type { SubagentDefaults, SubagentInfo } from "./subagents.ts";
+import type { ToolSummary, ToolSummarySettings } from "./summaries.ts";
 import type { CustomTheme } from "./themes.ts";
 import type { WireAgentEvent, WireSnapshotEvent } from "./wire.ts";
 
@@ -15,16 +20,24 @@ export type WhenBusy = "followUp" | "steer";
 /** Where the agent works: the codebase root (the folder that holds .tsf/) or .tsf/ itself. */
 export type Workspace = "root" | "tsf";
 
+/** A cron entry. A cron prompt sends `prompt` to the agent on every run: quick, free form agent work. A cron job runs the
+ * durable job `job` (apps/tsf-server/jobs/<job>.ts): code based work that calls the classifier, subagents or the agent
+ * only where it needs them. */
 export interface CronJob {
   /** Kebab-case, unique. */
   id: string;
   name: string;
   /** Five-field cron expression in the server's time zone. */
   schedule: string;
-  /** The user prompt sent to the agent on every run. */
+  /** Cron prompts: the user prompt sent to the agent on every run. Empty for a cron job. */
   prompt: string;
+  /** Cron jobs: the durable job to run. */
+  job?: string;
   enabled: boolean;
 }
+
+export type CronKind = "prompt" | "job";
+export const cronKind = (job: Pick<CronJob, "job">): CronKind => (job.job ? "job" : "prompt");
 
 /** A piece of the system prompt, appended after SYSTEM_PROMPT.md while enabled. Takes the same {{variables}}. */
 export interface Snippet {
@@ -72,9 +85,41 @@ export interface Settings {
   animations: Animations;
   /** What sits in each nav bar after its title (see nav-bars.ts). */
   navBars: NavBars;
+  /** Agent identity: the factory agent's own name. Empty until it is named. */
+  agentName: string;
+  /** Defaults for specialized subagents. */
+  subagents: SubagentDefaults;
+  /** The Tool Summary extension: how often and on which grade. */
+  toolSummary: ToolSummarySettings;
+  /** What the list on the left is called ("Reports" in a running factory), and whether it has folders. */
+  pages: PagesSettings;
+  /** The product the factory works on: its icon next to the factory's mark, and the browser tab's icon. */
+  brand: BrandSettings;
+  /** Relay providers: OpenAI/Anthropic/Google-compatible endpoints the stack may name. Empty by default. */
+  providers: ProviderConfig[];
   /** Kanban SDLC git worktree and MacBook deploy settings. */
   kanban: KanbanSettings;
+  /** The Telegram bridge: the allowlisted engineer and whether the bot polls. */
+  telegram: TelegramSettings;
 }
+
+export interface PagesSettings {
+  /** The list's name, plural: "Pages", "Reports", "Briefs". */
+  label: string;
+  folders: boolean;
+}
+
+export interface BrandSettings {
+  /** The product's icon as SVG markup, shown after the factory's mark in the top bar. Empty shows none. */
+  icon: string;
+  /** The browser tab's icon as SVG markup. Empty keeps the factory's own. */
+  favicon: string;
+}
+
+export const DEFAULT_PAGES: PagesSettings = { label: "Pages", folders: true };
+export const DEFAULT_BRAND: BrandSettings = { icon: "", favicon: "" };
+/** "Reports" reads "Report" for one. */
+export const singular = (label: string): string => label.replace(/ies$/i, "y").replace(/s$/i, "");
 
 export const THINKING_DISPLAYS = ["full", "entry", "hide"] as const;
 export type ThinkingDisplay = (typeof THINKING_DISPLAYS)[number];
@@ -124,7 +169,62 @@ export interface SettingsPatch {
   /** Replaces the bars given, in order. An item in a given bar leaves the bars not given; an item in no bar goes back
    * to its home bar, hidden. Width defaults to small and visible to true. */
   navBars?: Partial<Record<NavBarId, { id: NavItemId; width?: NavWidth; visible?: boolean }[]>>;
+  agentName?: string;
+  subagents?: Partial<SubagentDefaults>;
+  toolSummary?: Partial<ToolSummarySettings>;
+  pages?: Partial<PagesSettings>;
+  brand?: Partial<BrandSettings>;
+  /** Replaces the relay providers list; the stack rows that name one must still name a configured provider. */
+  providers?: ProviderConfig[];
   kanban?: Partial<KanbanSettings>;
+  telegram?: Partial<TelegramSettings>;
+}
+
+// ------------------------------------------------------------------ relay providers
+
+/** The wire APIs a configured relay can speak, as pi-ai names them. */
+export const RELAY_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
+export type RelayApi = (typeof RELAY_APIS)[number];
+
+/** What a passive endpoint probe can conclude. */
+export const RELAY_STATUSES = ["ok", "unauthorized", "unreachable", "not_chat", "no_models"] as const;
+export type RelayStatus = (typeof RELAY_STATUSES)[number];
+
+/** Metadata a provider entry may fix for one model, when discovery's id alone is not enough. */
+export interface ProviderModelOverride {
+  id: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  cost?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+  reasoning?: boolean;
+  input?: ("text" | "image")[];
+  thinkingLevelMap?: Record<string, string | null>;
+}
+
+/** One relay provider in settings.json `providers`: an OpenAI/Anthropic/Google-compatible endpoint. */
+export interface ProviderConfig {
+  /** Kebab-case id, unique, and not one of the built-in providers. */
+  id: string;
+  /** Display name, as the UI and traces show it. */
+  name: string;
+  api: RelayApi;
+  baseUrl: string;
+  /** Optional environment variable the key is read from (loadEnv fills it from .env); if unset, .data/auth.json is checked by provider id. */
+  apiKeyEnv?: string;
+  /** GET {baseUrl}/models for the model list. Default true. */
+  discoverModels?: boolean;
+  models?: ProviderModelOverride[];
+  /** Extra pi-ai compat fields, merged over the relay defaults. */
+  compat?: Record<string, unknown>;
+}
+
+/** The outcome of sending one tiny message through a provider. */
+export interface ProviderTestResult {
+  id: ModelProvider;
+  ok: boolean;
+  status: RelayStatus;
+  reason: string;
+  model?: string;
 }
 
 // ------------------------------------------------------------------ factory state
@@ -178,6 +278,22 @@ export interface PageMeta {
   updatedAt: number;
   /** Who made the last change. */
   by: "agent" | "user";
+  /** A short chip in the list, such as "daily" or "question". */
+  tag?: string;
+  /** One line under the title in the list: the page's main finding. */
+  headline?: string;
+  /** The run that last wrote it and what that run cost (the whole job run when a job asked for it). */
+  made?: { runId: number; jobRunId?: number; cost: number };
+}
+
+/** A page-kit snippet the agent reuses across pages: built in (shipped with the pages extension) or stashed by the agent. */
+export interface PageComponent {
+  name: string;
+  description: string;
+  /** Page-kit HTML with [[slot]] placeholders. */
+  html: string;
+  builtIn: boolean;
+  updatedAt: number;
 }
 
 export interface Page extends PageMeta {
@@ -192,9 +308,14 @@ export interface PageTree {
 }
 
 export interface CronStatus extends CronJob {
+  kind: CronKind;
   description: string;
+  /** Cron jobs: the job's name and what it does. */
+  jobInfo?: { name: string; description: string };
+  /** A job file's suggested schedule, not in settings.json yet. It is off; turning it on saves it. */
+  suggested?: boolean;
   nextRun?: number;
-  lastRun?: { at: number; status: "sent" | "queued" | "failed"; error?: string };
+  lastRun?: { at: number; status: "sent" | "queued" | "failed"; error?: string; jobRunId?: number };
   /** The scheduled runs a gate skipped since the last run that fired: the latest one's time and reason, and how many. */
   skipped?: { at: number; reason: string; count: number };
   /** Why the schedule cannot run, when it is invalid. */
@@ -224,6 +345,8 @@ export interface ProviderModelOption {
   contextWindow: number;
   reasoning: boolean;
   vision: boolean;
+  /** True when no built-in entry matched, so the numbers are the conservative defaults. */
+  estimated?: boolean;
 }
 
 export interface ProviderStatus {
@@ -234,6 +357,16 @@ export interface ProviderStatus {
   configured: boolean;
   /** Human-readable auth source, e.g. "OPENROUTER_API_KEY", "ChatGPT Plus/Pro", or "Google Antigravity". */
   source?: string;
+  /** The environment variable a provider reads its key from, when configured. */
+  keyEnv?: string;
+  /** True for a relay provider configured in settings.json. */
+  isRelay?: boolean;
+  /** True when .data/auth.json stores an API key for this provider; the key itself is never returned. */
+  hasStoredKey?: boolean;
+  /** The relay probe's verdict; absent for built-in providers and before the first probe. */
+  status?: RelayStatus;
+  /** Why the probe said so, in one sentence a person can act on. */
+  reason?: string;
   /** Known models for this provider (populated for openai-codex and antigravity so pickers can offer choices). */
   models?: ProviderModelOption[];
 }
@@ -276,6 +409,19 @@ export interface FactoryState {
   tickets: TicketMeta[];
   deployTarget: DeployTargetStatus;
   cron: CronStatus[];
+  /** The newest specialized subagents, newest first. */
+  subagents: SubagentInfo[];
+  /** Every job file the factory found. */
+  jobs: JobInfo[];
+  /** The newest job runs, newest first. */
+  jobRuns: JobRunInfo[];
+  /** Every user preference, newest first. */
+  preferences: Preference[];
+  /** Eager preferences loaded into the agent's current context, and when. */
+  preferencesLoaded: { ids: string[]; at: number };
+  /** The classifier model: where it answers from and which model. */
+  classifier: { backend: "openrouter" | "typesafe" | "mock" | "off"; model: string };
+  /** Spend across agent runs, subagents, classifier calls and tool summaries. */
   spend: { today: number; total: number };
   /** Usage since midnight, from traces: for the nav bars' usage items. */
   today: UsageToday;
@@ -295,6 +441,8 @@ export interface SendBody {
   waitMs?: number;
   /** Set by the page bridge: the message came from a button in this page. */
   pageId?: string;
+  /** The frame's title when it shows something other than a page (a report, say): pages use their own title. */
+  pageTitle?: string;
   /** Images from POST /v1/uploads (their file names) attached to a chat message: the agent opens each with read. */
   images?: string[];
 }
@@ -341,7 +489,7 @@ export interface PromptInfo {
 
 // ------------------------------------------------------------------ traces
 
-export type TraceSource = "chat" | "cron" | "page" | "answer";
+export type TraceSource = "chat" | "cron" | "page" | "subagent" | "job" | "answer";
 export type TraceStatus = "running" | "done" | "error" | "aborted";
 
 /** Usage since midnight. Thinking tokens count inside output: traces do not record them apart. */
@@ -407,6 +555,8 @@ export interface TraceStats {
   byModel: { model: string; runs: number; cost: number; tokens: number }[];
   byTool: { name: string; calls: number; errors: number; avgMs: number }[];
   bySource: { source: TraceSource; runs: number; cost: number }[];
+  /** Model calls outside agent runs: the classifier model and tool summaries. */
+  aux: { calls: number; cost: number; byKind: { kind: string; calls: number; cost: number }[] };
 }
 
 export interface TracesQuery {
@@ -456,6 +606,7 @@ export type Frame =
   | { type: "page.deleted"; id: string }
   | { type: "ticket"; ticket: Ticket }
   | { type: "ticket.deleted"; id: string }
+  | { type: "toolSummary"; summary: ToolSummary }
   | { type: "ui"; command: UiCommand };
 
 export interface ApiErrorBody {

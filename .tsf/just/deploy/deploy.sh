@@ -71,7 +71,7 @@ check_openrouter_key() {
 }
 
 EXTRA_KEYS="$(env_value TSF_DEPLOY_ENV_KEYS)"
-ENV_KEYS="OPENROUTER_API_KEY ${EXTRA_KEYS//,/ }"
+ENV_KEYS="OPENROUTER_API_KEY TYPESAFE_API_KEY TSF_CLASSIFIER_MODEL ${EXTRA_KEYS//,/ }"
 
 # Git mode: the box clones TSF_DEPLOY_GIT_URL over https. The token lives only in the box's credential file.
 GIT_URL="$(env_value TSF_DEPLOY_GIT_URL)"
@@ -276,7 +276,7 @@ TSF_PORT=$PORT"
 $key=$value"
   done
   printf '%s\n' "$body" | ssh "${SSH_OPTS[@]}" "$HOST" "umask 077; mkdir -p ~/$REMOTE_DIR; cat > ~/$REMOTE_DIR/.env.tmp && mv ~/$REMOTE_DIR/.env.tmp ~/$REMOTE_DIR/.env && chmod 600 ~/$REMOTE_DIR/.env"
-  grep -q OPENROUTER_API_KEY <<<"$body" || say "Connect a subscription with just tsf deploy open $target or just tsf deploy cli $target auth login antigravity. OpenRouter grades and image tools use OPENROUTER_API_KEY."
+  grep -q OPENROUTER_API_KEY <<<"$body" || say "Connect a subscription with just tsf deploy open $target or just tsf deploy cli $target auth login openai-codex --device. OpenRouter grades, image tools, and the OpenRouter classifier use OPENROUTER_API_KEY."
 }
 
 install_service() {
@@ -393,6 +393,9 @@ EOF
       if [ -f $file ]; then cp $file $file.before-move-\$(date +%Y%m%d-%H%M%S); fi
       mv \"\$tmp\" $file" < "$data/$file"
   done
+  if [ -f "$data/auth.json" ] && [ ! -f "$data/models-cache.json" ]; then
+    ssh "${SSH_OPTS[@]}" "$HOST" "cd ~/$remote_data && [ ! -f models-cache.json ] || mv models-cache.json models-cache.json.before-move-\$(date +%Y%m%d-%H%M%S)"
+  fi
   service_action start
   wait_healthy
   say "the factory runs on $HOST now; its previous data is in $remote_data/tsf.sqlite.before-move-*"

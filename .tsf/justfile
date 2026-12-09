@@ -29,7 +29,9 @@ build:
 up:
     #!/usr/bin/env bash
     set -euo pipefail
-    [ -f apps/tsf-client/dist/index.html ] || just build
+    # Build the client when it is missing or older than its sources, so a restart never serves a stale UI.
+    dist=apps/tsf-client/dist/index.html
+    if [ ! -f "$dist" ] || [ -n "$(find apps/tsf-client/src apps/tsf-client/index.html apps/shared/src -newer "$dist" -print -quit 2>/dev/null)" ]; then just build; fi
     mkdir -p {{server}}/.data/logs
     pid={{server}}/.data/server.pid
     if [ -f "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; then

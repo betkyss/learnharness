@@ -13,7 +13,7 @@ Every prompt is a file, never a string in code. All of them apply from the agent
 
 ## Variables
 
-`{{factory_name}}`, `{{workspace}}`, `{{root_dir}}`, `{{tsf_dir}}`, `{{time_zone}}` in the system prompt and in extension sections. The cron wrapper takes `{{name}}`, `{{description}}`, `{{time}}`, `{{prompt}}` (the job's prompt with its headings nested one level); the page wrapper `{{title}}`, `{{page_id}}`, `{{text}}`; the images wrapper `{{text}}`, `{{images}}`. An unknown variable fails: the API refuses to save it, and a hand edit falls back to the raw text with a warning in the log.
+`{{factory_name}}`, `{{workspace}}`, `{{root_dir}}`, `{{tsf_dir}}`, `{{time_zone}}` in the system prompt and in extension sections. The cron wrapper takes `{{name}}`, `{{description}}`, `{{time}}`, `{{prompt}}` (the job's prompt with its headings nested one level); the page wrapper `{{title}}`, `{{page_id}}`, `{{text}}`; the images wrapper `{{text}}`, `{{images}}`. An unknown variable fails: the API refuses to save it, and a hand edit falls back to the raw text with a warning in the log. So a prompt never holds a literal `{{` for anything else: write a template's slots another way (`[[name]]`).
 
 ## The user prompt format
 

@@ -2,16 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_STACK,
+  DEFAULT_TOOL_SUMMARY,
   GRADES,
   gradeOf,
-  providerOf,
   isActionableTicket,
   isModelProvider,
+  providerLabel,
+  providerOf,
+  qualifiedModelId,
   TIER_OF,
   describeCron,
   fit,
   modelLabel,
   parseEnvForTest,
+  plainText,
+  relativeDates,
   routePath,
   slug,
   tierLabel,
@@ -43,8 +48,14 @@ test("models show as tier and grade unless tiers are off", () => {
   assert.equal(gradeOf(DEFAULT_STACK, "openai-codex:gpt-6.2-sol"), "S-");
   assert.equal(gradeOf(DEFAULT_STACK, "openrouter/anthropic/claude-haiku-5.5"), "B");
   assert.equal(providerOf({}), "openrouter");
+  assert.equal(providerLabel("openai-codex"), "OpenAI Codex");
+  assert.equal(providerLabel("antigravity"), "Google Antigravity");
+  assert.equal(qualifiedModelId("gpt-6.2-astra", "openai-codex"), "openai-codex:gpt-6.2-astra");
+  assert.equal(qualifiedModelId("gemini-4-neon", "antigravity"), "antigravity:gemini-4-neon");
+  assert.equal(qualifiedModelId("z-ai/glm-5.3-flash", "openrouter"), "z-ai/glm-5.3-flash");
   assert.equal(isModelProvider("openai-codex"), true);
   assert.equal(isModelProvider("codex"), false);
+  assert.equal(DEFAULT_TOOL_SUMMARY.model, "C+");
   assert.equal(gradeOf([{ grade: "C", model: "openrouter/auto", thinking: "low" }], "openrouter/auto"), "C");
   const sharedId = [
     { grade: "S", provider: "openai-codex", model: "shared-id", thinking: "high" },
@@ -70,7 +81,7 @@ test("compaction points fit the window and become a policy", () => {
 });
 
 test("cron and page inputs render with their source, not the wrapper the model sees", () => {
-  const records: WireEntry[] = [
+  const entries: WireEntry[] = [
     { id: 1, conversationId: 0, kind: "pi.user", model: [{ role: "user", content: "hi" }] },
     {
       id: 2,
@@ -87,7 +98,7 @@ test("cron and page inputs render with their source, not the wrapper the model s
       model: [{ role: "user", content: "Human gate answer...\n\nApproved commit abc1234" }],
     },
   ];
-  const items = toTranscript(records);
+  const items = toTranscript(entries);
   assert.equal(items.length, 3);
   assert.deepEqual(items[1], { kind: "user", id: 2, text: "Check the repo", source: { type: "cron", label: "Pulse", id: "pulse" } });
   assert.deepEqual(items[2], { kind: "user", id: 3, text: "Approved commit abc1234", source: { type: "answer", label: "Fix scroll", id: "fix-scroll" } });
@@ -105,4 +116,39 @@ test("small helpers", () => {
   assert.equal(usd(0.00123), "$0.0012");
   assert.equal(usd(1.5), "$1.50");
   assert.deepEqual(parseEnvForTest('A=1\nB="x # y"\nC=z # note\n# D=4'), { A: "1", B: "x # y", C: "z" });
+});
+
+test("display helpers: tiny costs show, markdown goes plain, and calendar dates in machine text become relative", () => {
+  assert.equal(usd(0.0000215), "$0.000022");
+  assert.equal(usd(0.0052), "$0.0052");
+  assert.equal(plainText("Wrote **Daily report**:\n- an `ago` chart per [insight](x)"), "Wrote Daily report: an ago chart per insight");
+  const now = Date.UTC(2026, 10, 2, 19, 0);
+  assert.equal(relativeDates('{"day":"2026-10-12"} 2026-11-01 2026-11-02T16:00:00Z v1.2026-13-01', now), '{"day":"21 days ago"} yesterday 3h ago v1.2026-13-01');
+});
+
+test("a configured relay is a provider too: its qualified id carries the provider prefix", () => {
+  assert.equal(qualifiedModelId("claude-sonnet-4-5", "codekey"), "codekey:claude-sonnet-4-5");
+  assert.equal(qualifiedModelId("claude-sonnet-4-5"), "claude-sonnet-4-5");
+  assert.equal(qualifiedModelId("vendor/model", "openrouter"), "vendor/model");
+  assert.equal(isModelProvider("codekey"), false, "a relay id counts only once settings configure it");
+  assert.equal(isModelProvider("codekey", ["openrouter", "codekey"]), true);
+  assert.equal(providerLabel("codekey"), "codekey");
+  assert.equal(providerLabel("codekey", "Code Key"), "Code Key");
+  const stack = [{ grade: "B", provider: "codekey", model: "claude-sonnet-4-5", thinking: "high" }] as const;
+  assert.equal(gradeOf(stack, "codekey:claude-sonnet-4-5"), "B");
+  assert.equal(gradeOf(stack, "other:claude-sonnet-4-5"), undefined, "a prefix that names no provider is part of the model id");
+  const digits = [{ grade: "S", provider: "321ai", model: "gpt-5", thinking: "high" }] as const;
+  assert.equal(gradeOf(digits, "321ai:gpt-5"), "S", "provider ids may start with a digit");
+  const dashed = [
+    { grade: "S", provider: "my-relay-2", model: "anthropic/claude-sonnet-4-5", thinking: "high" },
+    { grade: "A", provider: "321ai", model: "gpt-5:free", thinking: "low" },
+  ] as const;
+  assert.equal(gradeOf(dashed, qualifiedModelId("anthropic/claude-sonnet-4-5", "my-relay-2")), "S");
+  assert.equal(gradeOf(dashed, qualifiedModelId("gpt-5:free", "321ai")), "A");
+  const vendorCollision = [
+    { grade: "A", provider: "deepseek", model: "deepseek-v4", thinking: "high" },
+    { grade: "B", model: "deepseek/deepseek-v4", thinking: "high" },
+  ] as const;
+  assert.equal(gradeOf(vendorCollision, "deepseek/deepseek-v4"), "B", "OpenRouter vendor/model is not hijacked by a relay named after that vendor");
+  assert.equal(gradeOf(vendorCollision, "deepseek:deepseek-v4"), "A", "colon-qualified relay id still matches the relay row");
 });

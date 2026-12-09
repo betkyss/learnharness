@@ -1,7 +1,7 @@
 // The Settings tabs in menu order, shared by the Settings menu and the nav bars' settings shortcuts. A tab with `part` is
 // one of the core four and shows the core four mark with its circle lit.
 import type { Component } from "vue";
-import { Blocks, Bot, CalendarClock, KanbanSquare, Keyboard, Palette, PanelTop, Sparkles, WandSparkles } from "@lucide/vue";
+import { Blocks, Bot, CalendarClock, GitFork, Heart, KanbanSquare, Keyboard, ListCollapse, Palette, PanelTop, Sparkles, WandSparkles, Workflow } from "@lucide/vue";
 import type { HotkeyId } from "@tsf/shared";
 import type { CorePart } from "../components/CoreFourIcon.vue";
 import type { SettingsTab } from "./store";
@@ -25,6 +25,10 @@ export const SETTINGS_TABS: SettingsTabInfo[] = [
   { id: "prompt", group: "Core four", label: "Prompt", part: "prompt", hotkey: "prompt" },
   { id: "tools", group: "Core four", label: "Tools", part: "tools", hotkey: "tools" },
   { id: "cron", group: "Advanced", label: "Cron", icon: CalendarClock, hotkey: "cron" },
+  { id: "jobs", group: "Advanced", label: "Jobs", icon: Workflow, hotkey: "jobs" },
+  { id: "subagents", group: "Advanced", label: "Subagents", icon: GitFork, hotkey: "subagents" },
+  { id: "preferences", group: "Advanced", label: "Preferences", icon: Heart, hotkey: "preferences" },
+  { id: "toolSummary", group: "Advanced", label: "Tool Summary", icon: ListCollapse, hotkey: "toolSummary" },
   { id: "traces", group: "Advanced", label: "Traces", icon: Sparkles, hotkey: "traces" },
   { id: "extensions", group: "Advanced", label: "Harness", icon: Blocks, hotkey: "extensions" },
   { id: "theme", group: "Advanced", label: "Theme", icon: Palette, hotkey: "theme" },

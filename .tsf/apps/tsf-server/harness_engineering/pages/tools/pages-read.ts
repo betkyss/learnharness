@@ -1,6 +1,6 @@
 // pages_read: the list on the left as a tree of folders and pages with their ids, or one page's html.
 import { Type } from "@earendil-works/pi-ai";
-import type { Folder, PageMeta } from "@tsf/shared";
+import { ago, type Folder, type PageMeta } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 
@@ -13,7 +13,7 @@ function treeText(folders: Folder[], pages: PageMeta[], parent: string | null = 
       .flatMap((f) => [`${pad}folder ${f.id}: ${f.title}`, ...treeText(folders, pages, f.id, depth + 1)]),
     ...pages
       .filter((p) => p.folder === parent)
-      .map((p) => `${pad}page ${p.id}: ${p.title} (version ${p.version}, updated ${new Date(p.updatedAt).toISOString()})`),
+      .map((p) => `${pad}page ${p.id}: ${p.title}${p.tag ? ` [${p.tag}]` : ""} (version ${p.version}, updated ${ago(p.updatedAt)})${p.headline ? `: ${p.headline}` : ""}`),
   ];
 }
 

@@ -12,5 +12,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["src", "harness_engineering", "tests"]
+  "include": ["src", "harness_engineering", "jobs", "tests"]
 }

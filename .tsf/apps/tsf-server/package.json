@@ -5,7 +5,9 @@
   "description": "Tiny Software Factory server: the durable factory agent, cron, generated views, traces, the HTTP and SSE API, and the built client",
   "type": "module",
   "imports": {
-    "#durable": "./src/durable/index.ts"
+    "#durable": "./src/durable/index.ts",
+    "#classifier": "./src/classifier/index.ts",
+    "#jobs": "./src/jobs/index.ts"
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/main.ts",
