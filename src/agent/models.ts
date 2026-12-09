@@ -22,6 +22,7 @@ import { capturePreparedBackgroundPayload } from "./background-capture.ts";
 import { chatGPTStream } from "./chatgpt-stream.ts";
 import type { ChatGPTDispatchLifecycle } from "./chatgpt-request-cycle.ts";
 import { createClaudeCodeProvider } from "./claude-code/provider.ts";
+import { createRelayProviders } from "./relay-providers.ts";
 import { streamClaudeCode } from "./claude-code/stream.ts";
 import { nativeSubscriptionId } from "./subscription-bridge.ts";
 import { nativeSubscriptionStream } from "./subscription-stream.ts";
@@ -120,6 +121,9 @@ export function piModels() {
 			collection.setProvider(withCatalogOverlay(provider.id === "amazon-bedrock"
 				? { ...provider, ...lazyApi(() => import("@earendil-works/pi-ai/api/bedrock-converse-stream")) }
 				: provider));
+		}
+		for (const provider of createRelayProviders()) {
+			collection.setProvider(provider);
 		}
 		collection.setProvider(createClaudeCodeProvider(streamClaudeCode));
 	}
