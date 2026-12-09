@@ -329,6 +329,7 @@ interface TranscriptRowProps {
 	sideEntryMap: ReadonlyMap<number, string> | undefined;
 	renderSideEntry: (sourceMessageId?: string) => React.ReactNode;
 	problemSnapshot: ReturnType<typeof pluginProblemById>;
+	pendingPluginQuestionId?: string;
 	busy: boolean;
 	compacting: boolean;
 	hasPending: boolean;
@@ -350,6 +351,7 @@ const TranscriptRow = memo(function TranscriptRow({
 	sideEntryMap,
 	renderSideEntry,
 	problemSnapshot,
+	pendingPluginQuestionId,
 	busy,
 	compacting,
 	hasPending,
@@ -422,7 +424,7 @@ const TranscriptRow = memo(function TranscriptRow({
 							if (entry.type === "work") return <WorkGroup key={entry.key} entry={entry} activeMarkdownPartId={activeMarkdownPartId} />;
 							const { part, index: pi } = entry;
 							if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
-							if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
+							if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPluginQuestionId} />;
 							const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 							const teachBoundary = flippedToTeach && teachIdx === pi;
 							switch (part.type) {
@@ -675,7 +677,14 @@ export function Chat({
 		if (!attempt) return false;
 		setPreparationError(undefined);
 		try {
-			const input = await attempt.finalize(async () => { await finishDictation(); return capture(); });
+			try { await attempt.finalize(finishDictation); }
+			catch {
+				// Dictation owns its error UI. Release the reservation without
+				// capturing, preparing or clearing any draft on failed speech.
+				attempt.cancel(); attempt.refused();
+				return false;
+			}
+			const input = await attempt.finalize(capture);
 			const prepared = await attempt.prepare(input, submissionLive.current.nativeMessages);
 			if (!prepared) return false;
 			attempt.check();
@@ -1705,7 +1714,7 @@ export function Chat({
 		const navigation = ++sideNavigation.current;
 		void recording.finishFor(`side:${id}`).then(() => {
 			if (navigation === sideNavigation.current) sideThread.close(id);
-		});
+		}, () => {}); // Keep the companion and its dictation error visible.
 	}, [recording.finishFor, sideThread.state?.threadId, sideThread.close]);
 	const openSideThread = useCallback((args: SideThreadOpenArgs) => {
 		const navigation = ++sideNavigation.current;
@@ -1715,7 +1724,7 @@ export function Chat({
 		if (current && current.segmentId !== sideSegmentId(nativeMessages, source) && recording.active && recording.destinationId === `side:${current.threadId}`) {
 			void recording.finishFor(`side:${current.threadId}`).then(() => {
 				if (navigation === sideNavigation.current) sideThread.open(args);
-			});
+			}, () => {});
 		} else sideThread.open(args);
 	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
@@ -2566,6 +2575,7 @@ export function Chat({
 											sideEntryMap={m === dockSideRow && dockSideSource ? undefined : sideEntries.get(m.id)}
 											renderSideEntry={renderSideEntry}
 											problemSnapshot={problemSnapshot}
+											pendingPluginQuestionId={pendingPlugin?.questionId}
 											busy={busy}
 											compacting={compacting}
 											hasPending={!!pending}
@@ -2637,6 +2647,7 @@ export function Chat({
 				    fold) and NEVER overlaps the composer. */}
 				<DockOverlay
 					suppressScrollButton={!chatReady}
+					statsPortalHostRef={sessionFindScopeRef}
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
@@ -3044,7 +3055,7 @@ function OrientationScrollStabilizer({
 
 /** Host-only composition/test seam; never part of the plugin SDK. */
 export function DockOverlay({
-	viewReader, viewTargets, unavailableOccurrence,
+	viewReader, viewTargets, unavailableOccurrence, statsPortalHostRef,
 	pending, questionSideAction,
 	questionDraftRevision,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
@@ -3083,6 +3094,8 @@ export function DockOverlay({
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
+	/** The local session body, outside the transcript's clipping container. */
+	statsPortalHostRef?: React.RefObject<HTMLElement | null>;
 	pending: ReturnType<typeof pendingQuestionOf>;
 	questionSideAction?: React.ReactNode;
 	questionDraftRevision: number;
@@ -3736,7 +3749,7 @@ export function DockOverlay({
 			e.preventDefault();
 			void finishDictation().then(() => {
 				expandAndRevealRef.current();
-			});
+			}, () => {});
 		};
 		document.addEventListener("keydown", onKeyDown);
 		return () => document.removeEventListener("keydown", onKeyDown);
@@ -3873,7 +3886,7 @@ export function DockOverlay({
 
 	return (
 		<MobileSessionControl chatId={chatId} turns={turns} contextTokens={contextTokens}
-			cliContextWindow={cliContextWindow} pricing={pricing} onOpenDetail={onOpenStatsDetail} onModelChange={onModelChange}>
+			cliContextWindow={cliContextWindow} pricing={pricing} onOpenDetail={onOpenStatsDetail} onModelChange={onModelChange} statsPortalHostRef={statsPortalHostRef}>
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
 			<div className="h-3 md:h-6 bg-gradient-to-t from-background via-background/85 to-transparent" />
 			<div ref={blockRef} className="lh-dock-block pointer-events-auto relative bg-background pb-2 md:pb-5">
@@ -3906,7 +3919,7 @@ export function DockOverlay({
 									? () => {
 											void finishDictation().then(() => {
 												expandAndRevealRef.current();
-											});
+											}, () => {});
 										}
 									: undefined
 							}
@@ -3928,7 +3941,7 @@ export function DockOverlay({
 							) : unreadablePlugin ? (
 								<div className="px-4 py-3">
 									{reconciliation === "syncing" && <LoadingIndicator size="compact" label="Preparing question…" />}
-									{reconciliation === "ready" && <><p role="status" className="text-sm text-muted-foreground">Question unavailable</p><Button type="button" variant="ghost" disabled={!pluginReady} onClick={() => { void finishDictation().then(onPluginDismiss); }}>Dismiss question</Button></>}
+									{reconciliation === "ready" && <><p role="status" className="text-sm text-muted-foreground">Question unavailable</p><Button type="button" variant="ghost" disabled={!pluginReady} onClick={() => { void finishDictation().then(onPluginDismiss, () => {}); }}>Dismiss question</Button></>}
 								</div>
 							) : pending ? (
 								<QuestionDock

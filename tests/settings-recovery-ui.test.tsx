@@ -35,6 +35,7 @@ it("Providers distinguishes HTTP failure from empty success and offers a local R
  let attempts = 0;
  globalThis.fetch = async (input) => {
   if (String(input) === "/api/keys") { attempts++; return attempts === 1 ? new Response("", { status: 503 }) : Response.json({ keys: [], providers: [] }); }
+  if (String(input) === "/api/settings") return Response.json({ settings: { version: 1 }, dictationEngine: null });
   if (String(input) === "/api/antigravity") return Response.json({ state: "disabled", enabled: false, allowBackgroundUse: false, modelCount: 0 });
   if (String(input).startsWith("/api/custom-provider")) return Response.json({});
   return Response.json({});
