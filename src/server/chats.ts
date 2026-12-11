@@ -13,6 +13,7 @@ import { graphRevision } from "./graph.ts";
 import { stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 import { clearTurnFailure } from "./turn-runs.ts";
+import { clearTeacherCheckpoint, readTeacherCheckpoint } from "./teacher-recovery-journal.ts";
 import { discardChatDeliveries } from "./jobs.ts";
 import { sideChats } from "./side-chat.ts";
 
@@ -179,6 +180,10 @@ function finishChatDeletion(chatId: string, mode: ChatDeleteMode): Extract<ChatD
 }
 
 function finishChatRecordDeletion(chatId: string): number {
+	// Purge the persisted partial reply too. Do this before removing the chat:
+	// an interrupted deletion remains retryable while its record exists.
+	const checkpoint = readTeacherCheckpoint(chatId);
+	if (checkpoint) clearTeacherCheckpoint(chatId, checkpoint.token);
 	const jobsRemoved = stores.jobStore.deleteJobsForChat(chatId);
 	if (stores.chatStore.deleteChat(chatId)) {
 		discardChatDeliveries(chatId);

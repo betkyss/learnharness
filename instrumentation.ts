@@ -21,5 +21,11 @@ export async function register() {
 		const { initializePlugins } = await import("./src/server/plugins.ts");
 		try { await initializePlugins(); }
 		catch (error) { console.error("[plugins] Initialization failed; plugin management will report the error:", error); }
+		if (process.env.NEXT_PHASE !== "phase-production-build") {
+			// The teacher can outlive every window. Restore interrupted turns
+			// at server startup; don't hold server readiness on a model call.
+			const { startTeacherRecovery } = await import("./src/server/teacher-recovery-boot.ts");
+			void startTeacherRecovery().catch(() => console.error("[teacher-recovery] Could not scan interrupted turns."));
+		}
 	}
 }

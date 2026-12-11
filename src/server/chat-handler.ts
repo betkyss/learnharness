@@ -1,3 +1,5 @@
+import { clearTeacherCheckpoint, readTeacherCheckpoint, startTeacherCheckpoint, type TeacherCheckpoint } from "./teacher-recovery-journal.ts";
+import { matchesTeacherBase, recoveredPrefix, TeacherTurnProgress, uncertainPrefix } from "./teacher-turn-progress.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
 	createPracticeAgent,
@@ -48,13 +50,13 @@ import {
 } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, ProviderKeyMissingError, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
-import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
+import { isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
 import { SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
-import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
+import { rememberTurnFailure } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf } from "../core/native-messages.ts";
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
@@ -243,6 +245,63 @@ export async function handleChatInput(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 ): Promise<Response> {
+	// A remount racing boot must adopt the same recovery restrictions, not
+	// launch an ordinary tool-enabled continuation from the old input.
+	const cp = input.type === "continue" || input.type === "steers" ? readTeacherCheckpoint(chatId) : undefined;
+	if (cp && input.type === "steers") {
+		// An automatic job wake can race the boot scan too. Its queue owns
+		// the cargo: retry on 409 instead of replacing the interrupted turn.
+		await recoverTeacher(cp, buildAgent, sideContext);
+		return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
+	}
+	return cp ? recoverTeacher(cp, buildAgent, sideContext) : runChatInput(chatId, input, buildAgent, sideContext);
+}
+
+type AgentFactory = NonNullable<Parameters<typeof handleChatRequest>[1]>;
+type RecoveryClaim = { preparation: TurnPreparation; checkpoint: TeacherCheckpoint; noTools: boolean; handedOff: boolean; idle?: Promise<void> };
+
+/** Boot entry. Acceptance hands the turn to the normal background registry;
+ * no HTTP view, synthetic user event or separate recovery job is needed. */
+export async function resumeInterruptedTeacher(checkpoint: TeacherCheckpoint, buildAgent?: AgentFactory): Promise<void> {
+	await recoverTeacher(checkpoint, buildAgent, sideChats, true);
+}
+
+async function recoverTeacher(snapshot: TeacherCheckpoint, buildAgent: AgentFactory | undefined, sideContext: Pick<SideChatService, "snapshot">, waitForSettlement = false): Promise<Response> {
+	const { chatId } = snapshot;
+	const refused = () => Response.json({ error: "The interrupted turn is no longer current." }, { status: 409 });
+	if (isTurnRunning(chatId)) return refused();
+	const cp = readTeacherCheckpoint(chatId);
+	if (!cp || cp.token !== snapshot.token) return refused();
+	const record = stores.chatStore.getChat(chatId);
+	if (!record || !matchesTeacherBase(cp, record.messages) || hasUnresolvedQuestion(record.messages)) {
+		clearTeacherCheckpoint(chatId, cp.token);
+		return refused();
+	}
+	const preparation = claimPreparingTurn(chatId);
+	if (!preparation) return refused();
+	const claim: RecoveryClaim = { checkpoint: cp, preparation, handedOff: false, noTools: cp.uncertain || uncertainPrefix(record.messages.at(-1)) };
+	const clear = () => clearTeacherCheckpoint(chatId, cp.token);
+	preparation.signal.addEventListener("abort", clear, { once: true });
+	try {
+		// Promote once BEFORE rotating the token. This makes partial prose and
+		// the no-tools restriction durable even across a crash during recovery.
+		const prefix = recoveredPrefix(cp);
+		if (prefix && record.messages.length === cp.base.length) stores.chatStore.saveMessages(chatId, [...record.messages, prefix]);
+		const result = await runChatInput(chatId, { type: "continue" }, buildAgent, sideContext, claim);
+		if (result.status >= 400 && result.status !== 409 && preparation.isCurrent())
+			rememberTurnFailure(chatId, "The interrupted reply could not be continued. Check the selected model and connection.");
+		if (waitForSettlement) await claim.idle;
+		return result;
+	} finally {
+		preparation.signal.removeEventListener("abort", clear);
+		if (!claim.handedOff) { try { clear(); } finally { preparation.finish(); } }
+	}
+}
+
+async function runChatInput(
+	chatId: string, input: TurnInput, buildAgent: AgentFactory | undefined,
+	sideContext: Pick<SideChatService, "snapshot">, recovery?: RecoveryClaim,
+): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
 	if (!initialRecord) {
@@ -329,7 +388,7 @@ export async function handleChatInput(
 	// (a chat.model override still resolves through it).
 	if (isSubscriptionProvider(conversation.provider)) {
 		await refreshConnectionCatalog(conversation.provider);
-		if (input.type === "steers" && !connectionBackgroundAllowed(conversation.provider)) {
+		if ((recovery || input.type === "steers") && !connectionBackgroundAllowed(conversation.provider)) {
 			return Response.json({ error: "Background use is off for this connection. Automatic follow-up remains deferred in its queue." }, { status: 403 });
 		}
 	}
@@ -348,7 +407,7 @@ export async function handleChatInput(
 	// placement mirrors the BYOK/key gates — BEFORE appends and
 	// beginTurn, no liveness effects — and the record re-reads after
 	// because compaction appends the marker.
-	const callPurpose = { background: input.type === "steers" || (input.type === "continue" && reconstructRequestCause(record.messages) !== "foreground") };
+	const callPurpose = { background: !!recovery || input.type === "steers" || (input.type === "continue" && reconstructRequestCause(record.messages) !== "foreground") };
 	let requestCycle: SubscriptionRequestCycle | undefined;
 	const tentativeSideIds = new Set<string>();
 	const admittedSideIds = new Set<string>();
@@ -362,7 +421,7 @@ export async function handleChatInput(
 	let conversationEngine: PiEngine;
 	let compactionEngine: PiEngine;
 	try {
-		conversationEngine = piEngineForSpec(conversation, () => callPurpose.background, lifecycle, retentionForSlot("strong"));
+		conversationEngine = piEngineForSpec(conversation, () => !!recovery || callPurpose.background, lifecycle, retentionForSlot("strong"));
 		compactionEngine = piEngineForSpec(conversation, true, undefined, retentionForSlot("strong"));
 	}
 	catch { return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 }); }
@@ -456,7 +515,7 @@ export async function handleChatInput(
 		chatId,
 	);
 	let pluginContributions: AgentBuildOptions["pluginContributions"];
-	if (!buildAgent) {
+	if (!buildAgent && !recovery?.noTools) {
 		try { pluginContributions = await getPluginAgentContributions(); }
 		catch (error) {
 			// Plugin startup failures must not make the native lesson unusable.
@@ -466,6 +525,10 @@ export async function handleChatInput(
 	const compactedRecord = stores.chatStore.getChat(chatId);
 	if (!compactedRecord) return Response.json({ error: "Unknown chat" }, { status: 404 });
 	record = compactedRecord;
+	if (recovery && (!recovery.preparation.isCurrent() || recovery.preparation.signal.aborted ||
+		readTeacherCheckpoint(chatId)?.token !== recovery.checkpoint.token || !matchesTeacherBase(recovery.checkpoint, record.messages))) {
+		return Response.json({ error: "Interrupted turn changed during preparation." }, { status: 409 });
+	}
 	// Final admission seam: every image/preflight await is over. Resolve via
 	// the SAME conversation chain, never a parallel role catalog. No await
 	// may intervene before the save-only write or beginTurn/write below.
@@ -477,7 +540,7 @@ export async function handleChatInput(
 			if (checkModel) {
 				const spec = resolveConversationSpec(record.settings, effectiveSettings().models.strong);
 				if (!spec || JSON.stringify(spec) !== capturedConversation) return false;
-				const checked = piEngineForSpec(spec, () => callPurpose.background, lifecycle, retentionForSlot("strong"));
+				const checked = piEngineForSpec(spec, () => !!recovery || callPurpose.background, lifecycle, retentionForSlot("strong"));
 				if (submissionImagePolicyKey(checked) !== capturedPolicy || checked.level !== conversationEngine.level) return false;
 			}
 			assertPluginQuestionInputAllowed(record.messages, input);
@@ -511,14 +574,13 @@ export async function handleChatInput(
 	// re-fire of an already-landed one) - with claimSteers gone, this wake
 	// input is the only steer appender; in-run delivery rides pi's own
 	// follow-up queue and never builds an input event at all.
-	let preparation: TurnPreparation | undefined;
+	let preparation: TurnPreparation | undefined = recovery?.preparation;
+	let gradedPreparation = false;
+	const progress = new TeacherTurnProgress();
 	let turnClaimed = false;
 	let handedOff = false;
 	let inputSaved = false;
-	const releaseOwnership = () => {
-		if (preparation) preparation.finish();
-		else { endTurn(chatId); unregisterTurn(chatId); }
-	};
+	const releaseOwnership = () => preparation?.finish();
 	// The entire owned region includes grading, persistence and construction.
 	// Every pre-handoff exit closes waiting views and releases its own claim.
 	try {
@@ -541,6 +603,7 @@ export async function handleChatInput(
 				const claim = claimPreparingTurn(chatId);
 				if (!claim) return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
 				preparation = claim;
+				gradedPreparation = true;
 				turnClaimed = true;
 				const outcome = await work(preparation.signal);
 				// No captured history may be written after asynchronous plugin processing.
@@ -553,7 +616,7 @@ export async function handleChatInput(
 				preparation.signal.throwIfAborted();
 				appends = submission.finish({ id: chatId, kind: record.kind, messages: record.messages }, outcome);
 			} else appends = submission.finish({ id: chatId, kind: record.kind, messages: record.messages });
-		} else appends = input.type === "steers"
+		} else appends = recovery ? [] : input.type === "steers"
 			? input.steers.filter((s) => !steerDelivered(record.messages, s.id))
 			: inputAppends(record, input);
 	} catch (err) {
@@ -587,7 +650,8 @@ export async function handleChatInput(
 	// One turn per chat, ever. A second request while a turn runs means a
 	// stale/remounted client raced a live one — letting it through would
 	// double-run the teacher and clobber the first turn's persist.
-	if (!preparation && !beginTurn(chatId)) {
+	preparation ??= claimPreparingTurn(chatId) ?? undefined;
+	if (!preparation) {
 		console.info(`[chat ${chatId}] turn already in flight — request rejected`);
 		return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
 	}
@@ -614,7 +678,6 @@ export async function handleChatInput(
 	// An automatic batch has not been admitted; refuse it without persisting
 	// its markers. Its existing caller retains/restores the queued work.
 	if (sideContextBlocked && isSubscriptionProvider(conversation.provider) && input.type === "steers") {
-		endTurn(chatId);
 		return new Response(sideBudgetError().message, { status: 400 });
 	}
 	// Only the learner/automatic input is write-ahead. Raw exchanges are
@@ -627,9 +690,24 @@ export async function handleChatInput(
 	// retained failures would make persistTurn skip genuinely new output.
 	const agentMessages = input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged;
 	const stagedAutomatic = isSubscriptionProvider(conversation.provider) && input.type === "steers";
+	// Arm for the prospective exact record before the write-ahead save. A
+	// crash before that save leaves a nonmatching (ineligible) checkpoint.
+	preparation.signal.addEventListener("abort", progress.clear, { once: true });
+	let journalToken: string | undefined;
+	const armCheckpoint = () => {
+		if (!preparation?.isCurrent() || preparation.signal.aborted) throw new Error("Teacher claim expired");
+		progress.arm(startTeacherCheckpoint(chatId, merged.map(m => m.id)), recovery?.noTools === true);
+		journalToken = readTeacherCheckpoint(chatId)?.token;
+		if (!journalToken) throw new Error("Teacher checkpoint was not saved");
+	};
+	const assertCurrentJournal = () => {
+		if (!preparation?.isCurrent() || !journalToken || readTeacherCheckpoint(chatId)?.token !== journalToken)
+			throw new Error("Teacher checkpoint is no longer current");
+	};
 	let persistBaseCount = stagedAutomatic ? record.messages.length : agentMessages.length;
 	try {
 		if (!stagedAutomatic) {
+			armCheckpoint();
 			stores.chatStore.saveMessages(chatId, merged);
 			inputSaved = true;
 		}
@@ -693,6 +771,7 @@ export async function handleChatInput(
 		purpose: callPurpose,
 		scopeCurrent: (scope) => connectionScopeCurrent(conversation.provider, scope),
 		commitStaged: () => {
+			armCheckpoint();
 			stores.chatStore.saveMessages(chatId, merged);
 			persistBaseCount = merged.length;
 			noteSteersDurable(chatId, merged);
@@ -705,8 +784,14 @@ export async function handleChatInput(
 		engine,
 		callPurpose,
 		requestCycle,
-		messages: asAgentMessages(agentMessages),
+		// A transient system instruction (Pi accepts a system tail for
+		// continue()). Neither it nor a made-up user turn enters the record.
+		messages: recovery ? [...asAgentMessages(agentMessages), { role: "system", timestamp: Date.now(), content:
+			"Continue the interrupted teacher reply from the saved conversation without repeating the recovered text." +
+			(recovery.noTools ? " An interrupted tool's outcome is unknown. Use prose only; do not retry the action or claim it succeeded." : "") }] : asAgentMessages(agentMessages),
+		...(recovery?.noTools ? { tools: {} } : {}),
 		validateContext: (messages) => {
+			if (recovery) assertCurrentJournal();
 			// This is the SDK's ACTUAL request, after both prepared references
 			// and already-drained steering have joined it. A pre-queue estimate
 			// cannot authorize this combined payload.
@@ -841,6 +926,11 @@ export async function handleChatInput(
 		// LH_PROVIDER_EVENTS=1.
 		providerEventNote(chatId, "turn", `run start (base: ${agentMessages.length} messages)`);
 		const handle = runPiTurn({
+			onProgress: event => {
+				if (event.type === "tool_execution_start") assertCurrentJournal();
+				progress.event(event);
+			},
+			onExplicitAbort: progress.clear,
 			agent: constructed,
 			requestCycle,
 			// The next-turn SDK hook covers internal calls. The steering poll
@@ -871,6 +961,7 @@ export async function handleChatInput(
 			},
 			onSettleError: settlementErrorText,
 			onSettleFailure: (error, reportedErrorText) => {
+				try { progress.clear(); } catch { console.error(`[chat ${chatId}] checkpoint cleanup failed`); }
 				if (preparation && !preparation.isCurrent()) return;
 				// POST only acknowledges acceptance; the submitter may attach
 				// after this turn has already failed and left the registry.
@@ -886,13 +977,20 @@ export async function handleChatInput(
 				settleSteers(chatId, persisted, true, constructed);
 			},
 			onFinish: (turnMessages, isAborted) => {
-				if (preparation && !preparation.isCurrent()) return;
+				if (!preparation?.isCurrent()) { progress.clear(); return; }
 				// Wave B: append only messages past the temporary agent prefix.
 				// Retry's saved record still includes its earlier failed attempts.
 				// Unadmitted reference entries cannot become delivery watermarks
 				// merely because a local/provider refusal settled the running turn.
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
+				if (recovery) {
+					if (!isAborted) assertCurrentJournal();
+					const current = stores.chatStore.getChat(chatId);
+					if (!current || current.messages.length !== merged.length || current.messages.some((m, i) => m.id !== merged[i]?.id))
+						throw new TurnPersistenceError(new Error("Interrupted turn record changed"));
+				}
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
+				progress.clear();
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
 				// usage log append (idempotent per turn id) — the stats bar
 				// refolds this on the client after the turn settles. The
@@ -981,9 +1079,9 @@ export async function handleChatInput(
 		// (POST /api/activity/abort, kind "turn"). Registration after the
 		// runPiTurn call is race-free: the agent loop only ticks in later
 		// microtasks, so settle (and thus unregister) cannot beat us here.
-		if (preparation) preparation.handoff(handle);
-		else registerTurn(chatId, handle);
+		preparation.handoff(handle);
 		handedOff = true;
+		if (recovery) { recovery.handedOff = true; recovery.idle = constructed.waitForIdle(); }
 		// CONNECTION DIET B (owner, 2026-10-10 — the parallel-session freeze
 		// postmortem): the POST no longer holds the turn's SSE stream open for
 		// its whole duration. It acknowledges acceptance and CLOSES; the
@@ -998,7 +1096,7 @@ export async function handleChatInput(
 		return Response.json({ ok: true });
 	} catch (err) {
 		console.error(`[chat ${chatId}] turn failed to start:`, err);
-		if (preparation && inputSaved) {
+		if (gradedPreparation && inputSaved) {
 			// The answer and outcome are already durable. Report the later
 			// teacher failure through the existing retained stream notice.
 			rememberTurnFailure(chatId, "Failed to start the turn");
@@ -1007,7 +1105,7 @@ export async function handleChatInput(
 		return Response.json({ error: "Failed to start the turn" }, { status: 500 });
 	}
 	} catch (err) {
-		if (preparation && inputSaved) {
+		if (gradedPreparation && inputSaved) {
 			console.error(`[chat ${chatId}] accepted answer continuation failed:`, err);
 			rememberTurnFailure(chatId, "Failed to start the turn");
 			return Response.json({ ok: true });
@@ -1024,6 +1122,7 @@ export async function handleChatInput(
 	} finally {
 		if (turnClaimed && !handedOff) {
 			try {
+				progress.clear();
 				if (!preparation || preparation.isCurrent()) applyParkedDismissal(stores.chatStore, chatId);
 			} catch (err) { console.error(`[chat ${chatId}] parked dismissal failed:`, err); }
 			finally {

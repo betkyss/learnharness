@@ -74,6 +74,8 @@ export type TurnWireEvent =
 	| { type: "error"; errorText: string };
 
 export interface PiTurnSpec {
+	onProgress?: (event: AgentEvent) => void;
+	onExplicitAbort?: () => void;
 	/** Fresh reference cargo for an already-selected native run, including
 	 * an admission-recovery run. This hook never schedules a run itself. */
 	beforeCycle?: () => void;
@@ -278,6 +280,9 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 	};
 	requestCycle?.bindRelease(handle);
 	agent.subscribe((event) => {
+		// Native, awaited SDK seam: do not postpone a tool barrier behind
+		// subscription admission holding or coalesced wire fan-out.
+		if (!settled && !sawAbort) spec.onProgress?.(event);
 		if (!requestCycle?.hold(event)) handle(event);
 	});
 
@@ -389,8 +394,8 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 		abort() {
 			if (settled) return;
 			sawAbort = true;
-			requestCycle?.abort();
-			agent.abort();
+			try { spec.onExplicitAbort?.(); }
+			finally { requestCycle?.abort(); agent.abort(); }
 		},
 	};
 }
