@@ -4,6 +4,15 @@ export async function register() {
 	if (process.env.NEXT_RUNTIME === "nodejs") {
 		// Node's 250 ms per-address default abandons slow IPv4 connects on DNS64 networks with no IPv6 route.
 		(await import("node:net")).setDefaultAutoSelectFamilyAttemptTimeout(2000);
+		// Run the retirement only when starting the app, never during build.
+		if (process.env.NEXT_PHASE !== "phase-production-build") {
+			const { removeRetiredProviderKeys } = await import("./src/store/auth.ts");
+			try { removeRetiredProviderKeys(); }
+			catch { console.error("[migration] Could not remove retired provider keys."); }
+			const { resetRetiredModelSelections } = await import("./src/store/retired-models.ts");
+			const failures = resetRetiredModelSelections();
+			if (failures) console.error(`[migration] Could not reset retired model selections in ${failures} record(s).`);
+		}
 		const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
 		initializeModelCatalog();
 		// Warm the opted-in catalog without making HTTP startup depend on the CLI.
