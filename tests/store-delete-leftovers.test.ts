@@ -38,6 +38,20 @@ describe("deleting records removes their crash leftovers", () => {
 		assert.deepEqual(leftovers(PATHS.chats), [`${keep.id}.json.tmp-crash`], "only the deleted session's leftover goes");
 	});
 
+	it("deleting an idle session purges its interrupted teacher draft, without touching another session", async () => {
+		const { deleteIdleChatRecord } = await import("../src/server/chats.ts");
+		const { startTeacherCheckpoint, readTeacherCheckpoint } = await import("../src/server/teacher-recovery-journal.ts");
+		const chat = chatStore.createChat("interrupted"), keep = chatStore.createChat("kept draft");
+		const stale = startTeacherCheckpoint(chat.id, []);
+		stale.save("unpublished reply", true);
+		const other = startTeacherCheckpoint(keep.id, []);
+		other.save("independent reply", false);
+		assert.equal(deleteIdleChatRecord(chat.id).ok, true);
+		stale.save("late callback", false);
+		assert.equal(readTeacherCheckpoint(chat.id), undefined);
+		assert.equal(readTeacherCheckpoint(keep.id)?.text, "independent reply");
+	});
+
 	it("session jobs", () => {
 		const chat = chatStore.createChat("with jobs");
 		const job = jobStore.createJob({ kind: "research", chatId: chat.id, toolCallId: "tc_leftover" });
