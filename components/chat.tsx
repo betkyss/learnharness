@@ -3246,9 +3246,8 @@ export function DockOverlay({
 	}, [pendingId]);
 
 	// ── Fold machine (position, not velocity — owner, scroll round 1) ──
-	// The dock is an overlay: folding is visual-only and scroll geometry never
-	// moves, so the thresholds can hug the bottom. Leave it → fold; reach it
-	// again → re-open. The dead band keeps trackpad drift from chattering.
+	// An automatic fold is visual-only: keep the scroll range so a small
+	// upward scroll can fold the dock without clamping back to the bottom.
 	const expandedRef = useRef(expanded);
 	expandedRef.current = expanded;
 	// Dock ownership (the fold machine, the reserve immunity, the arrival
@@ -3407,7 +3406,19 @@ export function DockOverlay({
 		}, 24);
 	}, [scrollRef, scrollToBottom]);
 
-	const startAnimationLockstep = useCallback((anim: Animation, targetReserve?: number, openingHeight?: number) => {
+	const commitReserve = useCallback((height: number, openingHeight?: number) => {
+		const scroller = scrollRef.current;
+		const pinned = scroller ? isPinnedToBottom(scroller) : false;
+		const { shrunk } = applyDockSpacerLockstep({ scroller, spacer: spacerRef?.current, height, pinned });
+		onReserve(height, openingHeight);
+		if (pinned && shrunk) preserveBottomPinAfterShrink();
+	}, [onReserve, scrollRef, spacerRef, preserveBottomPinAfterShrink]);
+
+	const startAnimationLockstep = useCallback((anim: Animation, target?: {
+		next: number;
+		openingHeight?: number;
+		keepCurrent: boolean;
+	}) => {
 		const ls = lockstepRef.current;
 		const scroller = scrollRef.current;
 		const spacer = spacerRef?.current;
@@ -3418,23 +3429,29 @@ export function DockOverlay({
 			cancelAnimationFrame(ls.raf);
 			ls.raf = null;
 		}
-		if (!ls.animating) {
-			ls.pinned = isPinnedToBottom({
-				isAtBottom: atBottomRef.current,
-				scrollTop: scroller.scrollTop,
-				scrollHeight: scroller.scrollHeight,
-				clientHeight: scroller.clientHeight,
-			});
+		// A retained reserve applies to the whole morph, not just settled
+		// measurements. Even one smaller spacer frame can clamp scrollTop
+		// to the new bottom and undo the automatic fold.
+		if (target?.keepCurrent) {
+			ls.animating = false;
+			ls.pendingTarget = null;
+			ls.pendingOpeningHeight = undefined;
+			commitReserve(target.next, target.openingHeight);
+			return;
 		}
+		if (!ls.animating) ls.pinned = isPinnedToBottom(scroller);
 		ls.animating = true;
-		if (targetReserve !== undefined) {
-			ls.pendingTarget = targetReserve;
-			ls.pendingOpeningHeight = openingHeight;
+		const minReserve = pendingRef.current && !manualCollapsedRef.current ? reserveRef.current : 0;
+		if (target) {
+			if (shouldStampGeometryMute(target.next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
+			reserveRef.current = target.next;
+			ls.pendingTarget = target.next;
+			ls.pendingOpeningHeight = target.openingHeight;
 		}
 
 		const syncFrame = () => {
-			const liveH = block.getBoundingClientRect().height + GRADIENT_H;
-			const { shrunk } = applyDockSpacerLockstep({ scroller, spacer, height: liveH, pinned: ls.pinned });
+			const height = Math.max(minReserve, block.getBoundingClientRect().height + GRADIENT_H);
+			const { shrunk } = applyDockSpacerLockstep({ scroller, spacer, height, pinned: ls.pinned });
 			if (shrunk && ls.pinned) preserveBottomPinAfterShrink();
 		};
 		// Frame 0 synchronously before paint so closing/opening morphs never snap on frame 0.
@@ -3448,7 +3465,7 @@ export function DockOverlay({
 			}
 			ls.raf = null;
 			ls.animating = false;
-			const finalReserve = ls.pendingTarget ?? Math.round(block.getBoundingClientRect().height + GRADIENT_H);
+			const finalReserve = Math.max(minReserve, ls.pendingTarget ?? Math.round(block.getBoundingClientRect().height + GRADIENT_H));
 			const finalOpening = ls.pendingOpeningHeight;
 			ls.pendingTarget = null;
 			ls.pendingOpeningHeight = undefined;
@@ -3461,7 +3478,7 @@ export function DockOverlay({
 			}
 		};
 		ls.raf = requestAnimationFrame(tick);
-	}, [scrollRef, spacerRef, atBottomRef, onReserve, scrollToBottom, preserveBottomPinAfterShrink]);
+	}, [scrollRef, spacerRef, onReserve, scrollToBottom, preserveBottomPinAfterShrink, commitReserve]);
 
 	useEffect(() => {
 		const block = blockRef.current;
@@ -3525,17 +3542,8 @@ export function DockOverlay({
 			ls.pendingOpeningHeight = openingHeight;
 			return;
 		}
-		const scroller = scrollRef.current;
-		const pinned = scroller ? isPinnedToBottom({
-			isAtBottom: atBottomRef.current,
-			scrollTop: scroller.scrollTop,
-			scrollHeight: scroller.scrollHeight,
-			clientHeight: scroller.clientHeight,
-		}) : false;
-		const { shrunk } = applyDockSpacerLockstep({ scroller, spacer: spacerRef?.current, height: next, pinned });
-		onReserve(next, openingHeight);
-		if (pinned && shrunk) preserveBottomPinAfterShrink();
-	}, [computeOffer, onReserve, scrollRef, spacerRef, atBottomRef, preserveBottomPinAfterShrink]);
+		commitReserve(next, openingHeight);
+	}, [computeOffer, onReserve, commitReserve]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:
@@ -3758,23 +3766,37 @@ export function DockOverlay({
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el) return;
-		// Stamp geometry mute on viewport height/width or orientation changes (e.g. iOS keyboard or rotation)
+		const readPosition = () => ({
+			top: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, clientWidth: el.clientWidth,
+		});
+		const sameGeometry = (a: ReturnType<typeof readPosition>, b: ReturnType<typeof readPosition>) =>
+			a.scrollHeight === b.scrollHeight && a.clientHeight === b.clientHeight && a.clientWidth === b.clientWidth;
+		let previous = readPosition();
+		// Stamp geometry mute on viewport changes (e.g. iOS keyboard or rotation)
 		// so layout reflow never fires a phantom scroll-collapse under the user's finger.
-		let prevClientH = el.clientHeight;
-		let prevClientW = el.clientWidth;
+		let prevClientH = previous.clientHeight;
+		let prevClientW = previous.clientWidth;
 		const stampGeometry = () => {
 			geometryAtRef.current = Date.now();
 		};
 		const ro = new ResizeObserver(() => {
-			if (Math.abs(el.clientHeight - prevClientH) > 1 || Math.abs(el.clientWidth - prevClientW) > 1) {
-				prevClientH = el.clientHeight;
-				prevClientW = el.clientWidth;
+			const position = readPosition();
+			if (position.clientHeight !== prevClientH || position.clientWidth !== prevClientW) {
+				prevClientH = position.clientHeight;
+				prevClientW = position.clientWidth;
 				stampGeometry();
 			}
+			// Rebase even if layout changes without emitting a scroll event, so
+			// the next real scroll (including a single End key) isn't discarded.
+			if (!sameGeometry(position, previous)) previous = position;
 		});
 		ro.observe(el);
+		if (el.firstElementChild) ro.observe(el.firstElementChild);
 		window.addEventListener("orientationchange", stampGeometry);
 		const onScroll = () => {
+			const position = readPosition();
+			const movement = sameGeometry(position, previous) ? position.top - previous.top : 0;
+			previous = position;
 			if (!pendingRef.current) return;
 			if (el.dataset.orientationRestoring === "true") {
 				stampGeometry();
@@ -3790,17 +3812,15 @@ export function DockOverlay({
 			// Growth mute (owner round, 2026-10-05): the transcript growing
 			// under a live turn is not the learner leaving.
 			if (Date.now() - growthAtRef.current < 400) return;
-			const d = el.scrollHeight - el.clientHeight - el.scrollTop;
-			const focusInsideDock = Boolean(document.activeElement && blockRef.current?.contains(document.activeElement));
-			const keyboardOpen = document.documentElement.dataset.keyboardOpen === "true";
-			if (expandedRef.current) {
-				// INTENT-GATED FOLD (owner ruling, 2026-10-05): distance alone
-				// folded on stick-to-bottom's catch-up transients; a real fold
-				// needs the distance AND stick-to-bottom agreeing the learner
-				// left the bottom. Never auto-fold while typing inside the dock
-				// or while the virtual keyboard is open.
-				if (!focusInsideDock && !keyboardOpen && d > COLLAPSE_DIST && !expandIntentRef.current && !atBottomRef.current) setExpanded(false);
-			} else if (d < EXPAND_DIST) {
+			const d = position.scrollHeight - position.clientHeight - position.top;
+			if (expandedRef.current && movement < 0 && d > COLLAPSE_DIST) {
+				// Use actual upward motion, not the library's rendered bottom
+				// flag (which can still be stale on a single keyboard/touch scroll).
+				// Never auto-fold while the dock has focus or the keyboard is open.
+				const focusInsideDock = blockRef.current?.contains(document.activeElement);
+				const keyboardOpen = document.documentElement.dataset.keyboardOpen === "true";
+				if (!focusInsideDock && !keyboardOpen && !expandIntentRef.current) setExpanded(false);
+			} else if (!expandedRef.current && movement > 0 && d < EXPAND_DIST) {
 				// Explicit collapse stays collapsed until the user taps the bar to reopen.
 				if (manualCollapsedRef.current) return;
 				// Teach checks stay collapsed until the learner opens them (W5): the
@@ -3860,19 +3880,13 @@ export function DockOverlay({
 			const b = blockRef.current;
 			if (b) morphMeasure = { blockH: b.getBoundingClientRect().height };
 		});
+		// Same-key renders during a morph don't own a new natural measurement
+		// and must not restart spacer tracking or replace the reserve decision.
+		if (!morphMeasure) return;
+		const { blockH } = morphMeasure as { blockH: number };
 		const anim = heightMorphRef.current?.activeAnimation() ?? null;
-		if (anim) {
-			const natural = morphMeasure ? computeOffer((morphMeasure as { blockH: number }).blockH) : null;
-			if (natural && !natural.keepCurrent) {
-				if (shouldStampGeometryMute(natural.next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
-				reserveRef.current = natural.next;
-				startAnimationLockstep(anim, natural.next, natural.openingHeight);
-			} else {
-				startAnimationLockstep(anim);
-			}
-		} else if (morphMeasure) {
-			offer((morphMeasure as { blockH: number }).blockH);
-		}
+		if (anim) startAnimationLockstep(anim, computeOffer(blockH));
+		else offer(blockH);
 	});
 	// The width morph (adaptive question layout): AFTER the height morph has
 	// measured its natural target at the final width; same duration/easing.
