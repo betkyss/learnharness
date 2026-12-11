@@ -65,6 +65,10 @@ jobs:
         env:
           NODE_ENV: test
           ELECTRON_RUN_AS_NODE: "1"
+      # The build-server refusal can only catch a tracing regression if the
+      # checkout has data to trace. This disposable CI checkout has no user data.
+      - name: Seed synthetic repo data for the standalone trace regression
+        run: mkdir data && printf 'synthetic trace canary\n' > data/standalone-trace-canary.txt
       - run: npm run build
       # Check the fresh trace before any static copying/curation.
       - run: node scripts/smoke-provider-runtime.mjs
