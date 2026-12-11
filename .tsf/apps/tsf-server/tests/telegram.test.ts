@@ -9,7 +9,7 @@ import { TsfError, type FactoryState, type Settings } from "@tsf/shared";
 import type { DeployExecutor } from "../src/factory/deploy.ts";
 import { GATE_REFRESH_MS } from "../src/factory/telegram-gates.ts";
 import type { TelegramApi, TelegramKeyboard, TelegramSentMessage, TelegramUpdate } from "../src/factory/telegram.ts";
-import { boot, tempDir } from "./boot.ts";
+import { boot, tempDir, TOKEN } from "./boot.ts";
 
 const USER = 42;
 
@@ -215,16 +215,13 @@ test("telegram bootstrap, allowlist, board commands and the create wizard", asyn
   }
 });
 
-test("telegram gate buttons approve and deploy, or send the ticket back with a reason", async () => {
-  const online = { value: true };
-  const executor = fakeExecutor(() => online.value);
+test("telegram gate buttons queue approval or send the ticket back with a reason", async () => {
   const fake = new FakeTelegram();
-  const root = tempDir("tsf-tg-root-");
-  const f = await boot(undefined, { telegramApi: fake, telegramToken: "test-token", deployExecutor: executor, rootDir: root });
+  const f = await boot(undefined, { telegramApi: fake, telegramToken: "test-token" });
   try {
     await enable(f, USER);
 
-    // Approve: gate, agent answer, merge, build and deploy in one button.
+    // Approve records the gate and queues work for the agent, like the web UI.
     f.factory.tickets.create({ title: "Fix login" });
     const pinned = f.factory.tickets.askGate("fix-login", { question: "Ready to merge?", commit: "1111111111111111111111111111111111111111" });
     assert.equal(pinned.status, "review");
@@ -237,13 +234,12 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     const approveButton = request.buttons![0][0].data;
     fake.callback(approveButton, USER, request);
     await f.factory.telegram.pollOnce();
+    await f.factory.telegram.settle();
     assert.deepEqual(fake.deleted, [request.message_id]);
     assert.equal(fake.sent.length, 1, "the decision leaves no receipt in the chat");
-    const deployed = f.factory.tickets.get("fix-login")!;
-    assert.equal(deployed.gate?.status, "approved");
-    assert.equal(deployed.status, "done");
-    assert.equal(executor.merges, 1);
-    assert.equal(executor.deploys, 1);
+    const approved = f.factory.tickets.get("fix-login")!;
+    assert.equal(approved.gate?.status, "approved");
+    assert.equal(approved.status, "review");
     await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
 
     // Needs work: the button asks for a reason, the reason returns the ticket to Queue and wakes the agent.
@@ -316,7 +312,7 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     fake.callback(approveButton, USER, request);
     await f.factory.telegram.pollOnce();
     assert.equal(fake.sent.length, settled);
-    assert.equal(f.factory.tickets.get("fix-login")!.status, "done");
+    assert.equal(f.factory.tickets.get("fix-login")!.gate?.status, "approved");
     await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
   } finally {
     await f.close();
@@ -324,9 +320,8 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
 });
 
 test("telegram accepts a matching pre-upgrade approval and retires a stale one", async () => {
-  const executor = fakeExecutor(() => true);
   const fake = new FakeTelegram();
-  const f = await boot(undefined, { telegramApi: fake, deployExecutor: executor, rootDir: tempDir("tsf-tg-root-") });
+  const f = await boot(undefined, { telegramApi: fake });
   const commit = "1111111111111111111111111111111111111111";
   const newer = "2222222222222222222222222222222222222222";
   try {
@@ -342,16 +337,72 @@ test("telegram accepts a matching pre-upgrade approval and retires a stale one",
     fake.callback(button, USER, { ...stale, text: `Нужен апрув: ${ticket.title}\n${ticket.id}, коммит ${newer.slice(0, 9)}\nFirst request` });
     await f.factory.telegram.pollOnce();
     assert.equal(f.factory.tickets.get(ticket.id)?.gate?.status, "pending");
-    assert.equal(executor.merges, 0);
     assert.ok(fake.deleted.includes(stale.message_id));
 
     fake.callback(button, USER, { ...current, text: currentText });
     await f.factory.telegram.pollOnce();
-    assert.equal(f.factory.tickets.get(ticket.id)?.status, "done");
-    assert.equal(executor.merges, 1);
+    await f.factory.telegram.settle();
+    assert.equal(f.factory.tickets.get(ticket.id)?.gate?.status, "approved");
     assert.ok(fake.deleted.includes(current.message_id));
   } finally {
     await f.close();
+  }
+});
+
+test("telegram accepts consecutive approvals while a deployment is building", async () => {
+  const fake = new FakeTelegram();
+  const executor = fakeExecutor(() => true);
+  const buildStarted = Promise.withResolvers<void>();
+  const releaseBuild = Promise.withResolvers<void>();
+  const build = executor.build;
+  executor.build = async (rootDir) => {
+    buildStarted.resolve();
+    await releaseBuild.promise;
+    await build(rootDir);
+  };
+  const f = await boot(undefined, { telegramApi: fake, deployExecutor: executor, rootDir: tempDir("tsf-tg-root-") });
+  const commit = "1111111111111111111111111111111111111111";
+  let runningDeploy: ReturnType<typeof f.factory.deploy.mergeAndDeploy> | undefined;
+  try {
+    await enable(f, USER);
+    const first = f.factory.tickets.create({ title: "Already building" });
+    f.factory.tickets.askGate(first.id, { question: "Ready?", commit });
+    await f.api.call("ticketAnswer", { params: { id: first.id }, body: { decision: "approved" } });
+    runningDeploy = f.factory.deploy.mergeAndDeploy(first.id);
+    await Promise.race([buildStarted.promise, runningDeploy]);
+    assert.equal(f.factory.deploy.status().deploying, true);
+
+    const accepted: string[] = [];
+    for (const title of ["Ship next", "Ship after"]) {
+      const ticket = f.factory.tickets.create({ title });
+      f.factory.tickets.askGate(ticket.id, { question: "Ready?", commit });
+      await f.factory.telegram.notifyAskApproval(ticket.id);
+      const notice = fake.sent.at(-1)!;
+      fake.callback(notice.buttons![0][0].data, USER, notice);
+      accepted.push(ticket.id);
+    }
+    fake.message("/board");
+
+    assert.equal(await f.factory.telegram.pollOnce(), 3);
+    assert.equal(fake.answered.length, 2);
+    assert.match(fake.last, /Ждёт ответа/);
+    assert.equal(fake.sent.length, 3, "no duplicate deploy attempt or error goes to Telegram");
+    assert.equal(f.factory.deploy.status().deploying, true);
+    assert.equal(executor.merges, 1);
+    for (const id of accepted) assert.equal(f.factory.tickets.get(id)?.gate?.status, "approved");
+
+    await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
+    const response = await fetch(`${f.url}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.ok(response.ok);
+    const transcript = await response.text();
+    assert.match(transcript, /### Answer: Ship next[\s\S]*### Answer: Ship after/);
+  } finally {
+    releaseBuild.resolve();
+    try {
+      await runningDeploy;
+    } finally {
+      await f.close();
+    }
   }
 });
 

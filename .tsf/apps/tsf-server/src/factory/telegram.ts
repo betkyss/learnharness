@@ -1011,20 +1011,11 @@ export class TelegramService {
     );
   }
 
-  /** The human gate from the bot: same effects as the UI card's Approve — gate, agent answer, merge and deploy. */
+  /** Queue the approval like the web UI so the poll loop can receive the next button during a deploy. */
   private async approve(ref: TelegramGateRef, callbackId: string): Promise<void> {
     const updated = this.tickets.answerGate(ref.ticketId, "approved");
     await this.safely(() => this.answer(callbackId));
     await this.agent().sendAnswer(updated, "approved");
-    try {
-      const gate = this.tickets.get(ref.ticketId)?.gate;
-      if (gate?.status !== "approved" || telegramGateKey(gate) !== ref.key) return;
-      const res = await this.deploy.mergeAndDeploy(ref.ticketId);
-      this.lastBoardDeployKey = res.status === "deployed" ? `deployed:${res.mergedCommit}` : null;
-    } catch (error) {
-      await this.send(ref.chatId, `Смержить не вышло: ${(error as Error).message.slice(0, 800)}`);
-    }
-    await this.reconcileGateMessages();
   }
 
   private async deployNow(chatId: number): Promise<void> {
