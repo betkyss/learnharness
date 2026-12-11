@@ -1,5 +1,6 @@
 /** Platform window chrome + packaging policy, without launching Electron. */
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -50,7 +51,8 @@ describe("desktop development startup", () => {
 			static getAllWindows() { return []; }
 			webContents = { on() {}, setWindowOpenHandler() {} };
 			loadURL(url: string) { loaded.push(url); }
-			once() {}
+			getBounds() { return { x: 0, y: 0, width: 1440, height: 900 }; }
+			on() {} once() {}
 		}
 		const electron = {
 			app: {
@@ -58,6 +60,7 @@ describe("desktop development startup", () => {
 				requestSingleInstanceLock: () => false, quit() {}, on() {}, once() {}, removeListener() {}, whenReady: async () => {},
 			},
 			BrowserWindow: FakeWindow,
+			screen: Object.assign(new EventEmitter(), { getDisplayMatching: () => ({ bounds: { width: 1512, height: 982 } }) }),
 			nativeTheme: { themeSource: "system" },
 			Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
 			ipcMain: { handle() {}, on() {} },
@@ -104,7 +107,8 @@ describe("desktop appearance boot and IPC", () => {
 			background: string | undefined;
 			overlay: unknown;
 			constructor(readonly options: { backgroundColor: string; titleBarOverlay: unknown }) { windows.push(this); }
-			loadURL() {} once() {} isDestroyed() { return false; }
+			loadURL() {} on() {} once() {} isDestroyed() { return false; }
+			getBounds() { return { x: 0, y: 0, width: 1440, height: 900 }; }
 			setBackgroundColor(color: string) { this.background = color; }
 			setTitleBarOverlay(colors: unknown) { this.overlay = colors; }
 		}
@@ -117,6 +121,7 @@ describe("desktop appearance boot and IPC", () => {
 					app: { setName() {}, getPath: () => "/fixture/shell", setPath() {}, requestSingleInstanceLock: () => false,
 						quit() {}, on() {}, once() {}, removeListener() {}, whenReady: async () => {} },
 					BrowserWindow: FakeWindow, nativeTheme,
+					screen: Object.assign(new EventEmitter(), { getDisplayMatching: () => ({ bounds: { width: 1512, height: 982 } }) }),
 					Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
 					shell: { openPath: async (target: string) => { opened.push(target); return ""; } },
 					ipcMain: { handle: (name: string, fn: (event: unknown, value?: unknown) => Promise<void>) => invokes.set(name, fn), on: (name: string, fn: (event: unknown, value: unknown) => void) => handlers.set(name, fn) },
@@ -229,11 +234,12 @@ describe("desktop window chrome", () => {
 		runInNewContext(readFileSync(new URL("../electron/preload.cjs", import.meta.url), "utf8"), context);
 		assert.equal(bridge.platform, "win32");
 		assert.deepEqual(Object.keys(bridge).sort(), [
-			"chatgpt", "checkForUpdates", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom", "installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "openPluginsFolder", "platform", "setAppearance", "subscriptions", "takeStartupMessage",
+			"chatgpt", "checkForUpdates", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom", "installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "openPluginsFolder", "platform", "setAppearance", "sideThreadFrames", "subscriptions", "takeStartupMessage",
 		]);
 		const appearance = { mode: "light", background: "#eeeeee" };
 		(bridge.setAppearance as (a: unknown) => void)(appearance);
 		assert.deepEqual(sent, [["lh:appearance", appearance]]);
+		assert.deepEqual(Object.keys(bridge.sideThreadFrames as object).sort(), ["get", "onProfile", "save"]);
 		assert.deepEqual(Object.keys(bridge.subscriptions as object).sort(), ["cancel", "consent", "disconnect", "login", "onChange", "open", "respond", "retry", "status"]);
 	});
 });

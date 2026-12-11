@@ -15,7 +15,7 @@ import { HostDialog } from "./host-dialog";
 import { shouldCommitSheetDismiss } from "./mobile-session-sheet";
 import { attachOrientationScrollGuard } from "./scroll-anchor";
 import { isMobileSheetViewport } from "./use-narrow-viewport";
-import { fitResizableSideThreadFrame, placeSideThread, readSavedSideThreadFrame, resizeSideThread, writeSavedSideThreadFrame, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
+import { fitResizableSideThreadFrame, placeSideThread, readSavedSideThreadFrame, resizeSideThread, writeSavedSideThreadFrame, type SideThreadFrame, type SideThreadFrameSnapshot, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
 import type { SelectionAction } from "./selection-toolbar";
 import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -504,14 +504,15 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 	// window or zoom change must not permanently move or shrink the panel.
 	const preferredFrame = useRef<SideThreadFrame | null>(null);
 	const dirtyFrame = useRef(false);
+	const profile = useRef<string | null>(null);
+	const finishGesture = useRef<(() => void) | null>(null);
 	const stateRef = useRef(state); stateRef.current = state;
 	const flushSavedFrame = useCallback(() => {
 		if (!dirtyFrame.current || !preferredFrame.current) return;
 		dirtyFrame.current = false;
-		writeSavedSideThreadFrame(preferredFrame.current);
-	}, []);
-	useLayoutEffect(() => {
-		preferredFrame.current ??= readSavedSideThreadFrame();
+		const bridge = window.lh?.sideThreadFrames;
+		if (profile.current && bridge) bridge.save(profile.current, preferredFrame.current);
+		else writeSavedSideThreadFrame(preferredFrame.current);
 	}, []);
 	useEffect(() => {
 		window.addEventListener("pagehide", flushSavedFrame);
@@ -524,9 +525,12 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 	}, [flushSavedFrame]);
 	useLayoutEffect(() => {
 		let raf = 0;
+		const bridge = window.lh?.sideThreadFrames;
+		let ready = false;
+		let active = true;
 		const place = () => {
 			const box = boxRef.current;
-			if (!box) return;
+			if (!box || !ready) return;
 			const viewport = sideThreadViewport();
 			if (preferredFrame.current) {
 				const next = fitResizableSideThreadFrame(preferredFrame.current, viewport);
@@ -538,26 +542,50 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 			const content = box.firstElementChild as HTMLElement | null;
 			const scroller = box.querySelector<HTMLElement>("[data-side-scroll]");
 			const natural = (content?.scrollHeight ?? 0) + (scroller ? scroller.scrollHeight - scroller.clientHeight : 0);
+			setFrame(null);
 			setPlacement(placeSideThread({ kind: current.anchor.kind === "composer" ? "composer" : "rect", rect,
 				viewport, contentHeight: natural + 26 }));
 		};
 		const rePlace = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
-		place();
+		const apply = (snapshot: SideThreadFrameSnapshot | null, fallback: SideThreadFrame | null = null) => {
+			if (ready && snapshot?.profile === profile.current) return;
+			// Complete a gesture against its old profile before restoring the new one.
+			finishGesture.current?.();
+			profile.current = snapshot?.profile ?? null;
+			preferredFrame.current = snapshot?.frame ?? fallback;
+			ready = true;
+			place();
+		};
+		const legacy = readSavedSideThreadFrame();
+		const unsubscribe = bridge?.onProfile(apply);
+		if (bridge) {
+			void bridge.get(legacy).then(
+				snapshot => { if (active && !ready) apply(snapshot, snapshot ? null : legacy); },
+				() => { if (active && !ready) apply(null, legacy); },
+			);
+		} else apply(null, legacy);
 		const observer = new MutationObserver(rePlace);
 		if (boxRef.current) observer.observe(boxRef.current, { childList: true, subtree: true, characterData: true });
 		const chromeObserver = new MutationObserver(rePlace);
 		chromeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-lh-platform"] });
 		window.addEventListener("scroll", rePlace, true); window.addEventListener("resize", rePlace);
-		return () => { cancelAnimationFrame(raf); observer.disconnect(); chromeObserver.disconnect(); window.removeEventListener("scroll", rePlace, true); window.removeEventListener("resize", rePlace); };
+		return () => {
+			active = false;
+			unsubscribe?.();
+			finishGesture.current?.();
+			cancelAnimationFrame(raf);
+			observer.disconnect(); chromeObserver.disconnect();
+			window.removeEventListener("scroll", rePlace, true); window.removeEventListener("resize", rePlace);
+		};
 	}, [composer]);
 	const placed = placement !== null || frame !== null;
 	useEffect(() => {
 		if (placed && isInteractionScopeEligible(boxRef.current, controller)) boxRef.current?.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });
 	}, [placed, controller]);
 	const track = (event: React.PointerEvent<HTMLElement>, nextFrame: (event: PointerEvent) => SideThreadFrame) => {
+		finishGesture.current?.();
 		const handle = event.currentTarget;
 		const id = event.pointerId;
-		let finished = false;
 		try { handle.setPointerCapture(id); } catch { /* Synthetic / touch pointers without capture still track on window. */ }
 		const move = (event: PointerEvent) => {
 			if (event.pointerId !== id) return;
@@ -567,8 +595,10 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 			setFrame(next);
 		};
 		const end = (event: PointerEvent) => {
-			if (event.pointerId !== id || finished) return;
-			finished = true;
+			if (event.pointerId === id) finish();
+		};
+		const finish = () => {
+			finishGesture.current = null;
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", end);
 			handle.removeEventListener("pointercancel", end);
@@ -578,6 +608,7 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 			window.removeEventListener("pointercancel", end);
 			flushSavedFrame();
 		};
+		finishGesture.current = finish;
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", end);
 		handle.addEventListener("pointercancel", end);

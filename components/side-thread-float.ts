@@ -93,6 +93,12 @@ export const SIDE_THREAD_MIN_HEIGHT = 160;
 
 export type SideThreadFrame = { x: number; y: number; width: number; height: number };
 export type SideThreadMode = "popover" | "panel";
+export type SideThreadFrameSnapshot = { profile: string; frame: SideThreadFrame | null };
+export type SideThreadFrameBridge = {
+	get: (legacy: SideThreadFrame | null) => Promise<SideThreadFrameSnapshot | null>;
+	save: (profile: string, frame: SideThreadFrame) => void;
+	onProfile: (listener: (snapshot: SideThreadFrameSnapshot) => void) => () => void;
+};
 export const SIDE_THREAD_FRAME_KEY = "lh:side-thread-frame";
 export const SIDE_THREAD_MODE_KEY = "lh:side-thread-mode";
 
