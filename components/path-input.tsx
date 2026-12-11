@@ -16,13 +16,13 @@ import {
 export const INSERT_FILE_PATHS_EVENT = "lh:insert-file-paths";
 /** detail: { link, onInserted?(range) } — insert a citation link at the saved caret. */
 export const INSERT_CITATION_EVENT = "lh:insert-citation";
-/** detail: { start, end, previous, source, spaceBefore?, spaceAfter? } —
+/** detail: { start, end, previous, source, spaceBefore?, spaceAfter?, restoreCaret? } —
  *  replace a citation link (new comment), or remove it when source is null
  *  (with the spaces its insertion added, for a cancelled fresh cite). */
 export const UPDATE_CITATION_EVENT = "lh:update-citation";
 export type CitationInsertedRange = { start: number; end: number; spaceBefore: boolean; spaceAfter: boolean };
 export type InsertCitationDetail = { link: string; onInserted?: (range: CitationInsertedRange) => void };
-export type UpdateCitationDetail = { start: number; end: number; previous: string; source: string | null; spaceBefore?: boolean; spaceAfter?: boolean };
+export type UpdateCitationDetail = { start: number; end: number; previous: string; source: string | null; spaceBefore?: boolean; spaceAfter?: boolean; restoreCaret?: boolean };
 export type PathInputProps = Omit<React.HTMLAttributes<HTMLDivElement>, "children" | "dangerouslySetInnerHTML" | "defaultValue" | "onChange"> & {
 	value: string;
 	onValueChange: (value: string) => void;
@@ -176,8 +176,23 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 				if (detail.spaceAfter && current[end] === " ") end += 1;
 			}
 			const value = current.slice(0, start) + source + current.slice(end);
-			const caret = start + source.length + (detail.source === null ? 0 : 1);
-			change({ value, selection: { anchor: Math.min(caret, value.length), focus: Math.min(caret, value.length) } });
+			const afterLink = start + source.length;
+			const restoreCaret = detail.restoreCaret === true && detail.source !== null;
+			const includeSeparator = restoreCaret ? value[afterLink] === " " : detail.source !== null;
+			const caret = Math.min(afterLink + Number(includeSeparator), value.length);
+			const selection = { anchor: caret, focus: caret };
+			if (restoreCaret && value === current) {
+				// Saving an unchanged comment is a focus move, not an edit.
+				appendCaretOnFocus = false;
+				saved = selection;
+			} else change({ value, selection });
+			if (restoreCaret && root.isConnected) {
+				const endOfCitation = saved;
+				root.focus({ preventScroll: true });
+				// onFocus remembers the browser's provisional caret during focus().
+				saved = endOfCitation;
+				restorePathSelection(root, saved);
+			}
 		}
 		function insertEvent(event: Event) {
 			if (!callbacks.current.fileInsertion) return;

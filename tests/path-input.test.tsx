@@ -851,6 +851,45 @@ test("citation events insert, re-comment and remove the chip through the owned h
 	assert.equal(f.value, `ab ${commented} `);
 });
 
+test("explicit citation save restores the original editor caret without adding an unchanged edit", async () => {
+	const link = citationLink("q");
+	const commented = citationLink("q", "why");
+	const f = await fixture(`left ${link} suffix`);
+	const elsewhere = f.doc.getElementById("elsewhere")!;
+	elsewhere.focus();
+	const update = (previous: string, source: string) => f.event(UPDATE_CITATION_EVENT, {
+		detail: { start: 5, end: 5 + previous.length, previous, source, restoreCaret: true },
+	});
+	await update(link, commented);
+	const caret = 5 + commented.length + 1;
+	assert.equal(f.doc.activeElement, f.root);
+	assert.deepEqual(readPathSelection(f.root), { anchor: caret, focus: caret });
+	assert.equal(f.value, `left ${commented} suffix`);
+
+	const chip = f.root.querySelector(`[${PATH_SOURCE_ATTRIBUTE}]`);
+	elsewhere.focus();
+	await update(commented, commented);
+	assert.equal(f.doc.activeElement, f.root);
+	assert.deepEqual(readPathSelection(f.root), { anchor: caret, focus: caret });
+	assert.equal(f.root.querySelector(`[${PATH_SOURCE_ATTRIBUTE}]`), chip);
+	assert.deepEqual(f.writes, [`left ${commented} suffix`]);
+	await f.event("keydown", { key: "z", metaKey: true });
+	assert.equal(f.value, `left ${link} suffix`);
+});
+
+test("explicit save with no separator stops at the chip and cannot focus for a missing chip", async () => {
+	const link = citationLink("q");
+	const f = await fixture(`${link}!`);
+	const elsewhere = f.doc.getElementById("elsewhere")!;
+	elsewhere.focus();
+	await f.event(UPDATE_CITATION_EVENT, { detail: { start: 0, end: link.length, previous: link, source: link, restoreCaret: true } });
+	assert.deepEqual(readPathSelection(f.root), { anchor: link.length, focus: link.length });
+	elsewhere.focus();
+	const missing = citationLink("other");
+	await f.event(UPDATE_CITATION_EVENT, { detail: { start: 0, end: missing.length, previous: missing, source: missing, restoreCaret: true } });
+	assert.equal(f.doc.activeElement, elsewhere);
+});
+
 test("a citation update whose source moved or vanished never edits other text", async () => {
 	const link = citationLink("q");
 	const f = await fixture(`x ${link}`);
