@@ -64,6 +64,8 @@ export async function openFactory(
     settings,
     tickets,
     deploy,
+    db,
+    bus,
     log,
     dataDir,
     agent: () => deps.agent(),
@@ -365,6 +367,7 @@ export async function openFactory(
       unsubscribe();
       await auth.close();
       await applied.catch(() => {});
+      await telegram.settle();
       jobs.close();
       subagents.close();
       stopSubagentChecks();

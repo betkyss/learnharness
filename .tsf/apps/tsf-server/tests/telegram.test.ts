@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { TsfError, type FactoryState, type Settings } from "@tsf/shared";
 import type { DeployExecutor } from "../src/factory/deploy.ts";
-import type { TelegramApi, TelegramKeyboard, TelegramUpdate } from "../src/factory/telegram.ts";
+import { GATE_REFRESH_MS } from "../src/factory/telegram-gates.ts";
+import type { TelegramApi, TelegramKeyboard, TelegramSentMessage, TelegramUpdate } from "../src/factory/telegram.ts";
 import { boot, tempDir } from "./boot.ts";
 
 const USER = 42;
@@ -15,35 +16,51 @@ const USER = 42;
 /** A stand-in Bot API: tests push updates in, read messages out, and no network is touched. */
 class FakeTelegram implements TelegramApi {
   updates: TelegramUpdate[] = [];
-  sent: { chatId: number; text: string; buttons?: TelegramKeyboard }[] = [];
+  sent: (TelegramSentMessage & { chatId: number; text: string; buttons?: TelegramKeyboard })[] = [];
   answered: { id: string; text?: string }[] = [];
+  deleted: number[] = [];
+  edited: { messageId: number; text: string; buttons?: TelegramKeyboard }[] = [];
+  now = () => Date.now();
   private seq = 1;
 
   async getUpdates(offset: number): Promise<TelegramUpdate[]> {
     return this.updates.filter((u) => u.update_id >= offset);
   }
 
-  async sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard): Promise<void> {
-    this.sent.push({ chatId, text, ...(buttons ? { buttons } : {}) });
+  async sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard): Promise<TelegramSentMessage> {
+    const message = { chatId, text, buttons, message_id: this.seq++, date: Math.floor(this.now() / 1000) };
+    this.sent.push(message);
+    return message;
+  }
+
+  async deleteMessage(_chatId: number, messageId: number): Promise<void> {
+    if (this.deleted.includes(messageId)) throw new Error("message to delete not found");
+    this.deleted.push(messageId);
+  }
+
+  async editMessage(_chatId: number, messageId: number, text: string, buttons?: TelegramKeyboard): Promise<void> {
+    if (!this.sent.some((message) => message.message_id === messageId)) throw new Error("message to edit not found");
+    this.edited.push({ messageId, text, buttons });
   }
 
   async answerCallback(callbackId: string, text?: string): Promise<void> {
     this.answered.push({ id: callbackId, text });
   }
 
-  message(text: string, from = USER): void {
+  message(text: string, from = USER): number {
     const id = this.seq++;
     this.updates.push({
       update_id: id,
-      message: { message_id: id, date: Date.now(), text, from: { id: from }, chat: { id: from, type: "private" } },
+      message: { message_id: id, date: Math.floor(this.now() / 1000), text, from: { id: from }, chat: { id: from, type: "private" } },
     });
+    return id;
   }
 
-  callback(data: string, from = USER): void {
+  callback(data: string, from = USER, source?: TelegramSentMessage & { text?: string }): void {
     const id = this.seq++;
     this.updates.push({
       update_id: id,
-      callback_query: { id: `cb${id}`, from: { id: from }, data, message: { message_id: id, chat: { id: from, type: "private" } } },
+      callback_query: { id: `cb${id}`, from: { id: from }, data, message: { message_id: id, ...source, chat: { id: from, type: "private" } } },
     });
   }
 
@@ -216,17 +233,12 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     const request = fake.sent.at(-1);
     assert.ok(request);
     assert.match(request.text, /Нужен апрув: Fix login/);
-    assert.deepEqual(
-      request.buttons?.flat().map((b) => [b.text, b.data]),
-      [
-        ["Approve", "gate:fix-login:approve"],
-        ["Needs work", "gate:fix-login:needs"],
-      ],
-    );
-
-    fake.callback("gate:fix-login:approve", USER);
+    assert.deepEqual(request.buttons?.flat().map((button) => button.text), ["Approve", "Needs work"]);
+    const approveButton = request.buttons![0][0].data;
+    fake.callback(approveButton, USER, request);
     await f.factory.telegram.pollOnce();
-    assert.ok(fake.sent.some((m) => /Готово: задеплоено/.test(m.text)), "the deploy result reaches the engineer");
+    assert.deepEqual(fake.deleted, [request.message_id]);
+    assert.equal(fake.sent.length, 1, "the decision leaves no receipt in the chat");
     const deployed = f.factory.tickets.get("fix-login")!;
     assert.equal(deployed.gate?.status, "approved");
     assert.equal(deployed.status, "done");
@@ -237,18 +249,21 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     // Needs work: the button asks for a reason, the reason returns the ticket to Queue and wakes the agent.
     f.factory.tickets.create({ title: "Tune header" });
     f.factory.tickets.askGate("tune-header", { question: "Ready?", commit: "1111111111111111111111111111111111111111" });
-    fake.callback("gate:tune-header:needs", USER);
+    await f.factory.telegram.notifyAskApproval("tune-header");
+    const reworkRequest = fake.sent.at(-1)!;
+    fake.callback(reworkRequest.buttons![0][1].data, USER, reworkRequest);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Что поправить в тикете tune-header/);
-    fake.message("Поправь отступы", USER);
+    const reworkPrompt = fake.sent.at(-1)!;
+    assert.match(reworkPrompt.text, /Что поправить в тикете tune-header/);
+    const reasonId = fake.message("Поправь отступы", USER);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Сказал агенту доработать/);
+    assert.deepEqual(fake.deleted.slice(-3), [reworkRequest.message_id, reworkPrompt.message_id, reasonId]);
     const reworked = f.factory.tickets.get("tune-header")!;
     assert.equal(reworked.gate?.status, "needs_work");
     assert.equal(reworked.gate?.note, "Поправь отступы");
     assert.equal(reworked.status, "queue");
 
-    // Structured Q&A wizard in Telegram: single-select option, multi-select + custom answer, optional comment, Send my answers.
+    // The full questionnaire and its options are answered with one ordinary message.
     f.factory.tickets.create({ title: "Redesign modal" });
     f.factory.tickets.askGate("redesign-modal", {
       kind: "question",
@@ -270,48 +285,24 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
     });
     await f.factory.telegram.notifyAskApproval("redesign-modal");
     assert.match(fake.last, /Ждёт ответа: Redesign modal/);
-    assert.deepEqual(fake.sent.at(-1)?.buttons, [[{ text: "Answer questions", data: "gate:redesign-modal:answer" }]]);
+    const questionNotice = fake.sent.at(-1)!;
+    assert.equal(questionNotice.buttons![0][0].text, "Ответить");
+    fake.callback(questionNotice.buttons![0][0].data, USER, questionNotice);
+    await f.factory.telegram.pollOnce();
+    const questionPrompt = fake.sent.at(-1)!;
+    assert.match(questionPrompt.text, /Где кнопка\?/);
+    assert.match(questionPrompt.text, /Какие режимы\?/);
+    assert.match(questionPrompt.text, /Пришли ответы одним сообщением/);
 
-    fake.callback("gate:redesign-modal:answer", USER);
+    const answerText = `/modal\n1. Сверху.\n2. Dark и OLED тоже.\n${"🙂".repeat(2048)}`;
+    const answerId = fake.message(answerText, USER);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Вопрос 1 из 2/);
-    assert.ok(fake.sent.at(-1)?.buttons?.flat().some((b) => b.text === "Custom answer" && b.data === "qa:c:0"));
-
-    // Pick option A on single-select Q1 -> auto-advances to Q2
-    fake.callback("qa:o:0:0", USER);
-    await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Вопрос 2 из 2/);
-
-    // Toggle Dark on multi-select Q2 + add custom answer + Next -> review screen
-    fake.callback("qa:o:1:0", USER);
-    await f.factory.telegram.pollOnce();
-    fake.callback("qa:c:1", USER);
-    await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Напиши свой вариант ответа для вопроса 2/);
-    fake.message("OLED тоже", USER);
-    await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Свой вариант: OLED тоже/);
-    fake.callback("qa:next", USER);
-    await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Проверь ответы: Redesign modal/);
-    assert.ok(fake.sent.at(-1)?.buttons?.flat().some((b) => b.text === "Send my answers" && b.data === "qa:send"));
-
-    // Add optional comment and send answers -> moves ticket to Queue with status "answered"
-    fake.callback("qa:note", USER);
-    await f.factory.telegram.pollOnce();
-    fake.message("Делай аккуратно", USER);
-    await f.factory.telegram.pollOnce();
-    fake.callback("qa:send", USER);
-    await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Карточка перенесена в Queue/);
     const answered = f.factory.tickets.get("redesign-modal")!;
     assert.equal(answered.status, "queue");
     assert.equal(answered.gate?.status, "answered");
-    assert.deepEqual(answered.gate?.answers, [
-      { questionId: "q1", selected: ["top"] },
-      { questionId: "q2", selected: ["dark"], custom: "OLED тоже" },
-    ]);
-    assert.equal(answered.gate?.note, "Делай аккуратно");
+    assert.equal(answered.gate?.note, answerText);
+    assert.deepEqual(fake.deleted.slice(-3), [questionNotice.message_id, questionPrompt.message_id, answerId]);
+    assert.equal(fake.sent.at(-1), questionPrompt, "the reply adds no receipt");
 
     // Even after a question-answered ticket is deployed to done, /tickets готово never shows "(правки)"
     f.factory.tickets.markDeployed(["redesign-modal"], "4444444444444444444444444444444444444444");
@@ -322,13 +313,95 @@ test("telegram gate buttons approve and deploy, or send the ticket back with a r
 
     // A stale button (the gate is already answered) changes nothing and does not crash the poll loop.
     const settled = fake.sent.length;
-    fake.callback("gate:fix-login:approve", USER);
+    fake.callback(approveButton, USER, request);
     await f.factory.telegram.pollOnce();
     assert.equal(fake.sent.length, settled);
     assert.equal(f.factory.tickets.get("fix-login")!.status, "done");
     await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
   } finally {
     await f.close();
+  }
+});
+
+test("telegram accepts a matching pre-upgrade approval and retires a stale one", async () => {
+  const executor = fakeExecutor(() => true);
+  const fake = new FakeTelegram();
+  const f = await boot(undefined, { telegramApi: fake, deployExecutor: executor, rootDir: tempDir("tsf-tg-root-") });
+  const commit = "1111111111111111111111111111111111111111";
+  const newer = "2222222222222222222222222222222222222222";
+  try {
+    await enable(f, USER);
+    const ticket = f.factory.tickets.create({ title: "Legacy approval" });
+    f.factory.tickets.askGate(ticket.id, { question: "First request", commit: newer });
+    const stale = await fake.sendMessage(USER, `Нужен апрув: ${ticket.title}\n${ticket.id}, коммит ${newer.slice(0, 9)}\nFirst request`);
+
+    f.factory.tickets.askGate(ticket.id, { question: "Current request", commit });
+    const currentText = `Нужен апрув: ${ticket.title}\n${ticket.id}, коммит ${commit.slice(0, 9)}\nCurrent request`;
+    const current = await fake.sendMessage(USER, currentText);
+    const button = `gate:${ticket.id}:approve`;
+    fake.callback(button, USER, { ...stale, text: `Нужен апрув: ${ticket.title}\n${ticket.id}, коммит ${newer.slice(0, 9)}\nFirst request` });
+    await f.factory.telegram.pollOnce();
+    assert.equal(f.factory.tickets.get(ticket.id)?.gate?.status, "pending");
+    assert.equal(executor.merges, 0);
+    assert.ok(fake.deleted.includes(stale.message_id));
+
+    fake.callback(button, USER, { ...current, text: currentText });
+    await f.factory.telegram.pollOnce();
+    assert.equal(f.factory.tickets.get(ticket.id)?.status, "done");
+    assert.equal(executor.merges, 1);
+    assert.ok(fake.deleted.includes(current.message_id));
+  } finally {
+    await f.close();
+  }
+});
+
+test("telegram refreshes pending requests after restart and cleans both when answered in the web factory", async () => {
+  const fake = new FakeTelegram();
+  const options = { telegramApi: fake, telegramToken: "test-token" };
+  const hour = 60 * 60 * 1000;
+  const started = Math.floor(Date.now() / 1000) * 1000;
+  const f = await boot(undefined, options);
+  const commit = "1111111111111111111111111111111111111111";
+  let older: TelegramSentMessage;
+  let recent: TelegramSentMessage;
+  try {
+    await enable(f, USER);
+    fake.now = () => started - 2 * hour;
+    f.factory.tickets.create({ title: "Question waiting" });
+    f.factory.tickets.askGate("question-waiting", { question: "Which title?", commit, kind: "question" });
+    await f.factory.telegram.notifyAskApproval("question-waiting");
+    older = fake.sent.at(-1)!;
+    fake.now = () => started;
+    f.factory.tickets.create({ title: "Approval waiting" });
+    f.factory.tickets.askGate("approval-waiting", { question: "Ready?", commit });
+    await f.factory.telegram.notifyAskApproval("approval-waiting");
+    recent = fake.sent.at(-1)!;
+    await f.factory.telegram.notifyAskApproval("approval-waiting");
+    assert.equal(fake.sent.length, 2, "the same pending gate sends one notification");
+  } finally {
+    await f.close();
+  }
+
+  const restarted = await boot(f.data, options);
+  try {
+    fake.now = () => started + GATE_REFRESH_MS;
+    await restarted.factory.telegram.reconcileGateMessages(fake.now());
+    assert.deepEqual(fake.deleted, [recent.message_id]);
+    assert.deepEqual(fake.edited, [{ messageId: older.message_id, text: "Устарело", buttons: undefined }]);
+    assert.equal(fake.sent.length, 4);
+    const newQuestion = fake.sent.find((message, index) => index >= 2 && message.text.includes("Which title?"))!;
+    const newApproval = fake.sent.find((message, index) => index >= 2 && message.text.includes("Ready?"))!;
+    assert.ok(newQuestion && newApproval);
+    await restarted.factory.telegram.reconcileGateMessages(fake.now());
+    assert.equal(fake.sent.length, 4);
+
+    await restarted.api.call("ticketAnswer", { params: { id: "question-waiting" }, body: { decision: "answered", note: "Use the short title" } });
+    await restarted.api.call("ticketAnswer", { params: { id: "approval-waiting" }, body: { decision: "approved" } });
+    await restarted.factory.telegram.settle();
+    assert.deepEqual(new Set(fake.deleted), new Set([recent.message_id, newQuestion.message_id, newApproval.message_id]));
+    assert.equal(fake.sent.length, 4, "no new Telegram receipt or reminder after a web decision");
+  } finally {
+    await restarted.close();
   }
 });
 

@@ -189,6 +189,25 @@ const MIGRATIONS = [
      created_at INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
    );`,
+  `CREATE TABLE telegram_gate_requests (
+     chat_id INTEGER NOT NULL,
+     ticket_id TEXT NOT NULL,
+     gate_key TEXT NOT NULL,
+     refresh_at INTEGER,
+     awaiting INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (chat_id, ticket_id, gate_key)
+   );
+   CREATE TABLE telegram_gate_messages (
+     chat_id INTEGER NOT NULL,
+     ticket_id TEXT NOT NULL,
+     gate_key TEXT NOT NULL,
+     message_id INTEGER NOT NULL,
+     sent_at INTEGER NOT NULL,
+     from_user INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (chat_id, message_id),
+     FOREIGN KEY (chat_id, ticket_id, gate_key) REFERENCES telegram_gate_requests ON DELETE CASCADE
+   );
+   CREATE INDEX telegram_gate_message_request ON telegram_gate_messages (chat_id, ticket_id, gate_key);`,
 ];
 
 export function openDb(path: string): DatabaseSync {

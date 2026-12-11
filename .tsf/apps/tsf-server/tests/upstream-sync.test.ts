@@ -39,6 +39,7 @@ function makeFakeTelegram() {
   const callbacks: { id: string; text?: string }[] = [];
   const queue: TelegramUpdate[] = [];
   let nextUpdate = 1;
+  let nextMessage = 1;
   const api: TelegramApi = {
     async getUpdates(offset) {
       const batch = queue.filter((u) => u.update_id >= offset);
@@ -47,7 +48,9 @@ function makeFakeTelegram() {
     },
     async sendMessage(chatId, text, buttons) {
       sent.push({ chatId, text, buttons });
+      return { message_id: nextMessage++, date: Math.floor(Date.now() / 1000) };
     },
+    async deleteMessage() {},
     async answerCallback(id, text) {
       callbacks.push({ id, text });
     },
@@ -231,21 +234,25 @@ test("upstream auto-deploy enforces upstream-only + ancestor guardrails and noti
     await f.factory.telegram.notifyAskApproval(up.id);
     const questionMsg = tg.sent.at(-1)!;
     assert.match(questionMsg.text, /Ждёт ответа:/);
-    assert.deepEqual(questionMsg.buttons, [[{ text: "Answer questions", data: `gate:${up.id}:needs` }]]);
+    const buttons = questionMsg.buttons!.flat();
+    assert.deepEqual(buttons.map((button) => button.text), ["Ответить"]);
+    const answerButton = buttons[0].data;
 
     // Attempting approve callback on a question gate is safely refused.
-    tg.pushCallback(OWNER, `gate:${up.id}:approve`);
+    tg.pushCallback(OWNER, answerButton.replace(/^gq:/, "ga:"));
     await f.factory.telegram.pollOnce();
-    assert.match(tg.sent.at(-1)!.text, /ждёт твоих ответов, а не апрува/);
+    assert.equal(f.factory.tickets.get(up.id)?.gate?.status, "pending");
+    assert.equal(tg.sent.at(-1), questionMsg);
     assert.equal(mergeCalls, 0);
 
-    // Clicking "Answer questions" then sending answers returns the ticket to Queue with status "answered".
-    tg.pushCallback(OWNER, `gate:${up.id}:needs`);
+    // Clicking «Ответить» then sending answers returns the ticket to Queue with status "answered".
+    tg.pushCallback(OWNER, answerButton);
     await f.factory.telegram.pollOnce();
-    assert.match(tg.sent.at(-1)!.text, /Пришли ответы по тикету/);
+    assert.match(tg.sent.at(-1)!.text, /Пришли ответы одним сообщением/);
+    const prompt = tg.sent.at(-1);
     tg.pushMessage(OWNER, "Q1: да, берём upstream.");
     await f.factory.telegram.pollOnce();
-    assert.match(tg.sent.at(-1)!.text, /Ответы отправлены по тикету/);
+    assert.equal(tg.sent.at(-1), prompt);
     const resumed = f.factory.tickets.get(up.id)!;
     assert.equal(resumed.status, "queue");
     assert.equal(resumed.gate?.status, "answered");

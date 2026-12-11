@@ -407,7 +407,8 @@ export class TicketStore {
     if (kind === "approval" && decision === "answered") {
       throw new TicketError(`Ticket "${id}" is waiting for merge approval ("approved" or "needs_work").`);
     }
-    const cleanNote = note?.trim().slice(0, 4000) || undefined;
+    // A Telegram text message can contain 4096 characters, each using up to two UTF-16 code units.
+    const cleanNote = note?.trim().slice(0, 8192) || undefined;
     let cleanAnswers: TicketQuestionAnswer[] | undefined;
     if (kind === "question") {
       if (cur.gate.questions?.length && answers !== undefined) {

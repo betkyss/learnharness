@@ -1,25 +1,24 @@
-// TelegramService: the board in a phone. A single-user bot with an interactive inline menu, structured question-answer
+// TelegramService: the board in a phone. A single-user bot with an interactive inline menu, text answers to gate requests,
 // flows, English action buttons, deduplicated deploy alerts, and full slash-command parity. The token lives only in the
 // root .env as TELEGRAM_BOT_TOKEN; settings.telegram holds whether it runs and who may use it.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import {
   TICKET_STATUSES,
-  formatGateAnswers,
   formatGateQuestions,
-  optionLetter,
   type DeployTargetStatus,
   type Ticket,
   type TicketMeta,
   type TicketPriority,
-  type TicketQuestion,
-  type TicketQuestionAnswer,
   type TicketStatus,
 } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
 import type { AgentService } from "./agent.ts";
+import type { Bus } from "./bus.ts";
 import type { DeployService } from "./deploy.ts";
 import type { SettingsStore } from "./settings.ts";
+import { GATE_REFRESH_MS, TELEGRAM_DELETE_LIMIT_MS, TelegramGateStore, telegramGateKey, type TelegramGateRef } from "./telegram-gates.ts";
 import type { TicketStore } from "./tickets.ts";
 
 export const TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
@@ -58,8 +57,13 @@ export interface TelegramCallbackQuery {
   message?: {
     message_id: number;
     chat: TelegramChat;
+    date?: number;
+    edit_date?: number;
+    text?: string;
   };
 }
+
+export type TelegramSentMessage = Pick<TelegramMessage, "message_id" | "date">;
 
 export interface TelegramUpdate {
   update_id: number;
@@ -75,7 +79,8 @@ export interface TelegramBotCommand {
 /** The Bot API surface the service uses; tests inject a fake. */
 export interface TelegramApi {
   getUpdates(offset: number, timeoutSec: number, signal: AbortSignal): Promise<TelegramUpdate[]>;
-  sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard): Promise<void>;
+  sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard): Promise<TelegramSentMessage>;
+  deleteMessage(chatId: number, messageId: number): Promise<void>;
   editMessage?(chatId: number, messageId: number, text: string, buttons?: TelegramKeyboard): Promise<void>;
   setMyCommands?(commands: TelegramBotCommand[]): Promise<void>;
   answerCallback(callbackId: string, text?: string): Promise<void>;
@@ -128,7 +133,7 @@ export function createTelegramApi(token: string): TelegramApi {
       return Array.isArray(res) ? (res as TelegramUpdate[]) : [];
     },
     async sendMessage(chatId, text, buttons) {
-      await post(
+      return await post(
         "sendMessage",
         {
           chat_id: chatId,
@@ -137,7 +142,10 @@ export function createTelegramApi(token: string): TelegramApi {
           ...replyMarkup(buttons),
         },
         AbortSignal.timeout(15_000),
-      );
+      ) as TelegramSentMessage;
+    },
+    async deleteMessage(chatId, messageId) {
+      await post("deleteMessage", { chat_id: chatId, message_id: messageId }, AbortSignal.timeout(15_000));
     },
     async editMessage(chatId, messageId, text, buttons) {
       try {
@@ -148,7 +156,7 @@ export function createTelegramApi(token: string): TelegramApi {
             message_id: messageId,
             text,
             link_preview_options: { is_disabled: true },
-            ...replyMarkup(buttons),
+            reply_markup: replyMarkup(buttons).reply_markup ?? { inline_keyboard: [] },
           },
           AbortSignal.timeout(15_000),
         );
@@ -213,26 +221,17 @@ const HELP = [
   "/cancel — отменить текущее действие",
 ].join("\n");
 
-interface QaWizardState {
-  step: "qa";
-  ticketId: string;
-  index: number;
-  answers: Record<string, { selected: string[]; custom?: string }>;
-  note?: string;
-  awaitingText?: { mode: "custom"; questionIndex: number } | { mode: "note" };
-}
-
 type Wizard =
   | { step: "title" }
   | { step: "details"; title: string }
-  | { step: "priority"; title: string; description: string }
-  | { step: "reason"; ticketId: string }
-  | QaWizardState;
+  | { step: "priority"; title: string; description: string };
 
 interface TelegramServiceOptions {
   settings: SettingsStore;
   tickets: TicketStore;
   deploy: DeployService;
+  db: DatabaseSync;
+  bus: Bus;
   /** Late-bound: the agent service exists only after the harness opens. */
   agent(): AgentService;
   log: LoggerLike;
@@ -291,6 +290,10 @@ export class TelegramService {
   private readonly token: string;
   private readonly injected?: TelegramApi;
   private readonly offsetFile: string;
+  private readonly gates: TelegramGateStore;
+  private readonly unsubscribeTickets: () => void;
+  private gateWork = Promise.resolve();
+  private stopped = false;
   private client?: TelegramApi;
   private offset = 0;
   private controller?: AbortController;
@@ -309,6 +312,10 @@ export class TelegramService {
     this.injected = opts.api;
     this.token = (opts.token ?? process.env[TELEGRAM_TOKEN_ENV] ?? "").trim();
     this.offsetFile = join(opts.dataDir, "telegram-offset.json");
+    this.gates = new TelegramGateStore(opts.db);
+    this.unsubscribeTickets = opts.bus.onFrame((frame) => {
+      if (frame.type === "ticket" || frame.type === "ticket.deleted") void this.reconcileGateMessages();
+    });
     this.loadOffset();
   }
 
@@ -320,9 +327,15 @@ export class TelegramService {
   }
 
   stop(): void {
+    this.stopped = true;
+    this.unsubscribeTickets();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.halt();
+  }
+
+  async settle(): Promise<void> {
+    await this.gateWork;
   }
 
   /** One batch of updates, handled in order. Tests drive the bot with this; so does the loop. */
@@ -351,11 +364,101 @@ export class TelegramService {
     if (!target) return;
     const ticket = this.tickets.get(ticketId);
     if (!ticket?.gate || ticket.gate.status !== "pending") return;
-    const isQuestion = ticket.gate.kind === "question";
-    const text = isQuestion
-      ? [`Ждёт ответа: ${ticket.title}`, `${ticket.id}`, "", formatGateQuestions(ticket.gate).slice(0, 3500)].join("\n")
-      : [`Нужен апрув: ${ticket.title}`, `${ticket.id}, коммит ${ticket.gate.commit.slice(0, 9)}`, ticket.gate.question.slice(0, 1200)].join("\n");
-    await this.safely(() => this.send(target, text, this.gateButtons(ticket)));
+    const ref = { chatId: target, ticketId, key: telegramGateKey(ticket.gate) };
+    this.gates.ensure(ref);
+    if (this.gates.request(ref)?.refreshAt === null) this.gates.refreshAt(ref, Date.now());
+    await this.reconcileGateMessages();
+  }
+
+  /** Reconcile persisted messages against the same tickets used by the web UI. */
+  reconcileGateMessages(now = Date.now()): Promise<void> {
+    const work = this.gateWork.then(async () => {
+      const target = this.notifyTarget();
+      const api = this.api();
+      if (this.stopped || target === undefined || !api) return;
+      for (const ref of this.gates.requests()) {
+        try {
+          const pending = this.pendingGate(ref);
+          const refresh = ref.chatId === target && ref.refreshAt !== null && ref.refreshAt <= now;
+          if (pending && !refresh) continue;
+
+          for (const msg of this.gates.messages(ref)) {
+            await this.retireGateMessage(api, msg.chatId, msg.messageId, msg.sentAt, now, Boolean(msg.fromUser));
+            this.gates.forgetMessage(msg.chatId, msg.messageId);
+          }
+
+          const ticket = this.pendingGate(ref);
+          if (!ticket) {
+            this.gates.forgetRequest(ref);
+          } else if (refresh) {
+            const awaiting = this.gates.awaiting(ref.chatId);
+            const text = awaiting?.key === ref.key && awaiting.ticketId === ref.ticketId
+              ? this.gateInputText(ticket)
+              : this.gateNoticeText(ticket);
+            const sentAt = await this.sendGateText(ref, text, this.gateButtons(ticket));
+            this.gates.refreshAt(ref, sentAt + GATE_REFRESH_MS);
+          }
+        } catch (error) {
+          this.log.warn("telegram.gate_sync_failed", { ticketId: ref.ticketId, error: this.redact(String((error as Error)?.message ?? error)) });
+        }
+      }
+    });
+    this.gateWork = work.catch((error) => {
+      this.log.warn("telegram.gate_sync_failed", { error: this.redact(String((error as Error)?.message ?? error)) });
+    });
+    return this.gateWork;
+  }
+
+  private pendingGate(ref: TelegramGateRef): (Ticket & { gate: NonNullable<Ticket["gate"]> }) | undefined {
+    const ticket = this.tickets.get(ref.ticketId);
+    const gate = ticket?.gate;
+    return ticket && gate?.status === "pending" && telegramGateKey(gate) === ref.key ? { ...ticket, gate } : undefined;
+  }
+
+  private gateNoticeText(ticket: Ticket & { gate: NonNullable<Ticket["gate"]> }): string {
+    const { gate } = ticket;
+    return gate.kind === "question"
+      ? [`Ждёт ответа: ${ticket.title}`, ticket.id, "", formatGateQuestions(gate).slice(0, 3500)].join("\n")
+      : [`Нужен апрув: ${ticket.title}`, `${ticket.id}, коммит ${gate.commit.slice(0, 9)}`, gate.question.slice(0, 1200)].join("\n");
+  }
+
+  private gateInputText(ticket: Ticket & { gate: NonNullable<Ticket["gate"]> }): string {
+    return ticket.gate.kind === "question"
+      ? [`Вопросы по тикету ${ticket.id}`, "", formatGateQuestions(ticket.gate), "", "Пришли ответы одним сообщением."].join("\n")
+      : `Что поправить в тикете ${ticket.id}? Пришли текст.`;
+  }
+
+  private async sendGateText(ref: TelegramGateRef, text: string, buttons: TelegramKeyboard): Promise<number> {
+    const api = this.api();
+    if (!api) throw new Error("Telegram unavailable");
+    const parts = chunks(text);
+    let firstSentAt: number | undefined;
+    for (const [index, part] of parts.entries()) {
+      const message = await api.sendMessage(ref.chatId, part, index === parts.length - 1 ? buttons : undefined);
+      const sentAt = message.date * 1000;
+      this.gates.track(ref, message.message_id, sentAt);
+      firstSentAt ??= sentAt;
+    }
+    return firstSentAt ?? Date.now();
+  }
+
+  private async retireGateMessage(api: TelegramApi, chatId: number, messageId: number, sentAt: number, now: number, fromUser = false): Promise<void> {
+    if (now - sentAt < TELEGRAM_DELETE_LIMIT_MS) {
+      try {
+        await api.deleteMessage(chatId, messageId);
+        return;
+      } catch (error) {
+        const detail = String((error as Error)?.message ?? error);
+        if (/message to delete not found/i.test(detail)) return;
+        if (!/message can't be deleted/i.test(detail)) throw error;
+      }
+    }
+    if (fromUser || !api.editMessage) return;
+    try {
+      await api.editMessage(chatId, messageId, "Устарело");
+    } catch (error) {
+      if (!/message to edit not found/i.test(String((error as Error)?.message ?? error))) throw error;
+    }
   }
 
   /** After an upstream-sync auto-merge and deploy attempt: send a concise changelog and deploy status. */
@@ -393,7 +496,7 @@ export class TelegramService {
       this.lastBoardDeployKey = null;
       text = `Тикет ${ticket.id} смержен, но деплой ждёт MacBook.${ticket.deployError ? ` Причина: ${ticket.deployError.slice(0, 300)}` : ""}`;
     }
-    if (text) await this.safely(() => this.send(target, text));
+    if (text && ticket.gate?.status !== "approved") await this.safely(() => this.send(target, text));
   }
 
   /** After a board deploy: report once per state change so repeated cron retries never spam identical alerts. */
@@ -473,6 +576,8 @@ export class TelegramService {
   private async loop(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
+        await this.reconcileGateMessages();
+        if (signal.aborted) break;
         const handled = await this.pollOnce(signal);
         if (!handled) await this.sleep(1000, signal);
       } catch (error) {
@@ -536,13 +641,17 @@ export class TelegramService {
       const wizard = this.wizards.get(chatId);
       if (wizard) return this.feedWizard(wizard, text, chatId);
     }
+    const ref = this.gates.awaiting(chatId);
     if (text.startsWith("/")) {
       const [raw, ...rest] = text.split(/\s+/);
-      await this.onCommand(raw.replace(/@\w+$/, ""), rest.join(" ").trim(), chatId);
-      return;
+      const command = raw.replace(/@\w+$/, "");
+      if (!ref || command === "/menu" || command === "/cancel" || BOT_COMMANDS.some((item) => `/${item.command}` === command)) {
+        return this.onCommand(command, rest.join(" ").trim(), chatId);
+      }
     }
     const wizard = this.wizards.get(chatId);
     if (wizard) return this.feedWizard(wizard, text, chatId);
+    if (ref) return this.feedGateInput(ref, msg, text);
     await this.showMainMenu(chatId);
   }
 
@@ -560,10 +669,12 @@ export class TelegramService {
       case "/ticket":
         return this.ticketCard(chatId, arg);
       case "/new":
+        this.gates.setAwaiting(chatId);
         this.wizards.set(chatId, { step: "title" });
         return this.send(chatId, "Новый тикет.\nКак назвать? Пришли название.", [[{ text: "Cancel", data: "wiz:cancel" }]]);
       case "/cancel": {
-        const had = this.wizards.delete(chatId);
+        const had = this.wizards.delete(chatId) || Boolean(this.gates.awaiting(chatId));
+        this.gates.setAwaiting(chatId);
         return this.send(chatId, had ? "Отменил." : "Нечего отменять.", [[{ text: "Меню", data: "m:home" }]]);
       }
       case "/deploy":
@@ -720,54 +831,6 @@ export class TelegramService {
       }
       case "priority":
         return this.send(chatId, "Выбери приоритет кнопкой.");
-      case "reason": {
-        this.wizards.delete(chatId);
-        try {
-          const before = this.tickets.get(wizard.ticketId);
-          const isQuestion = before?.gate?.kind === "question";
-          const decision = isQuestion ? "answered" : "needs_work";
-          const updated = this.tickets.answerGate(wizard.ticketId, decision, text);
-          await this.agent().sendAnswer(updated, decision, text);
-          return this.send(
-            chatId,
-            isQuestion
-              ? `Ответы отправлены по тикету ${wizard.ticketId}. Карточка перенесена в Queue.`
-              : `Сказал агенту доработать: ${wizard.ticketId}. Карточка перенесена в Queue.`,
-            [[{ text: "Меню", data: "m:home" }]],
-          );
-        } catch (error) {
-          return this.send(chatId, `Не вышло: ${(error as Error).message}`);
-        }
-      }
-      case "qa": {
-        if (!wizard.awaitingText) {
-          return this.send(chatId, "Используй кнопки под вопросом или нажми Custom answer / Add comment.");
-        }
-        const ticket = this.tickets.get(wizard.ticketId);
-        const questions = ticket?.gate?.status === "pending" ? ticket.gate.questions : undefined;
-        if (!ticket || !questions?.length) {
-          this.wizards.delete(chatId);
-          return this.send(chatId, "Вопросы по этому тикету уже неактуальны.", [[{ text: "Меню", data: "m:home" }]]);
-        }
-        const mode = wizard.awaitingText;
-        wizard.awaitingText = undefined;
-        if (mode.mode === "custom") {
-          const q = questions[mode.questionIndex];
-          if (q) {
-            const cur = wizard.answers[q.id] ?? { selected: [] };
-            wizard.answers[q.id] = {
-              selected: q.multiSelect ? cur.selected : [],
-              custom: text.slice(0, 1500),
-            };
-            if (!q.multiSelect) wizard.index = Math.min(questions.length, mode.questionIndex + 1);
-            else wizard.index = mode.questionIndex;
-          }
-        } else {
-          wizard.note = text.slice(0, 4000);
-          wizard.index = questions.length;
-        }
-        return this.renderQaStep(chatId, ticket, wizard);
-      }
     }
   }
 
@@ -780,7 +843,7 @@ export class TelegramService {
       return;
     }
     const raw = cb.data ?? "";
-    const [kind, first, second, third] = raw.split(":");
+    const [kind, first, second] = raw.split(":");
 
     // Menu navigation
     if (kind === "m") {
@@ -791,9 +854,10 @@ export class TelegramService {
       if (first === "s" && second) return this.showTicketsByStatus(chatId, second, msgId);
       if (first === "open") {
         const ticketId = raw.slice("m:open:".length);
-        return this.ticketCard(chatId, ticketId, msgId);
+        return this.ticketCard(chatId, ticketId, msgId, cb.message?.date);
       }
       if (first === "new") {
+        this.gates.setAwaiting(chatId);
         this.wizards.set(chatId, { step: "title" });
         return this.send(chatId, "Новый тикет.\nКак назвать? Пришли название.", [[{ text: "Cancel", data: "wiz:cancel" }]]);
       }
@@ -825,259 +889,108 @@ export class TelegramService {
       return this.createFromWizard(chatId, first, cb.id);
     }
 
-    // Human gate actions
-    if (kind === "gate" && first) {
-      if (second === "approve") return this.approve(chatId, first, cb.id);
-      if (second === "answer") return this.startQaWizard(chatId, first, cb.id);
-      if (second === "needs") {
-        const ticket = this.tickets.get(first);
-        if (!ticket?.gate || ticket.gate.status !== "pending") {
-          await this.answer(cb.id);
-          return;
-        }
-        const isQuestion = ticket.gate.kind === "question";
-        if (isQuestion && ticket.gate.questions?.length) {
-          return this.startQaWizard(chatId, first, cb.id);
-        }
-        this.wizards.set(chatId, { step: "reason", ticketId: first });
-        await this.answer(cb.id, isQuestion ? "Send answers" : "Send feedback");
-        return this.send(
-          chatId,
-          isQuestion
-            ? `Пришли ответы по тикету ${first} (можно одним сообщением по пунктам).`
-            : `Что поправить в тикете ${first}? Пришли текст.`,
-          [[{ text: "Cancel", data: "wiz:cancel" }]],
-        );
-      }
+    if (kind === "ga" || kind === "gn" || kind === "gq" || kind === "gc" || kind === "gate") {
+      return this.onGateCallback(cb, chatId, kind, first, second);
     }
-
-    // Interactive Q&A wizard callbacks
     if (kind === "qa") {
-      return this.onQaCallback(chatId, msgId, cb.id, first, second, third);
+      await this.answer(cb.id, "Открой запрос заново");
+      if (cb.message) await this.retireCallbackMessage(cb.message);
+      return;
     }
 
     await this.answer(cb.id);
     await this.send(chatId, "Не понял кнопку.");
   }
 
-  // ---------------------------------------------------------------- structured Q&A wizard
-
-  private async startQaWizard(chatId: number, ticketId: string, callbackId: string): Promise<void> {
-    const ticket = this.tickets.get(ticketId);
-    if (!ticket?.gate || ticket.gate.status !== "pending") {
-      await this.answer(callbackId);
+  private async onGateCallback(cb: TelegramCallbackQuery, chatId: number, kind: string, ticketId?: string, value?: string): Promise<void> {
+    const message = cb.message;
+    const ticket = ticketId ? this.tickets.get(ticketId) : undefined;
+    const gate = ticket?.gate;
+    const isLegacy = kind === "gate";
+    const action = isLegacy
+      ? value === "approve" ? "ga" : value === "answer" || gate?.kind === "question" ? "gq" : "gn"
+      : kind;
+    const currentKey = gate && telegramGateKey(gate);
+    const valid = ticket && gate?.status === "pending" && currentKey && (
+      isLegacy ? this.legacyGateMatches(ticket, message) : value === currentKey
+    );
+    if (!valid || !ticket || !currentKey) {
+      await this.answer(cb.id, "Запрос уже закрыт или обновлён");
+      if (message && isLegacy) await this.retireCallbackMessage(message);
       return;
     }
-    if (ticket.gate.kind !== "question" || !ticket.gate.questions?.length) {
-      this.wizards.set(chatId, { step: "reason", ticketId });
-      await this.answer(callbackId, "Send answers");
-      return this.send(chatId, `Пришли ответы по тикету ${ticketId}.`, [[{ text: "Cancel", data: "wiz:cancel" }]]);
-    }
-    const wizard: QaWizardState = { step: "qa", ticketId, index: 0, answers: {} };
-    this.wizards.set(chatId, wizard);
-    await this.answer(callbackId);
-    return this.renderQaStep(chatId, ticket, wizard);
-  }
 
-  private async onQaCallback(
-    chatId: number,
-    msgId: number | undefined,
-    callbackId: string,
-    action: string | undefined,
-    arg1: string | undefined,
-    arg2: string | undefined,
-  ): Promise<void> {
-    const wizard = this.wizards.get(chatId);
-    if (!wizard || wizard.step !== "qa") {
-      await this.answer(callbackId, "Session expired");
+    const isQuestion = gate.kind === "question";
+    const ref = { chatId, ticketId: ticket.id, key: currentKey };
+    if (action === "gc") {
+      if (this.gates.awaiting(chatId)?.key === ref.key) this.gates.setAwaiting(chatId);
+      await this.answer(cb.id, "Cancelled");
+      if (message) await this.retireCallbackMessage(message);
       return;
     }
-    const ticket = this.tickets.get(wizard.ticketId);
-    const questions = ticket?.gate?.status === "pending" ? ticket.gate.questions : undefined;
-    if (!ticket || !questions?.length) {
-      this.wizards.delete(chatId);
-      await this.answer(callbackId);
-      return this.render(chatId, "Вопросы по этому тикету уже закрыты.", [[{ text: "Меню", data: "m:home" }]], msgId);
+    if ((isQuestion && action !== "gq") || (!isQuestion && action !== "ga" && action !== "gn")) {
+      await this.answer(cb.id);
+      return;
     }
 
-    if (action === "cancel") {
-      this.wizards.delete(chatId);
-      await this.answer(callbackId, "Cancelled");
-      return this.render(chatId, "Выбор ответов отменён.", [[{ text: "Меню", data: "m:home" }]], msgId);
+    this.gates.ensure(ref);
+    if (message && isLegacy) {
+      const sentAt = (message.date ?? 0) * 1000;
+      this.gates.track(ref, message.message_id, sentAt);
+      if (this.gates.request(ref)?.refreshAt === null) this.gates.refreshAt(ref, sentAt + GATE_REFRESH_MS);
     }
+    if (action === "ga") return this.approve(ref, cb.id);
 
-    if (action === "reset") {
-      wizard.index = 0;
-      wizard.answers = {};
-      wizard.note = undefined;
-      wizard.awaitingText = undefined;
-      await this.answer(callbackId, "Reset");
-      return this.renderQaStep(chatId, ticket, wizard, msgId);
+    this.wizards.delete(chatId);
+    this.gates.setAwaiting(chatId, ref);
+    await this.safely(() => this.answer(cb.id, action === "gn" ? "Send feedback" : undefined));
+    const pending = this.pendingGate(ref);
+    if (!pending) return;
+    const refreshAt = this.gates.request(ref)?.refreshAt;
+    if (refreshAt == null || refreshAt > Date.now()) {
+      await this.sendGateText(ref, this.gateInputText(pending), [[{ text: "Cancel", data: `gc:${ticket.id}:${ref.key}` }]]);
     }
-
-    if (action === "o") {
-      const qi = Number(arg1);
-      const oi = Number(arg2);
-      const q = questions[qi];
-      const opt = q?.options[oi];
-      if (!q || !opt) {
-        await this.answer(callbackId);
-        return;
-      }
-      wizard.awaitingText = undefined;
-      const cur = wizard.answers[q.id] ?? { selected: [] };
-      if (q.multiSelect) {
-        const exists = cur.selected.includes(opt.id);
-        const next = exists ? cur.selected.filter((id) => id !== opt.id) : [...cur.selected, opt.id];
-        wizard.answers[q.id] = { ...cur, selected: next };
-        wizard.index = qi;
-        await this.answer(callbackId, exists ? "Unchecked" : "Selected");
-      } else {
-        wizard.answers[q.id] = { selected: [opt.id] };
-        wizard.index = Math.min(questions.length, qi + 1);
-        await this.answer(callbackId, `Selected ${optionLetter(oi)}`);
-      }
-      return this.renderQaStep(chatId, ticket, wizard, msgId);
-    }
-
-    if (action === "c") {
-      const qi = Number(arg1);
-      const q = questions[qi];
-      if (!q) {
-        await this.answer(callbackId);
-        return;
-      }
-      wizard.index = qi;
-      wizard.awaitingText = { mode: "custom", questionIndex: qi };
-      await this.answer(callbackId, "Type custom answer");
-      return this.send(
-        chatId,
-        `Напиши свой вариант ответа для вопроса ${qi + 1}:\n${q.prompt}`,
-        [[{ text: "Cancel", data: "qa:cancel" }]],
-      );
-    }
-
-    if (action === "next") {
-      const q = questions[wizard.index];
-      if (q && !this.isQaAnswered(wizard, q)) {
-        await this.answer(callbackId, "Pick an option or Custom answer");
-        return;
-      }
-      wizard.awaitingText = undefined;
-      wizard.index = Math.min(questions.length, wizard.index + 1);
-      await this.answer(callbackId);
-      return this.renderQaStep(chatId, ticket, wizard, msgId);
-    }
-
-    if (action === "back") {
-      wizard.awaitingText = undefined;
-      wizard.index = Math.max(0, wizard.index - 1);
-      await this.answer(callbackId);
-      return this.renderQaStep(chatId, ticket, wizard, msgId);
-    }
-
-    if (action === "note") {
-      wizard.awaitingText = { mode: "note" };
-      await this.answer(callbackId, "Type additional note");
-      return this.send(chatId, "Напиши дополнительный комментарий к ответам:", [[{ text: "Cancel", data: "qa:cancel" }]]);
-    }
-
-    if (action === "send") {
-      const missing = questions.findIndex((q) => !this.isQaAnswered(wizard, q));
-      if (missing >= 0) {
-        wizard.index = missing;
-        await this.answer(callbackId, `Answer question ${missing + 1}`);
-        return this.renderQaStep(chatId, ticket, wizard, msgId);
-      }
-      const payload: TicketQuestionAnswer[] = questions.map((q) => {
-        const entry = wizard.answers[q.id] ?? { selected: [] };
-        return { questionId: q.id, selected: entry.selected, ...(entry.custom ? { custom: entry.custom } : {}) };
-      });
-      const note = wizard.note;
-      this.wizards.delete(chatId);
-      try {
-        const updated = this.tickets.answerGate(ticket.id, "answered", note, payload);
-        await this.agent().sendAnswer(updated, "answered", note);
-        await this.answer(callbackId, "Answers sent");
-        const summary = formatGateAnswers(questions, payload, note);
-        return this.render(
-          chatId,
-          `Ответы отправлены по тикету ${ticket.id}.\nКарточка перенесена в Queue, агент продолжает работу.\n\n${summary}`,
-          [[{ text: "Меню", data: "m:home" }]],
-          msgId,
-        );
-      } catch (error) {
-        await this.answer(callbackId, "Error");
-        return this.send(chatId, `Не вышло: ${(error as Error).message}`);
-      }
-    }
-
-    await this.answer(callbackId);
+    await this.reconcileGateMessages();
   }
 
-  private isQaAnswered(wizard: QaWizardState, q: TicketQuestion): boolean {
-    const entry = wizard.answers[q.id];
-    return Boolean(entry && (entry.selected.length > 0 || entry.custom?.trim()));
+  /** Older buttons carried only a ticket ID. Bind them to the text and timestamp Telegram sends with the tap. */
+  private legacyGateMatches(ticket: Ticket, message: TelegramCallbackQuery["message"]): boolean {
+    const gate = ticket.gate;
+    const text = message?.text;
+    const shownAt = message?.edit_date ?? message?.date;
+    if (!gate || !text || !shownAt || shownAt < Math.floor(gate.askedAt / 1000)) return false;
+    const body = text.slice(text.indexOf("\n") + 1);
+    const card = text.startsWith(`${ticket.id}\n`) ? text.split("\n\nПоследние заметки:\n", 1)[0] : "";
+    if (gate.kind === "question") {
+      const questions = formatGateQuestions(gate);
+      return (text.startsWith("Ждёт ответа: ") && body === `${ticket.id}\n\n${questions.slice(0, 3500)}`) ||
+        card.endsWith(`\nЖдёт ответа:\n${questions.slice(0, 1800)}`);
+    }
+    const commit = gate.commit.slice(0, 9);
+    return (text.startsWith("Нужен апрув: ") && body === `${ticket.id}, коммит ${commit}\n${gate.question.slice(0, 1200)}`) ||
+      card.endsWith(`\nНужен апрув на коммит ${commit}:\n${gate.question.slice(0, 1800)}`);
   }
 
-  private async renderQaStep(chatId: number, ticket: Ticket, wizard: QaWizardState, editMessageId?: number): Promise<void> {
-    const questions = ticket.gate?.questions ?? [];
-    if (wizard.index >= questions.length) {
-      const answersArr: TicketQuestionAnswer[] = questions.map((q) => {
-        const entry = wizard.answers[q.id] ?? { selected: [] };
-        return { questionId: q.id, selected: entry.selected, ...(entry.custom ? { custom: entry.custom } : {}) };
-      });
-      const lines = [
-        `Проверь ответы: ${ticket.title}`,
-        ticket.id,
-        "",
-        formatGateAnswers(questions, answersArr, wizard.note),
-      ];
-      const buttons: TelegramKeyboard = [
-        [{ text: "Send my answers", data: "qa:send" }],
-        [
-          { text: wizard.note ? "Edit comment" : "Add comment", data: "qa:note" },
-          { text: "Back", data: "qa:back" },
-        ],
-        [
-          { text: "Reset", data: "qa:reset" },
-          { text: "Cancel", data: "qa:cancel" },
-        ],
-      ];
-      return this.render(chatId, lines.join("\n"), buttons, editMessageId);
-    }
-
-    const qi = wizard.index;
-    const q = questions[qi];
-    const entry = wizard.answers[q.id] ?? { selected: [] };
-    const lines = [
-      `${ticket.title}`,
-      `Вопрос ${qi + 1} из ${questions.length}${q.multiSelect ? " (можно выбрать несколько)" : ""}`,
-      "",
-      q.prompt,
-      "",
-    ];
-    q.options.forEach((opt, oi) => {
-      const picked = entry.selected.includes(opt.id) ? "✓ " : "";
-      lines.push(`${picked}${optionLetter(oi)}) ${opt.label}${opt.description ? ` — ${opt.description}` : ""}`);
+  private async retireCallbackMessage(message: NonNullable<TelegramCallbackQuery["message"]>): Promise<void> {
+    const api = this.api();
+    if (!api) return;
+    const sentAt = (message.date ?? 0) * 1000;
+    await this.safely(async () => {
+      await this.retireGateMessage(api, message.chat.id, message.message_id, sentAt, Date.now());
+      this.gates.forgetMessage(message.chat.id, message.message_id);
     });
-    if (entry.custom) lines.push("", `Свой вариант: ${entry.custom}`);
+  }
 
-    const buttons: TelegramKeyboard = q.options.map((opt, oi) => {
-      const checked = entry.selected.includes(opt.id) ? "✓ " : "";
-      return [{ text: clipButton(`${checked}${optionLetter(oi)}. ${opt.label}`, 48), data: `qa:o:${qi}:${oi}` }];
-    });
-    buttons.push([{ text: entry.custom ? "Edit custom answer" : "Custom answer", data: `qa:c:${qi}` }]);
-
-    const nav: TelegramButton[] = [];
-    if (qi > 0) nav.push({ text: "Back", data: "qa:back" });
-    if (q.multiSelect || this.isQaAnswered(wizard, q)) {
-      nav.push({ text: qi === questions.length - 1 ? "Review answers" : "Next", data: "qa:next" });
-    }
-    nav.push({ text: "Cancel", data: "qa:cancel" });
-    buttons.push(nav);
-
-    return this.render(chatId, lines.join("\n"), buttons, editMessageId);
+  private async feedGateInput(ref: TelegramGateRef, message: TelegramMessage, text: string): Promise<void> {
+    const ticket = this.pendingGate(ref);
+    this.gates.setAwaiting(ref.chatId);
+    if (!ticket) return;
+    const decision = ticket.gate.kind === "question" ? "answered" : "needs_work";
+    const updated = this.tickets.answerGate(ticket.id, decision, text);
+    // The text is retained by the factory before the user's message becomes eligible for deletion.
+    if (message.chat.type === "private") this.gates.track(ref, message.message_id, message.date * 1000, true);
+    await this.agent().sendAnswer(updated, decision, text);
+    await this.reconcileGateMessages();
   }
 
   // ---------------------------------------------------------------- board actions
@@ -1099,36 +1012,19 @@ export class TelegramService {
   }
 
   /** The human gate from the bot: same effects as the UI card's Approve — gate, agent answer, merge and deploy. */
-  private async approve(chatId: number, ticketId: string, callbackId: string): Promise<void> {
-    const ticket = this.tickets.get(ticketId);
-    if (!ticket) {
-      await this.answer(callbackId);
-      return this.send(chatId, `Нет тикета ${ticketId}.`);
-    }
-    if (!ticket.gate || ticket.gate.status !== "pending") {
-      await this.answer(callbackId);
-      return;
-    }
-    if (ticket.gate.kind === "question") {
-      await this.answer(callbackId, "Answers needed");
-      return this.send(chatId, `Тикет ${ticketId} ждёт твоих ответов, а не апрува. Нажми «Answer questions».`);
-    }
-    const updated = this.tickets.answerGate(ticketId, "approved");
-    await this.answer(callbackId, "Approved");
-    await this.send(chatId, `Принято: ${ticketId}. Мержу и деплою.`);
+  private async approve(ref: TelegramGateRef, callbackId: string): Promise<void> {
+    const updated = this.tickets.answerGate(ref.ticketId, "approved");
+    await this.safely(() => this.answer(callbackId));
     await this.agent().sendAnswer(updated, "approved");
     try {
-      const res = await this.deploy.mergeAndDeploy(ticketId);
+      const gate = this.tickets.get(ref.ticketId)?.gate;
+      if (gate?.status !== "approved" || telegramGateKey(gate) !== ref.key) return;
+      const res = await this.deploy.mergeAndDeploy(ref.ticketId);
       this.lastBoardDeployKey = res.status === "deployed" ? `deployed:${res.mergedCommit}` : null;
-      return this.send(
-        chatId,
-        res.status === "deployed"
-          ? `Готово: задеплоено, коммит ${res.mergedCommit.slice(0, 9)}.`
-          : `Смержено ${res.mergedCommit.slice(0, 9)}, деплой ждёт MacBook.`,
-      );
     } catch (error) {
-      return this.send(chatId, `Смержить не вышло: ${(error as Error).message.slice(0, 800)}`);
+      await this.send(ref.chatId, `Смержить не вышло: ${(error as Error).message.slice(0, 800)}`);
     }
+    await this.reconcileGateMessages();
   }
 
   private async deployNow(chatId: number): Promise<void> {
@@ -1185,7 +1081,7 @@ export class TelegramService {
     return out.join("\n");
   }
 
-  private async ticketCard(chatId: number, id: string, editMessageId?: number): Promise<void> {
+  private async ticketCard(chatId: number, id: string, editMessageId?: number, messageDate?: number): Promise<void> {
     const clean = id.trim();
     if (!clean) return this.send(chatId, "Укажи id: /ticket <id>");
     const ticket = this.tickets.get(clean);
@@ -1208,41 +1104,55 @@ export class TelegramService {
       for (const note of notes) lines.push(`- ${note.text.slice(0, 300)}`);
     }
     const buttons: TelegramKeyboard = [];
-    if (ticket.gate?.status === "pending") {
-      buttons.push(...this.gateButtons(ticket));
-    }
+    const gate = ticket.gate?.status === "pending" ? ticket.gate : undefined;
+    if (gate) buttons.push(...this.gateButtons({ id: ticket.id, gate }));
     buttons.push([
       { text: "Тикеты", data: "m:tickets" },
       { text: "Меню", data: "m:home" },
     ]);
-    return this.render(chatId, lines.join("\n"), buttons, editMessageId);
+    const ref = gate ? { chatId, ticketId: ticket.id, key: telegramGateKey(gate) } : undefined;
+    return this.render(chatId, lines.join("\n"), buttons, editMessageId, ref, messageDate);
   }
 
-  private gateButtons(ticket: Pick<Ticket, "id" | "gate">): TelegramKeyboard {
-    if (ticket.gate?.kind === "question") {
-      const action = ticket.gate.questions?.length ? "answer" : "needs";
-      return [[{ text: "Answer questions", data: `gate:${ticket.id}:${action}` }]];
+  private gateButtons(ticket: { id: string; gate: NonNullable<Ticket["gate"]> }): TelegramKeyboard {
+    const key = telegramGateKey(ticket.gate);
+    if (ticket.gate.kind === "question") {
+      return [[{ text: "Ответить", data: `gq:${ticket.id}:${key}` }]];
     }
     return [
       [
-        { text: "Approve", data: `gate:${ticket.id}:approve` },
-        { text: "Needs work", data: `gate:${ticket.id}:needs` },
+        { text: "Approve", data: `ga:${ticket.id}:${key}` },
+        { text: "Needs work", data: `gn:${ticket.id}:${key}` },
       ],
     ];
   }
 
-  private async render(chatId: number, text: string, buttons?: TelegramKeyboard, editMessageId?: number): Promise<void> {
+  private async render(chatId: number, text: string, buttons?: TelegramKeyboard, editMessageId?: number, gate?: TelegramGateRef, messageDate?: number): Promise<void> {
     const api = this.api();
     if (!api) return;
     if (editMessageId !== undefined && api.editMessage && text.length <= 4000) {
       try {
         await api.editMessage(chatId, editMessageId, text, buttons);
-        return;
       } catch {
         // Fall through to sending a fresh message if the original cannot be edited.
+        editMessageId = undefined;
+      }
+      if (editMessageId !== undefined) {
+        if (gate) {
+          this.gates.track(gate, editMessageId, messageDate ? messageDate * 1000 : Date.now());
+          await this.reconcileGateMessages();
+        } else {
+          this.gates.forgetMessage(chatId, editMessageId);
+        }
+        return;
       }
     }
-    await this.send(chatId, text, buttons);
+    if (gate) {
+      await this.sendGateText(gate, text, buttons ?? []);
+      await this.reconcileGateMessages();
+    } else {
+      await this.send(chatId, text, buttons);
+    }
   }
 
   private async send(chatId: number, text: string, buttons?: TelegramKeyboard): Promise<void> {

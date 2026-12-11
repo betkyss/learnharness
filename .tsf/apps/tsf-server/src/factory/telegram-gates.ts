@@ -1,0 +1,95 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { TicketGate } from "@tsf/shared";
+
+export const GATE_REFRESH_MS = 47 * 60 * 60 * 1000;
+export const TELEGRAM_DELETE_LIMIT_MS = 48 * 60 * 60 * 1000;
+
+// Twelve ASCII characters leave enough room for the full ticket ID in callback_data.
+export function telegramGateKey(gate: TicketGate): string {
+  return createHash("sha256")
+    .update(JSON.stringify([gate.askedAt, gate.commit, gate.kind ?? "approval", gate.question, gate.questions]))
+    .digest("base64url")
+    .slice(0, 12);
+}
+
+export interface TelegramGateRef {
+  chatId: number;
+  ticketId: string;
+  key: string;
+}
+
+interface TelegramGateRequest extends TelegramGateRef {
+  refreshAt: number | null;
+}
+
+interface TelegramGateMessage extends TelegramGateRef {
+  messageId: number;
+  sentAt: number;
+  fromUser: number;
+}
+
+const requestColumns = "chat_id AS chatId, ticket_id AS ticketId, gate_key AS key, refresh_at AS refreshAt";
+const messageColumns = "chat_id AS chatId, ticket_id AS ticketId, gate_key AS key, message_id AS messageId, sent_at AS sentAt, from_user AS fromUser";
+
+export class TelegramGateStore {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  ensure(ref: TelegramGateRef): void {
+    this.db.prepare("INSERT OR IGNORE INTO telegram_gate_requests (chat_id, ticket_id, gate_key) VALUES (?, ?, ?)")
+      .run(ref.chatId, ref.ticketId, ref.key);
+  }
+
+  request(ref: TelegramGateRef): TelegramGateRequest | undefined {
+    return this.db.prepare(`SELECT ${requestColumns} FROM telegram_gate_requests WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?`)
+      .get(ref.chatId, ref.ticketId, ref.key) as TelegramGateRequest | undefined;
+  }
+
+  requests(): TelegramGateRequest[] {
+    return this.db.prepare(`SELECT ${requestColumns} FROM telegram_gate_requests`).all() as unknown as TelegramGateRequest[];
+  }
+
+  refreshAt(ref: TelegramGateRef, at: number): void {
+    this.db.prepare("UPDATE telegram_gate_requests SET refresh_at = ? WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?")
+      .run(at, ref.chatId, ref.ticketId, ref.key);
+  }
+
+  awaiting(chatId: number): TelegramGateRef | undefined {
+    return this.db.prepare(`SELECT ${requestColumns} FROM telegram_gate_requests WHERE chat_id = ? AND awaiting = 1`)
+      .get(chatId) as TelegramGateRequest | undefined;
+  }
+
+  setAwaiting(chatId: number, ref?: TelegramGateRef): void {
+    this.db.prepare("UPDATE telegram_gate_requests SET awaiting = 0 WHERE chat_id = ? AND awaiting = 1").run(chatId);
+    if (ref) {
+      this.db.prepare("UPDATE telegram_gate_requests SET awaiting = 1 WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?")
+        .run(chatId, ref.ticketId, ref.key);
+    }
+  }
+
+  messages(ref: TelegramGateRef): TelegramGateMessage[] {
+    return this.db.prepare(`SELECT ${messageColumns} FROM telegram_gate_messages WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?`)
+      .all(ref.chatId, ref.ticketId, ref.key) as unknown as TelegramGateMessage[];
+  }
+
+  track(ref: TelegramGateRef, messageId: number, sentAt: number, fromUser = false): void {
+    this.ensure(ref);
+    this.db.prepare(`INSERT INTO telegram_gate_messages (chat_id, ticket_id, gate_key, message_id, sent_at, from_user)
+                     VALUES (?, ?, ?, ?, ?, ?)
+                     ON CONFLICT (chat_id, message_id) DO UPDATE SET ticket_id = excluded.ticket_id, gate_key = excluded.gate_key`)
+      .run(ref.chatId, ref.ticketId, ref.key, messageId, sentAt, fromUser ? 1 : 0);
+  }
+
+  forgetMessage(chatId: number, messageId: number): void {
+    this.db.prepare("DELETE FROM telegram_gate_messages WHERE chat_id = ? AND message_id = ?").run(chatId, messageId);
+  }
+
+  forgetRequest(ref: TelegramGateRef): void {
+    this.db.prepare("DELETE FROM telegram_gate_requests WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?")
+      .run(ref.chatId, ref.ticketId, ref.key);
+  }
+}
