@@ -203,7 +203,9 @@ async function connectBrowserService(): Promise<ConnectedBrowserService | null> 
 			path.join(/* turbopackIgnore: true */ path.dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
 			"--browser-service",
 		];
-		proc = spawn(binary, appArgs, {
+		// The executable is supplied at runtime. Tracing this spawn sweeps the
+		// project into the instrumentation payload, past route-level excludes.
+		proc = spawn(/* turbopackIgnore: true */ binary, appArgs, {
 			// Cast: the sanitizer is pure over a loose record; NODE_ENV is
 			// always present in a real process.env.
 			env: browserServiceSpawnEnv(process.env) as NodeJS.ProcessEnv,
