@@ -29,12 +29,16 @@ import {
 	newThinkingMessage,
 	newUserMessage,
 	projectView,
+	QUESTION_TOOLS,
+	sanitizeMessagesForClient,
 	sendToUserText,
 	type LiveTurnState,
 	type ChatInput,
 	type LhMarkerMessage,
 	type LhMessage,
 	type LhViewMessage,
+	type PendingQuestion,
+	type PluginSubmissionOccurrence,
 	type LiveExecution,
 	type Phase3,
 	type PlanTree,
@@ -251,6 +255,30 @@ export function absorbed(m: LhMessage, record: readonly LhMessage[]): boolean {
  *  constructors mint plain data). */
 function sameDetails(a: unknown, b: unknown): boolean {
 	return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function questionOccurrence(question: PendingQuestion): PluginSubmissionOccurrence {
+	return { messageId: question.messageId, contentIndex: question.contentIndex, toolCallId: question.toolCallId, toolName: question.tool };
+}
+
+/** A finished id-less question source is stamped by persistTurn. Match the
+ * whole message (including its timestamp and call arguments), ignoring only
+ * the id and provider signatures removed by the record endpoint. A reused
+ * call id alone is never evidence that two assistant messages are copies. */
+function savedQuestionSourceId(live: LhMessage, record: readonly LhMessage[]): string | undefined {
+	if (live.role !== "assistant" || !live.id.startsWith("c_") || !Number.isFinite(live.timestamp) ||
+		live.stopReason === "pending" || live.stopReason === "error" || live.stopReason === "aborted" ||
+		!live.content.some(b => b.type === "toolCall" && (QUESTION_TOOLS as readonly string[]).includes(b.name))) return;
+	const { id: _liveId, ...source } = sanitizeMessagesForClient([live])[0]!;
+	let match: string | undefined;
+	for (const message of record) {
+		if (message.role !== "assistant" || message.timestamp !== live.timestamp || message.id.startsWith("c_")) continue;
+		const { id, ...saved } = sanitizeMessagesForClient([message])[0]!;
+		if (!sameDetails(source, saved)) continue;
+		if (match !== undefined) return; // More than one possible source: fail closed.
+		match = id;
+	}
+	return match;
 }
 
 // The wire carries full partial messages, not the individual token events.
@@ -914,7 +942,10 @@ export class SessionModel {
 				} else {
 					this.mutate(() => {
 						const idx = this.tail.findIndex((m) => m.id === id);
-						this.tail = idx === -1 ? [...this.tail, withId] : this.tail.with(idx, withId);
+						if (agent.type === "message_end" && savedQuestionSourceId(withId, this.base)) {
+							// The record can land before the end of replay, too.
+							if (idx !== -1) this.tail = this.tail.filter(m => m.id !== id);
+						} else this.tail = idx === -1 ? [...this.tail, withId] : this.tail.with(idx, withId);
 					});
 				}
 				return true; // a message event is view work, even empty content
@@ -1212,12 +1243,18 @@ export class SessionModel {
 				this.pluginProblemAvailability?.problemId !== active.problemId || this.pluginProblemAvailability.status !== "available") return refused();
 		}
 		if (input.type === "thinking" && activeProblemOf(this.base)?.pluginProblem) return refused();
-		const subject = input.type === "answer" ? pendingQuestionOf(this.nativeHistory()) : null;
-		// A render-scoped answer must not move to another occurrence sharing
-		// its id. This identity is local only; the server's wire is unchanged.
-		if (input.type === "answer" && questionKey !== undefined &&
-			(subject?.key !== questionKey || subject.toolCallId !== input.toolCallId)) return refused();
-		const expectedKey = questionKey ?? (input.type === "answer" && subject?.toolCallId === input.toolCallId ? subject.key : undefined);
+		const pending = input.type === "answer" ? pendingQuestionOf(this.nativeHistory()) : null;
+		const subject = input.type === "answer" && pending?.toolCallId === input.toolCallId ? pending : undefined;
+		const original = subject && questionOccurrence(subject);
+		const binding = input.type === "answer" ? input.occurrence : undefined;
+		// A bound answer uses the exact occurrence. The draft key is only a
+		// legacy guard for callers without an occurrence; tail trimming can change it.
+		if (binding ? !original || !samePluginQuestionOccurrence(binding, original)
+			: input.type === "answer" && questionKey !== undefined && subject?.key !== questionKey) return refused();
+		const localMessageId = original?.messageId.startsWith("c_") ? original.messageId : undefined;
+		const liveSource = localMessageId && !this.incompleteUsageIds.has(localMessageId)
+			? this.tail.find(m => m.id === localMessageId) : undefined;
+		let expectedKey = subject?.key;
 		const imageBearing = input.type === "text" || input.type === "thinking" ? !!input.images?.length
 			: input.type === "answer" ? Object.values(input.answer.images ?? {}).some(images => images?.length)
 				: (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") && Object.values(input.images ?? {}).some(images => images?.length);
@@ -1231,25 +1268,35 @@ export class SessionModel {
 			(input.type === "plugin-problem-submission" && activeProblemOf(this.base)?.pluginProblem?.requiresProcessing) ? controller : null;
 		this.setError(null);
 		this.setStatus("submitted");
-		if (recovering && input.type === "answer") {
+		if (input.type === "answer" && (recovering || (binding && localMessageId))) {
+			const epoch = this.canonicalEpoch;
 			try {
 				const record = await this.readRecord({ signal: controller.signal, allowInFlight: true, isCurrent: () => this.consumeAbort === controller });
-				if (this.consumeAbort !== controller || !record) return refused();
+				if (this.consumeAbort !== controller) return refused();
 				// No verified record/liveness: retain the draft and never guess
 				// whether a lost acknowledgement meant the input was accepted.
-				if (!Array.isArray(record.messages) || typeof record.turnInFlight !== "boolean") throw new Error("An error occurred.");
+				if (!record || this.canonicalEpoch !== epoch || typeof record.turnInFlight !== "boolean") throw new Error("Could not verify the saved question.");
 				if (record.turnInFlight) {
 					settleDelivery();
 					await this.resumeStream(false);
 					return false;
 				}
-				const current = pendingQuestionOf(record.messages);
-				if (current?.toolCallId !== input.toolCallId || (expectedKey !== undefined && current.key !== expectedKey)) {
+				const current = pendingQuestionOf(this.base);
+				const occurrence = current && questionOccurrence(current);
+				let expected = original;
+				if (original && localMessageId) {
+					const savedId = liveSource && savedQuestionSourceId(liveSource, this.base);
+					expected = savedId ? { ...original, messageId: savedId } : undefined;
+				}
+				if (!current || !occurrence || occurrence.toolCallId !== input.toolCallId ||
+					(original && (!expected || !samePluginQuestionOccurrence(expected, occurrence) || !sameDetails(subject?.input, current.input)))) {
 					// The call already resolved, or no longer owns the dock. Adopt
-					// truth, never POST that answer a second time.
+					// truth, never send a stale answer or repost an accepted one.
 					this.setStatus("ready");
 					return refused();
 				}
+				if (binding) input = { ...input, occurrence };
+				expectedKey = current.key;
 			} catch (err) {
 				if (this.consumeAbort !== controller || controller.signal.aborted) return refused();
 				this.setError((err as Error).message);
@@ -1630,7 +1677,10 @@ export class SessionModel {
 			else if (!preservedHead && omittedViewGroups !== undefined) this.omittedViewGroupsValue = Math.max(0, omittedViewGroups);
 			if (updateAvailability) { this.pluginQuestionAvailability = availability; this.pluginProblemAvailability = problemAvailability; }
 			this.forgetResolvedDrafts(nextBase);
-			this.tail = this.tail.filter((m) => !(typeof m.id === "string" && mergedIds.has(m.id)) && !absorbed(m, nextBase));
+			// Retire a finished replay once its saved copy is present. Otherwise
+			// the tail shadows the saved occurrence in both native scans and view.
+			this.tail = this.tail.filter(m => !mergedIds.has(m.id) && !absorbed(m, nextBase) &&
+				(this.incompleteUsageIds.has(m.id) || !savedQuestionSourceId(m, nextBase)));
 		});
 		return true;
 	}

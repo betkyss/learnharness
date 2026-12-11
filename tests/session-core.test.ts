@@ -22,10 +22,10 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { absorbed, pendingCallTool, SessionModel } from "../components/session-core.ts";
-import type { ChatInput } from "../src/core/input-events.ts";
+import { assertNativeSubmissionTarget, type ChatInput } from "../src/core/input-events.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { newUserMessage, newAnswerResult, newThinkingMessage, needsContinuation, endsInDismissal, pendingQuestionOf } from "../src/core/native-messages.ts";
-import { endsInFailedTurn, newCompactionMarker, newPlanBlockMessage, projectView } from "../src/core/index.ts";
+import { endsInFailedTurn, findPendingToolCall, newCompactionMarker, newPlanBlockMessage, projectView, sanitizeMessagesForClient, sliceChatTailForClient } from "../src/core/index.ts";
 import { buildProbeHandoffSteer, buildSubagentSteer } from "../src/core/contracts/jobs.ts";
 import { dismissedAnswer } from "../src/core/question-core.ts";
 import { buildAnswer, resolveCorrect, type QuestionData } from "../src/core/question-core.ts";
@@ -1261,6 +1261,154 @@ describe("answer submission recovery", () => {
 		assert.deepEqual(m.getState().nativeMessages, [question, newer]);
 		assert.equal(m.status, "ready");
 	});
+});
+
+describe("exact builtin answer submission targets", () => {
+	const options = ["A", "B", "C"].map(label => ({ label, value: label }));
+	const question = {
+		...assistantMsg("saved-multi-select", ""), timestamp: 12345, stopReason: "toolUse" as const,
+		content: [
+			{ type: "text" as const, text: "Choose two.", textSignature: "stripped by the record GET" },
+			{ type: "toolCall" as const, id: "multi", name: "quiz", arguments: { question: "Which two?", options, multiSelect: true, correctAnswer: ["A", "C"], explanation: "A and C apply." } },
+		],
+	};
+	const { id: _savedId, ...wireQuestion } = question;
+	const wireEvents = [
+		{ type: "message_start", message: { ...wireQuestion, content: [] } },
+		{ type: "message_end", message: wireQuestion },
+		{ type: "turn_end", message: wireQuestion, toolResults: [{ role: "toolResult", toolName: "quiz", toolCallId: "multi", details: null, isError: false, timestamp: 12346, content: [{ type: "text", text: "Question posed" }] }] },
+	];
+	const answer = JSON.parse(JSON.stringify(buildAnswer({ id: "multi", kind: "quiz", question: "Which two?", mode: "multi-select", options, correctIndices: [1, 3], createdAt: "fixture" }, { values: ["A", "C"], thinking: "both apply" }))) as ReturnType<typeof buildAnswer>;
+	function capture(m: SessionModel) {
+		const state = m.getState();
+		const pending = findPendingToolCall(state.messages, pendingQuestionOf(state.nativeMessages));
+		assert.ok(pending, "the rendered dock has a pending question");
+		const input: ChatInput = { type: "answer", toolCallId: pending.toolCallId, occurrence: { messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool }, answer };
+		return { input, key: pending.key };
+	}
+	function setup(saved: readonly LhMessage[] = [question], initialMessages: LhMessage[] = [], tail?: number) {
+		const posted: ChatInput[] = [];
+		const urls: string[] = [];
+		let stream = sseResponse(...wireEvents); // drop before the terminal record read
+		const m = model({ initialMessages, initialTailLimit: tail, fetch: async (url, init) => {
+			urls.push(String(url));
+			if (url === "/api/chat") {
+				const input: ChatInput = JSON.parse(String(init?.body)).input;
+				posted.push(input);
+				try { assertNativeSubmissionTarget(saved, input); }
+				catch (error) { return new Response((error as Error).message, { status: 412 }); }
+				saved = [...saved, newAnswerResult("multi", "quiz", answer)];
+				stream = sseResponse("[DONE]");
+				return Response.json({ ok: true });
+			}
+			if (String(url).endsWith("/stream")) return stream;
+			const sliced = tail ? sliceChatTailForClient(saved, tail) : undefined;
+			return Response.json({ ...sliced, messages: sanitizeMessagesForClient(sliced?.messages ?? saved), turnInFlight: false });
+		} });
+		return { m, posted, urls };
+	}
+
+	it("projects the canonical source after append adoption, not the streamed duplicate", async () => {
+		const { m, posted } = setup();
+		for (const event of wireEvents) m.applyWireEvent(event);
+		const live = capture(m);
+		assert.match(live.input.occurrence!.messageId, /^c_/);
+		await m.readRecord({ adoption: "append" });
+		await m.readRecord({ adoption: "append" });
+		assert.equal(m.status, "ready");
+		const canonical = capture(m);
+		assert.equal(canonical.input.occurrence!.messageId, question.id);
+		assert.equal(m.getState().messages.flatMap(msg => msg.parts).filter(p => p.toolCallId === "multi").length, 1);
+		assert.equal(await m.send(live.input, undefined, live.key), false, "a stale render callback isn't rebound");
+		assert.equal(await m.send(canonical.input, undefined, canonical.key), true);
+		assert.equal(await m.send(canonical.input), false, "the exact occurrence is already answered");
+		assert.deepEqual(posted, [canonical.input]);
+	});
+
+	it("does not revive a question when append adopts the copy and its answer together", async () => {
+		const { m, posted } = setup([question, newAnswerResult("multi", "quiz", answer)]);
+		for (const event of wireEvents) m.applyWireEvent(event);
+		const live = capture(m);
+		await m.readRecord({ adoption: "append" });
+		const state = m.getState();
+		assert.equal(pendingQuestionOf(state.nativeMessages), null);
+		const parts = state.messages.flatMap(msg => msg.parts).filter(p => p.toolCallId === "multi");
+		assert.deepEqual(parts.map(p => [p.sourceMessageId, p.state]), [[question.id, "output-available"]]);
+		assert.equal(await m.send(live.input, undefined, live.key), false);
+		assert.deepEqual(posted, []);
+	});
+
+	it("does not shadow a canonical question when its completed wire message arrives after the record", async () => {
+		const { m, posted } = setup();
+		await m.readRecord({ adoption: "append" });
+		for (const event of wireEvents) m.applyWireEvent(event);
+		const canonical = capture(m);
+		assert.equal(canonical.input.occurrence!.messageId, question.id);
+		assert.equal(m.getState().messages.flatMap(msg => msg.parts).filter(p => p.toolCallId === "multi").length, 1);
+		assert.equal(await m.send(canonical.input, undefined, canonical.key), true);
+		assert.deepEqual(posted, [canonical.input]);
+	});
+
+	for (const recovering of [false, true]) {
+		it(`sends the canonical occurrence from a verified live source (${recovering ? "error recovery" : "ready"})`, async () => {
+			const { m, posted, urls } = setup();
+			if (recovering) await m.resumeStream(false, false);
+			else for (const event of wireEvents) m.applyWireEvent(event);
+			assert.equal(m.status, recovering ? "error" : "ready");
+			const live = capture(m);
+			assert.match(live.input.occurrence!.messageId, /^c_/);
+			assert.equal(await m.send(live.input, undefined, live.key), true);
+			assert.deepEqual(urls.slice(recovering ? 1 : 0, recovering ? 3 : 2), ["/api/chats/chat_x", "/api/chat"]);
+			assert.equal(await m.send(live.input, undefined, live.key), false);
+			assert.deepEqual(posted, [{ ...live.input, occurrence: { ...live.input.occurrence, messageId: question.id } }]);
+			assert.equal(m.status, "ready");
+		});
+	}
+
+	for (const [label, saved] of [
+		["a different source with the same call ID", [{ ...question, id: "a-different-occurrence", timestamp: 12347 }]],
+		["a newer question even though the saved copy is present", [question, { ...question, id: "later-question", timestamp: 12347 }]],
+		["changed quiz arguments", [{ ...question, content: [question.content[0]!, { ...question.content[1]!, arguments: { ...question.content[1]!.arguments, correctAnswer: ["B", "C"] } }] } as LhMessage]],
+		["ambiguous copies", [{ ...question, id: "another-match" }, question]],
+		["an answered occurrence", [question, newAnswerResult("multi", "quiz", answer)]],
+	] as const) {
+		it(`does not POST when live recovery finds ${label}`, async () => {
+			const { m, posted } = setup(saved);
+			await m.resumeStream(false, false);
+			assert.equal(m.status, "error");
+			const live = capture(m);
+			assert.equal(await m.send(live.input, undefined, live.key), false);
+			assert.equal(await m.send(live.input, undefined, live.key), false);
+			assert.deepEqual(posted, []);
+			assert.equal(m.status, "ready");
+			assert.deepEqual(m.getState().nativeMessages, JSON.parse(JSON.stringify(sanitizeMessagesForClient(saved))));
+		});
+	}
+
+	for (const recovering of [false, true]) {
+		it(`does not mistake a tail-slice draft key change for a different saved occurrence (${recovering ? "error recovery" : "ready"})`, async () => {
+			const record = [{ ...question, id: "older-reused-id" }, newAnswerResult("multi", "quiz", answer), newUserMessage("Next question"), question];
+			assert.ok(sliceChatTailForClient(record, 1).truncated);
+			const { m, posted } = setup(record, record, 1);
+			const original = capture(m);
+			assert.notEqual(original.key, "multi");
+			if (recovering) {
+				// An unrelated failed POST leaves the full history and puts the model into recovery.
+				const fetch = m.fetch;
+				m.fetch = async (url, init) => {
+					if (url === "/api/chat" && JSON.parse(String(init?.body)).input.type === "text") throw new TypeError("offline");
+					return fetch(url, init);
+				};
+				await m.send({ type: "text", text: "new input" });
+				assert.equal(m.status, "error");
+			} else {
+				await m.readRecord();
+				assert.equal(capture(m).key, "multi");
+			}
+			assert.equal(await m.send(original.input, undefined, original.key), true);
+			assert.deepEqual(posted, [original.input]);
+		});
+	}
 });
 
 // ─── reattach (resumeStream) ────────────────────────────────────────────────
