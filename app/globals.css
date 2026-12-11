@@ -1269,6 +1269,13 @@ body {
 	contain-intrinsic-block-size: auto 800px;
 }
 
+/* Sending reclassifies the preceding turn as older. In desktop Chromium,
+   that can briefly replace its visible heights with the unmeasured 800px
+   estimates. Keep the live desktop transcript laid out across the handoff. */
+html.lh-electron [data-chat-id] > [role="log"] [data-older-transcript-row] {
+	content-visibility: visible;
+}
+
 /* Source-message arrival: a brief, static theme-colored spotlight. */
 .lh-source-passage {
 	scroll-margin-top: 1rem;
@@ -1738,6 +1745,17 @@ html:not(.lh-electron) .lh-floating-header {
    lockstep with scrollTop without native scroll-anchor fighting JS updates. */
 [role="log"] > div,
 [data-side-scroll] {
+	overflow-anchor: none;
+}
+
+/* The desktop tail window can evict rows ABOVE the viewport when a turn
+   appends. Let Chromium compensate that prefix shift on a surviving row;
+   StickToBottom still follows growth below, and the dock spacer isn't a
+   reading anchor. Leave the mobile and side-thread behavior alone. */
+html.lh-electron [data-chat-id] > [role="log"] > div {
+	overflow-anchor: auto;
+}
+html.lh-electron [data-chat-id] > [role="log"] [data-testid="dock-spacer"] {
 	overflow-anchor: none;
 }
 
