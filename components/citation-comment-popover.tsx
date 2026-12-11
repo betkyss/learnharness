@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { serializeCitation, withCitationComment } from "@/src/core";
 import { MenuShell } from "./menu-shell";
 import { useInteractionLayers, type CloseOutcome } from "./interaction-layers";
@@ -33,21 +34,30 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 		: Array.from(composer()?.querySelectorAll<HTMLElement>(`[${PATH_SOURCE_ATTRIBUTE}]`) ?? []).find((host) => host.getAttribute(PATH_SOURCE_ATTRIBUTE) === target.link) ?? null;
 	anchorRef.current = chipHost() ?? composer();
 
-	const update = (source: string | null) => {
-		const root = composer();
+	const update = (source: string | null, root = composer(), restoreCaret = false) => {
 		if (!root) return;
 		const detail: UpdateCitationDetail = {
 			start: target.start,
 			end: target.start + target.link.length,
 			previous: target.link,
 			source,
+			restoreCaret,
 			...(source === null && target.fresh ? { spaceBefore: target.fresh.spaceBefore, spaceAfter: target.fresh.spaceAfter } : {}),
 		};
 		const View = root.ownerDocument.defaultView;
 		root.dispatchEvent(new (View?.CustomEvent ?? CustomEvent)(UPDATE_CITATION_EVENT, { detail }));
 	};
-	const save = (comment: string, andSend: boolean) => {
+	const save = (comment: string, andSend: boolean, explicit = true) => {
 		const next = serializeCitation(withCitationComment(citation, comment));
+		if (explicit && !andSend) {
+			const root = composer();
+			// Retire the popup's focus ownership and focus-out listener before
+			// restoring the caret. Native typing can then continue immediately.
+			flushSync(onClose);
+			const restoreCaret = root === target.input && isInteractionScopeEligible(root, controller);
+			if (next !== target.link || restoreCaret) update(next, root, restoreCaret);
+			return;
+		}
 		if (next !== target.link) update(next);
 		onClose();
 		if (andSend) onSend();
@@ -59,7 +69,7 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 	const dismiss = (reason: CommentDismissal): CloseOutcome => {
 		const outcome = commentDismissalOutcome({ reason, draft: draftRef.current, saved: citation.comment });
 		if (outcome === "keep-open") return "handled-without-close";
-		if (outcome === "commit") save(draftRef.current!, false);
+		if (outcome === "commit") save(draftRef.current!, false, false);
 		else if (reason === "escape") cancel();
 		else onClose();
 		return "closed";

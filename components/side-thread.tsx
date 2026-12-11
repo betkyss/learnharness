@@ -65,8 +65,9 @@ function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitat
 
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
-export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart, mobileSheet = false, closeBtnRef }: {
+export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart, mobileSheet = false, closeBtnRef, editorRef, editorReady = true }: {
 	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void; mobileSheet?: boolean; closeBtnRef?: React.RefObject<HTMLButtonElement | null>;
+	editorRef?: React.RefObject<HTMLTextAreaElement | null>; editorReady?: boolean;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
 	const [question, setQuestion] = useState(draft || state.failedQuestion || "");
@@ -81,7 +82,8 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	useLayoutEffect(() => {
 		if (draft !== undefined && draft !== draftRef.current) { draftRef.current = draft; setQuestion(draft); }
 	}, [draft]);
-	const inputRef = useRef<HTMLTextAreaElement>(null);
+	const localInputRef = useRef<HTMLTextAreaElement>(null);
+	const inputRef = editorRef ?? localInputRef;
 	const dictationActive = Boolean(dictation?.active);
 	const composerLayout = useMobileComposerLayout<HTMLDivElement>(question, mobileSheet && !dictationActive, { desktopStacked: !dictationActive });
 	const composerRef = composerLayout.ref;
@@ -158,10 +160,17 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	}, [onClose]);
 
 	useEffect(() => {
-		if (!mobileSheet && isInteractionScopeEligible(inputRef.current, controller)) {
+		if (!mobileSheet && editorReady && isInteractionScopeEligible(inputRef.current, controller)) {
 			inputRef.current?.focus({ preventScroll: true });
 		}
-	}, [state.mode, controller, mobileSheet]);
+	}, [state.mode, controller, mobileSheet, editorReady, inputRef]);
+	useEffect(() => {
+		// Each selection Ask supplies a new passage, even in the same thread.
+		// Clearing it on send must not move focus back to the editor.
+		if (state.pendingPassage && editorReady && isInteractionScopeEligible(inputRef.current, controller)) {
+			inputRef.current?.focus({ preventScroll: true });
+		}
+	}, [state.pendingPassage, editorReady, inputRef, controller]);
 	useLayoutEffect(() => {
 		const scroll = scrollRef.current;
 		if (!scroll) return;
@@ -437,6 +446,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
  *  matching MobileSessionSheetBody geometry, HostDialog isolation, and iOS keyboard alignment. */
 export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThreadState; chatId: string } & SideThreadHandlers) {
 	const closeBtnRef = useRef<HTMLButtonElement>(null);
+	const editorRef = useRef<HTMLTextAreaElement>(null);
 	const handleClose = useCallback(() => {
 		handlers.onClose();
 		return "closed" as const;
@@ -445,7 +455,7 @@ export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThr
 		<HostDialog
 			open={true}
 			onClose={handleClose}
-			initialFocusRef={closeBtnRef}
+			initialFocusRef={state.pendingPassage && !handlers.dictation?.active ? editorRef : closeBtnRef}
 			aria-label="Side question"
 			backdropProps={{
 				className: "fixed inset-0 z-50 bg-background",
@@ -453,7 +463,7 @@ export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThr
 			}}
 			frame={<div className="h-full w-full overflow-hidden bg-background" />}
 		>
-			<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} mobileSheet closeBtnRef={closeBtnRef} />
+			<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} mobileSheet closeBtnRef={closeBtnRef} editorRef={editorRef} />
 		</HostDialog>
 	);
 }
@@ -496,7 +506,6 @@ const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
  * Render as native session content, not a body portal: whole-session surfaces
  * must cover/inactivate this companion without closing it or losing its draft. */
 export function SideThreadPopover({ state, chatId, composer, ...handlers }: { state: SideThreadState; chatId: string; composer: () => HTMLElement | null } & SideThreadHandlers) {
-	const controller = useOptionalInteractionLayers();
 	const boxRef = useRef<HTMLDivElement>(null);
 	const [placement, setPlacement] = useState<SideThreadPlacement | null>(null);
 	const [frame, setFrame] = useState<SideThreadFrame | null>(null);
@@ -579,9 +588,6 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 		};
 	}, [composer]);
 	const placed = placement !== null || frame !== null;
-	useEffect(() => {
-		if (placed && isInteractionScopeEligible(boxRef.current, controller)) boxRef.current?.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });
-	}, [placed, controller]);
 	const track = (event: React.PointerEvent<HTMLElement>, nextFrame: (event: PointerEvent) => SideThreadFrame) => {
 		finishGesture.current?.();
 		const handle = event.currentTarget;
@@ -633,7 +639,7 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 		: placement ? { ...placement.style, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: "hidden" };
 	return <div ref={boxRef} role="dialog" aria-label="Side question" data-testid="side-thread-popover"
 		style={{ position: "fixed", zIndex: 60, ...style }} className="lh-no-drag flex flex-col overflow-hidden rounded-xl border lh-menu-surface p-3 text-sm shadow-xl">
-		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={startDrag} />
+		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={startDrag} editorReady={placed} />
 		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
 			data-testid={edge === "s" ? "side-thread-resize" : `side-thread-resize-${edge}`} className={`absolute touch-none ${className}`}
 			onPointerDown={(event) => startResize(event, edge)} />)}
