@@ -204,7 +204,7 @@ export type ReasoningContentProps = ComponentProps<
 /** Full Markdown for a fragment, without another disclosure heading. */
 export const ReasoningText = memo(({ children, className, streaming = false }: { children: string; className?: string; streaming?: boolean }) => (
   <div className={className}>
-    <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend} mode={streaming ? "streaming" : "static"} parseIncompleteMarkdown={streaming}>
+    <Streamdown className="lh-reasoning-markdown" components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend} mode={streaming ? "streaming" : "static"} parseIncompleteMarkdown={streaming}>
       {transformMathDelimiters(children)}
     </Streamdown>
   </div>

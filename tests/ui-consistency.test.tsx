@@ -86,4 +86,18 @@ describe("UI & theme consistency (check-bad-ui)", () => {
 		assert.ok(globalsCss.includes(".lh-prose :where(h1)"), "prose headings follow a restrained modular ladder");
 		assert.ok(globalsCss.includes("--lh-shadow-float:") && globalsCss.includes("--lh-shadow-dock:"), "light/dark semantic elevation shadows are tokenized");
 	});
+
+	it("scopes the inline baseline pass to phone Markdown, leaving block math and code alone", () => {
+		const css = readFileSync("app/globals.css", "utf8");
+		const start = css.indexOf("/* Phone prose, including touch landscape.");
+		assert.notEqual(start, -1);
+		const end = css.indexOf("\n@media (max-width: 767px)", start);
+		const mobile = css.slice(start, end);
+		assert.ok(mobile.includes("@media (width < 768px), (pointer: coarse) and (height < 768px)"));
+		assert.ok(mobile.includes("html:not(.lh-electron) :is(.lh-prose, .lh-reasoning-markdown)"));
+		assert.ok(mobile.includes('vertical-align: baseline;') && mobile.includes('align-items: baseline;'));
+		assert.ok(mobile.includes(":not(.katex-display, .lh-nobreak) > .katex"));
+		assert.ok(!mobile.includes('[data-streamdown="code-block"]'));
+		assert.ok(readFileSync("components/ai-elements/reasoning.tsx", "utf8").includes('className="lh-reasoning-markdown"'));
+	});
 });
