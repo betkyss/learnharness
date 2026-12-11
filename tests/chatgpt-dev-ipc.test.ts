@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
-import type { ModelCatalogHttpResponse } from "../src/core/index.ts";
+import { AUTH_PROVIDER_ENV_VARS } from "../src/core/auth-keys.ts";
+import type { ModelCatalogHttpRefreshResponse, ModelCatalogHttpResponse } from "../src/core/index.ts";
 const require = createRequire(import.meta.url);
 const { createChatGPT, SCOPES } = require("../electron/chatgpt.cjs");
 const { attachChatGPTChild } = require("../electron/chatgpt-ipc.cjs");
@@ -13,6 +14,9 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-dev-ipc-"));
 process.env.LH_DATA_DIR = scratch;
 process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}", { mode: 0o600 });
+// Like the empty auth file, the test worker's provider environment must not
+// admit real keys to the manual catalog refresh.
+for (const name of AUTH_PROVIDER_ENV_VARS) delete process.env[name];
 process.env.OPENAI_API_KEY = "sk-fixture-not-used-for-generation";
 const { GET, POST } = await import("../app/api/models/route.ts");
 const { chatGPTRequest, chatGPTConnected, chatGPTModels, chatGPTStatus } = await import("../src/agent/chatgpt-bridge.ts");
@@ -120,10 +124,13 @@ test("desktop catalog GET settles repeated discovery failures, preserves status 
 			// Even with a discovery error, the public plugin catalog remains unchanged in shape.
 			assert.deepEqual((await plugin.catalog()).providers.find((p) => p.id === "chatgpt"), { id: "chatgpt", envVar: "", keyPresent: true });
 		}
-		// The HTTP POST snapshot shares the UI projection; it must not run another account discovery.
+		// No API-key providers remain, so the manual POST returns the same UI
+		// projection without contacting pi.dev or rediscovering the desktop account.
 		delete process.env.OPENAI_API_KEY;
 		const post = await POST(); assert.equal(post.status, 200);
-		assert.equal(provider((await post.json()).catalog).catalogError, chatGPTStatus().catalogError);
+		const snapshot = await post.json() as ModelCatalogHttpRefreshResponse;
+		assert.equal(snapshot.outcome, "no-providers");
+		assert.equal(provider(snapshot.catalog).catalogError, chatGPTStatus().catalogError);
 		discoveryFailed = false;
 		const recovered = await get();
 		assert.equal(provider(recovered).catalogError, undefined);

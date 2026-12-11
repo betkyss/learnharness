@@ -101,18 +101,21 @@ export function LoadingIndicator({
 	className,
 	spinnerClassName,
 	"data-testid": testId,
+	"aria-busy": busy,
 }: {
 	label?: string;
 	size?: LoadingSize;
 	className?: string;
 	spinnerClassName?: string;
 	"data-testid"?: string;
+	"aria-busy"?: boolean;
 }) {
 	const preset = LOADING_SIZE_CLASSES[size];
 	const Tag = size === "inline" ? "span" : "div";
 	return (
 		<Tag
 			role="status"
+			aria-busy={busy}
 			data-testid={testId ?? "loading-indicator"}
 			data-loading-size={size}
 			className={cn(preset.container, className)}

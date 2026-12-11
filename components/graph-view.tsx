@@ -964,6 +964,22 @@ export function GraphChromeRow({
 	);
 }
 
+/** The empty graph keeps the first action clear without zero-valued statistics. */
+export function GraphEmptyState() {
+	return (
+		<div className="flex h-full w-full items-center justify-center px-4">
+			<div className="flex flex-col items-center gap-3 text-center text-muted-foreground">
+				<WaypointsIcon className="size-10 opacity-40" strokeWidth={1.25} />
+				<div className="text-lg font-medium text-foreground">Knowledge graph</div>
+				<div className="max-w-sm text-sm">
+					<p>Start a session to begin learning.</p>
+					<p className="mt-1 text-xs">Attach your material with the paperclip or drag and drop.</p>
+				</div>
+			</div>
+		</div>
+	);
+}
+
 /** The detail card's name and statement, as a pure seam for render pins
  *  (the GraphChromeRow pattern). Both are extractor tool arguments, so
  *  they render through ToolContentResponse like other tool content: math
@@ -972,6 +988,7 @@ export function GraphChromeRow({
  *  overrides are what keep the card's own type. */
 const NODE_CARD_TYPE = "[--font-prose:var(--font-ui)] " +
 	"[&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]";
+
 export function NodeCardText({ name, statement }: Pick<GraphNode, "name" | "statement">) {
 	return (
 		<>
@@ -1021,7 +1038,6 @@ export function GraphView({
 	onPracticeSelectionChange,
 	onChainSelectClose,
 	folderFilterSlot,
-	deferEmptyUntilLoaded = false,
 }: {
 	/** Where the folder filter control portals: the home header's top-left
 	 *  chrome, after the sidebar toggle. Absent → no folder filter control. */
@@ -1037,7 +1053,6 @@ export function GraphView({
 	onChainSelectClose?: () => void;
 	/** PERF-3: show a loading state instead of the empty-graph copy until the
 	 *  initial /api/graph read settles (used by Home; SSR pins keep default false). */
-	deferEmptyUntilLoaded?: boolean;
 }) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const interactions = useInteractionLayers();
@@ -1045,7 +1060,7 @@ export function GraphView({
 	const cardRef = useRef<HTMLDivElement | null>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(() => getSwrData<GraphSnapshot>(SWR_KEYS.graph) ?? null);
-	const [graphLoaded, setGraphLoaded] = useState(() => getSwrData<GraphSnapshot>(SWR_KEYS.graph) !== undefined);
+	const [loadFailed, setLoadFailed] = useState(false);
 	const [selected, setSelected] = useState<Selection | null>(null);
 	useEffect(() => {
 		const close = () => {
@@ -1141,6 +1156,7 @@ export function GraphView({
 	// changes (its camera is never reset by either); `posRef` carries the
 	// frozen layout out of the layout effect.
 	const rendererRef = useRef<GraphCanvasRenderer | null>(null);
+	const physicsRendererRef = useRef<GraphCanvasRenderer | null>(null);
 	const posRef = useRef<Map<string, { x: number; y: number }> | null>(null);
 
 	// FOLDER FILTER (approved plan): view only. The shared organization's
@@ -1202,12 +1218,12 @@ export function GraphView({
 			.then((data) => {
 				if (!cancelled) {
 					setSnapshot(data);
-					setGraphLoaded(true);
+					setLoadFailed(false);
 				}
 			})
 			.catch((err) => {
 				console.error("[graph] fetch failed:", err);
-				if (!cancelled) setGraphLoaded(true);
+				if (!cancelled) setLoadFailed(true);
 			});
 		return () => {
 			cancelled = true;
@@ -1422,12 +1438,11 @@ export function GraphView({
 	}, [snapshot]);
 
 	// Construct the renderer once the canvas exists; destroy when it goes
-	// away (the empty-graph or loading placeholder replaces it). Separate
-	// `isLoading` from genuinely empty (`PERF-3`) so navigating to Knowledge
-	// never flashes "Start a session to begin learning." while loading.
-	const isLoading = deferEmptyUntilLoaded && snapshot === null && !graphLoaded;
-	const isEmpty = !isLoading && (snapshot === null || snapshot.nodes.length === 0);
-	const canvasHidden = isLoading || isEmpty;
+	// away (the empty-graph placeholder replaces it). The callbacks are
+	// created once and read through refs, so they never go stale.
+	const isEmpty = snapshot !== null && snapshot.nodes.length === 0;
+	const loading = snapshot === null && !loadFailed;
+	const canvasHidden = snapshot === null || isEmpty;
 	useEffect(() => {
 		if (canvasHidden) return;
 		const canvas = canvasRef.current;
@@ -1533,6 +1548,7 @@ export function GraphView({
 		return () => {
 			chromeObserver.disconnect();
 			rendererRef.current = null;
+			physicsRendererRef.current = null;
 			// Flush a pending camera write so an unmount <250ms after a
 			// move still persists the user's last standpoint.
 			if (cameraTimer && lastCamera) {
@@ -1606,10 +1622,16 @@ export function GraphView({
 
 	// Feed #5 — physics tuning: rebuilds the live sim in place (drag pins
 	// survive; a mid-settle change re-anneals, the honest response). Same
-	// canvasHidden dep as Feed #4 — see there.
+	// canvasHidden dep as Feed #4 — see there. The initial feed to each renderer
+	// applies tuning without moving the layout, even if controls were touched
+	// before an empty/non-empty transition recreated the canvas. Subsequent
+	// user changes re-anneal; saved tuning arriving on load does not.
 	useEffect(() => {
-		// Applying saved controls on phone startup must preserve the positions just framed.
-		rendererRef.current?.setPhysicsTuning(physicsTuning, !usesPhoneGraphLayout() || userTouched.current);
+		const renderer = rendererRef.current;
+		if (!renderer) return;
+		const reheat = physicsRendererRef.current === renderer && userTouched.current;
+		renderer.setPhysicsTuning(physicsTuning, reheat);
+		physicsRendererRef.current = renderer;
 	}, [physicsTuning, canvasHidden]);
 
 	useLayoutEffect(() => {
@@ -1626,20 +1648,15 @@ export function GraphView({
 
 	return (
 		<div className="relative h-full w-full">
-			{isLoading ? (
-				<LoadingIndicator data-testid="graph-loading" size="page" label="Loading knowledge graph…" />
-			) : isEmpty ? (
-				// The empty graph keeps the first action clear without zero-valued statistics.
-				<div className="flex h-full w-full items-center justify-center px-4">
-					<div className="flex flex-col items-center gap-3 text-center text-muted-foreground">
-						<WaypointsIcon className="size-10 opacity-40" strokeWidth={1.25} />
-						<div className="text-lg font-medium text-foreground">Knowledge graph</div>
-						<div className="max-w-sm text-sm">
-							<p>Start a session to begin learning.</p>
-							<p className="mt-1 text-xs">Attach your material with the paperclip or drag and drop.</p>
-						</div>
-					</div>
+			{loading ? (
+				// Not loaded yet: the empty-graph prompt would flash over a graph that has nodes.
+				<LoadingIndicator data-testid="graph-loading" size="page" label="Loading knowledge graph…" aria-busy />
+			) : snapshot === null ? (
+				<div className="flex h-full w-full items-center justify-center px-4 text-center text-sm text-muted-foreground" role="status">
+					Unable to load knowledge graph.
 				</div>
+			) : isEmpty ? (
+				<GraphEmptyState />
 			) : (
 				<div ref={containerRef} className="relative h-full w-full">
 					{/* THE single canvas: every layer (hulls, edges, nodes, both

@@ -535,10 +535,10 @@ describe("BUG-1: inline KaTeX option labels avoid right-edge clipping and vertic
 			/\.lh-prose\s+:not\(\.katex-display,\s*\.lh-nobreak\)\s*>\s*\.katex\s*\{[\s\S]*max-width:\s*calc\(100%\s*\+\s*0\.4em\);[\s\S]*vertical-align:\s*baseline;/,
 			"inline KaTeX rule must keep calc(100% + 0.4em) room and baseline alignment",
 		);
-		const dockSrc = readFileSync(new URL("../components/question-dock.tsx", import.meta.url), "utf8");
-		assert.ok(dockSrc.includes('<span className="min-w-0 flex-1">'), "QuestionDock option label wrapper must expand across the row so inline KaTeX never clips in shrink-to-fit");
-		const answeredSrc = readFileSync(new URL("../components/answered-card.tsx", import.meta.url), "utf8");
-		assert.ok(answeredSrc.includes('data-answered-option-label="" className={cn("min-w-0 flex-1"'), "AnsweredCard option label wrapper must use min-w-0 flex-1");
+		const sharedSrc = readFileSync(new URL("../components/question-option-presentation.tsx", import.meta.url), "utf8");
+		assert.ok(sharedSrc.includes('QC_OPTION_LABEL = "min-w-0 flex-1"'), "Shared option labels must expand across the row so inline KaTeX never clips in shrink-to-fit");
+		assert.ok(sharedSrc.includes('<span className={QC_OPTION_LABEL}>'), "Live option rows must apply the shared wrapping class");
+		assert.ok(sharedSrc.includes('data-answered-option-label="" className={cn(QC_OPTION_LABEL'), "Answered option rows must apply the same wrapping class");
 	});
 });
 
@@ -581,14 +581,7 @@ describe("PERF-1, PERF-3, UX-3: client SWR cache, dedupe, saveData prefetch, Gra
 		}
 	});
 
-	it("PERF-3 & UX-3: GraphView separates loading from empty state and dynamic chat routes ship loading.tsx shells", () => {
-		const graphSrc = readFileSync(new URL("../components/graph-view.tsx", import.meta.url), "utf8");
-		const homeSrc = readFileSync(new URL("../components/home.tsx", import.meta.url), "utf8");
-		assert.ok(graphSrc.includes('data-testid="graph-loading"'), "GraphView must render a dedicated loading state while snapshot is null");
-		assert.ok(graphSrc.includes("const isLoading = deferEmptyUntilLoaded && snapshot === null && !graphLoaded;"), "isLoading must be separated from empty");
-		assert.ok(graphSrc.includes("const isEmpty = !isLoading && (snapshot === null || snapshot.nodes.length === 0);"), "empty state must only render after load settles with 0 nodes");
-		assert.ok(homeSrc.includes("deferEmptyUntilLoaded"), "Home must defer empty graph copy until initial /api/graph load completes");
-
+	it("UX-3: dynamic chat routes ship loading.tsx shells", () => {
 		const newLoadingSrc = readFileSync(new URL("../app/chat/new/loading.tsx", import.meta.url), "utf8");
 		assert.ok(newLoadingSrc.includes("SidebarToggle"), "/chat/new/loading.tsx must render an instant draft shell");
 	});
