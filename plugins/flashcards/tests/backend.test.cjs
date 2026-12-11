@@ -6,7 +6,29 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { activate, pack, estimate } = require('../src/backend.cjs');
-const { defaults } = require('../src/store.cjs');
+const { defaults, openStore } = require('../src/store.cjs');
+
+test('store clears only a retired generation model and keeps review data and thinking', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'flashcards-retired-model-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'flashcards.json');
+  for (const provider of ['codekey', 'tokendos', 'openai-codex']) {
+    const modelOverride = { provider, id: 'fixture' };
+    const state = { version: 1, revision: 3,
+      settings: { ...defaults(), modelOverride, thinkingOverride: 'high' },
+      decks: [{ id: 'deck', propositionIds: ['p1'] }],
+      propositions: { p1: { id: 'p1', version: 2, cues: [{ id: 'cue', question: 'Prompt', answer: 'Answer' }] } },
+      reviews: [{ id: 'review', cueId: 'cue', rating: 'good' }], batches: [{ id: 'batch', status: 'finished' }],
+    };
+    fs.writeFileSync(file, JSON.stringify(state));
+    const retired = provider !== 'openai-codex';
+    const expected = { ...state, revision: retired ? 4 : 3,
+      settings: { ...state.settings, modelOverride: retired ? null : modelOverride } };
+    assert.deepEqual(openStore(directory).get(), expected);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), expected);
+    assert.deepEqual(openStore(directory).get(), expected, 'reopening must not migrate a second time');
+  }
+});
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const node = (id, source = 'source') => ({ id, name: `Fact ${id}`, statement: `Statement ${id}`, provenance: [{ chatId: source }] });
 const graph = (...ids) => ({ propositions: ids.map(id => node(id)), chains: [], sessions: { source: 'Source lesson' }, fileSources: {} });

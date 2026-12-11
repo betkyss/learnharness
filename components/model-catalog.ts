@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
-import { ALL_PROVIDER_KEYS, NATIVE_SUBSCRIPTIONS } from "@/src/core";
+import { AUTH_PROVIDER_KEYS, NATIVE_SUBSCRIPTIONS } from "@/src/core";
 import type { CatalogProvider, ModelCatalogEntry, ModelCatalogHttpRefreshResponse, ModelCatalogHttpResponse } from "@/src/core";
 import { onSettingsSaved } from "@/components/settings-signal";
 import { getSwrData, invalidateSwr, setSwrData, SWR_KEYS } from "@/components/client-swr";
@@ -115,7 +115,7 @@ export function connectedModelEntry(
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
-	...Object.fromEntries(ALL_PROVIDER_KEYS.map(p => [p.id, p.label])),
+	...Object.fromEntries(AUTH_PROVIDER_KEYS.map(p => [p.id, p.label])),
 	...Object.fromEntries(NATIVE_SUBSCRIPTIONS.map(p => [p.logicalId, `${p.label} (subscription)`])),
 	"openai-codex": "ChatGPT",
 	chatgpt: "ChatGPT",

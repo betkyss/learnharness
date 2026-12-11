@@ -31,7 +31,7 @@ import { isModelSpeed, type ModelSpeed } from "./model-speed.ts";
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CacheRetention } from "@earendil-works/pi-ai";
-import { ALL_PROVIDER_KEYS } from "./auth-keys.ts";
+import { AUTH_PROVIDER_KEYS } from "./auth-keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
 import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
@@ -175,7 +175,7 @@ const LEGACY_PROVIDER_KEY_MISSING_TAIL = "key is set — add one in Settings →
 const CLAUDE_CODE_UNAVAILABLE = "Claude Code is unavailable. Enable and set it up in Settings → Providers.";
 const ANTIGRAVITY_UNAVAILABLE = "Antigravity is unavailable. Connect your Google account in Settings → Providers.";
 export function providerKeyMissing(provider: string, slots: ModelSlotName[]): ProviderKeyMissing {
-	const label = ALL_PROVIDER_KEYS.find((p) => p.id === provider)?.label ?? provider;
+	const label = AUTH_PROVIDER_KEYS.find((p) => p.id === provider)?.label ?? provider;
 	const cliMessage = provider === ANTIGRAVITY_PROVIDER ? ANTIGRAVITY_UNAVAILABLE
 		: provider === CLAUDE_CODE_PROVIDER ? CLAUDE_CODE_UNAVAILABLE : undefined;
 	return {

@@ -18,6 +18,11 @@ function atomicWrite(file, content) {
 // Keep retry receipts separate from card text so deletion can be physical.
 function migrate(state) {
   let changed = false;
+  const provider = state.settings.modelOverride?.provider;
+  if (provider === 'codekey' || provider === 'tokendos') {
+    state.settings.modelOverride = null;
+    changed = true;
+  }
   for (const p of Object.values(state.propositions)) {
     for (const cue of p.cues) if (cue.creation) {
       state.creationReceipts ??= [];

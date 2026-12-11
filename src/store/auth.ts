@@ -77,10 +77,24 @@ function readStoredMap(): Record<string, unknown> {
 	return raw as Record<string, unknown>;
 }
 
-/** The ordinary string projection: non-string values drop. */
+const RETIRED_PROVIDER_KEY_NAMES = ["CODEKEY_API_KEY", "TOKENDOS_API_KEY"] as const;
+
+function isRetiredProviderKey(name: string): boolean {
+	return RETIRED_PROVIDER_KEY_NAMES.some(key => key === name);
+}
+
+/** Remove both retired integrations' entries in one strict atomic update. */
+export function removeRetiredProviderKeys(): void {
+	const map = readStoredMap();
+	if (!RETIRED_PROVIDER_KEY_NAMES.some(name => Object.hasOwn(map, name))) return;
+	for (const name of RETIRED_PROVIDER_KEY_NAMES) delete map[name];
+	writeMap(map);
+}
+
+/** The ordinary string projection: non-string and retired values drop. */
 function stringVars(raw: Record<string, unknown>): Record<string, string> {
 	return Object.fromEntries(
-		Object.entries(raw).filter(([name, v]) => name !== CUSTOM_STT_AUTH && typeof v === "string") as [string, string][],
+		Object.entries(raw).filter(([name, v]) => name !== CUSTOM_STT_AUTH && !isRetiredProviderKey(name) && typeof v === "string") as [string, string][],
 	);
 }
 

@@ -144,20 +144,6 @@ export const AUTH_PROVIDER_KEYS: readonly AuthProviderInfo[] = [
 	{ id: "zai-coding-cn", envVar: "ZAI_CODING_CN_API_KEY", label: "Z.AI Coding CN" },
 ] as const;
 
-/** First-party multi-protocol relay providers registered by LearnHarness
- *  on top of pi-ai's built-ins (src/agent/relay-providers.ts). Kept separate
- *  from AUTH_PROVIDER_KEYS so the pi-ai no-drift pin stays exact. */
-export const RELAY_PROVIDER_KEYS: readonly AuthProviderInfo[] = [
-	{ id: "codekey", envVar: "CODEKEY_API_KEY", label: "CodeKey" },
-	{ id: "tokendos", envVar: "TOKENDOS_API_KEY", label: "TokenDos" },
-] as const;
-
-/** Every plain-key model provider (pi-ai built-ins + LearnHarness relays). */
-export const ALL_PROVIDER_KEYS: readonly AuthProviderInfo[] = [
-	...AUTH_PROVIDER_KEYS,
-	...RELAY_PROVIDER_KEYS,
-] as const;
-
 /**
  * THE single custom endpoint's identity: a user-configured OpenAI-compatible
  * server registered into pi-ai at runtime (server/custom-provider.ts). NOT part
@@ -171,21 +157,15 @@ export const CUSTOM_PROVIDER = {
 	label: "Custom endpoint",
 } as const;
 
-/** Every distinct env var a pi-ai built-in model-provider key rides in. */
+/** Every distinct env var a model-provider key rides in (the write side's
+ *  writability check — see isProviderEnvVar below; also drives which
+ *  PRESENT provider vars surface as status rows). */
 export const AUTH_PROVIDER_ENV_VARS: ReadonlySet<string> = new Set(AUTH_PROVIDER_KEYS.flatMap(({ envVar, legacyEnvVar }) =>
 	legacyEnvVar ? [envVar, legacyEnvVar] : [envVar]));
-
-/** Distinct env vars for LearnHarness relay providers (TokenDos, CodeKey). */
-export const RELAY_PROVIDER_ENV_VARS: ReadonlySet<string> = new Set(RELAY_PROVIDER_KEYS.map(({ envVar }) => envVar));
 
 /** Is this env-var name the key of SOME pi-ai model provider? */
 export function isProviderEnvVar(envVar: string): boolean {
 	return AUTH_PROVIDER_ENV_VARS.has(envVar);
-}
-
-/** Is this env-var name the key of a LearnHarness relay provider? */
-export function isRelayProviderEnvVar(envVar: string): boolean {
-	return RELAY_PROVIDER_ENV_VARS.has(envVar);
 }
 
 /** Shape-check result: ok, or a 400-ready message naming the expectation. */
