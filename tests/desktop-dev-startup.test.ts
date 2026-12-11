@@ -116,9 +116,11 @@ function boot() {
 	class FakeWindow extends EventEmitter {
 		webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send() {}, getZoomFactor: () => 1 });
 		loadURL(url: string) { windows.push(url); }
+		getBounds() { return { x: 0, y: 0, width: 1440, height: 900 }; }
 	}
 	const electron = {
 		app, BrowserWindow: FakeWindow, nativeTheme: { themeSource: "system" }, ipcMain: Object.assign(new EventEmitter(), { handle() {} }),
+		screen: Object.assign(new EventEmitter(), { getDisplayMatching: () => ({ bounds: { width: 1512, height: 982 } }) }),
 		Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
 		session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
 	};

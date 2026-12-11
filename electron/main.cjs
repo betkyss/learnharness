@@ -24,7 +24,8 @@
  *     would shadow every settings-page key change until restart.
  */
 
-const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, nativeTheme, screen, session, shell, dialog } = require("electron");
+const { displaySizeProfile, sideThreadFrameStore } = require("./side-thread-frames.cjs");
 const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
@@ -311,14 +312,30 @@ function openExternalLink(target) {
 	log(`external link blocked (scheme ${scheme.slice(0, 40)})`);
 }
 
-/** Security posture (all defaults asserted explicitly; the guards are the
- *  checklist's own recommendations for localhost-app shells):
- *  - deny-by-default permission handler allowing only our loopback origin
- *    (groundwork for the mic/STT milestone — Electron auto-approves by
- *    default, we do not);
- *  - will-navigate pinned to the app origin; window.open always denied —
- *    external links go to the real browser via shell.openExternal, for
- *    http, https and mailto only (openExternalLink). */
+function sideThreadProfile(win) {
+	return displaySizeProfile(screen.getDisplayMatching(win.getBounds()).bounds);
+}
+
+function watchSideThreadProfile(win, store) {
+	let lastProfile = sideThreadProfile(win);
+	const updateProfile = () => {
+		if (win.isDestroyed()) return;
+		const profile = sideThreadProfile(win);
+		if (profile === lastProfile) return;
+		lastProfile = profile;
+		win.webContents.send("lh:side-thread-frame:profile", store.read(profile));
+	};
+	win.on("move", updateProfile);
+	win.on("resize", updateProfile);
+	const displayEvents = ["display-added", "display-removed", "display-metrics-changed"];
+	for (const event of displayEvents) screen.on(event, updateProfile);
+	win.once("closed", () => {
+		for (const event of displayEvents) screen.removeListener(event, updateProfile);
+	});
+}
+
+/** Security posture: permissions default to deny, navigation stays on the
+ * app origin, and supported external links open in the system browser. */
 function createWindow(url, beforeLoad) {
 	const win = new BrowserWindow({
 		width: 1440,
@@ -708,8 +725,8 @@ async function main() {
 
 	// Dev mode: point at a running `next dev` server (LH_DEV_URL) — no
 	// spawn, no packaging, full HMR. Packaged mode prefers a deterministic
-	// localhost port so renderer localStorage (side-thread placement, sidebar
-	// state, cached tails) persists across restarts, falling back to an
+	// localhost port so renderer localStorage (sidebar state, cached tails)
+	// persists across restarts, falling back to an
 	// ephemeral port only when occupied.
 	const devUrl = process.env.LH_DEV_URL;
 	const url = devUrl ?? `http://127.0.0.1:${await resolveDesktopPort({ preferredPort: parsePreferredDesktopPort(process.env) })}`;
@@ -825,6 +842,19 @@ async function main() {
 		checkForUpdates({ manual: true });
 	});
 
+	const frameStore = sideThreadFrameStore(app.getPath("userData"), error => log(`side-thread frames: ${error.message}`));
+	const frameWindow = event => {
+		const win = BrowserWindow.fromWebContents(event.sender);
+		return trustedAppWindows.has(win) && trustedSender(event, new URL(url).origin, BrowserWindow) ? win : null;
+	};
+	ipcMain.handle("lh:side-thread-frame:get", (event, legacyFrame) => {
+		const win = frameWindow(event);
+		return win ? frameStore.read(sideThreadProfile(win), legacyFrame) : null;
+	});
+	ipcMain.on("lh:side-thread-frame:save", (event, profile, frame) => {
+		if (frameWindow(event)) frameStore.save(profile, frame);
+	});
+
 	// Sidebar-at-narrow-window (owner, 2026-09-17): the renderer auto-closes
 	// the sidebar below SIDEBAR_AUTOCLOSE (928px); opening it again at that
 	// width asks the window to widen instead — the layout never has to
@@ -848,11 +878,13 @@ async function main() {
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);
 	});
-	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url); };
+	const watchFrame = win => watchSideThreadProfile(win, frameStore);
+	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url, watchFrame); };
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) reopenWindow();
 	});
 	createWindow(url, firstWindow => {
+		watchFrame(firstWindow);
 		const fromFirstWindow = event => !firstWindow.isDestroyed() && event.sender === firstWindow.webContents &&
 			trustedSender(event, new URL(url).origin, BrowserWindow);
 		let messages;

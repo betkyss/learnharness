@@ -60,6 +60,7 @@ function fixture({ packaged = true, updaterMissing = false, platform = "darwin",
 		focused = false;
 		constructor() { super(); windows.push(this); }
 		loadURL() { this.webContents.loading = true; }
+		getBounds() { return { x: 0, y: 0, width: 1440, height: 900 }; }
 		isMinimized() { return this.minimized; }
 		restore() { this.minimized = false; }
 		focus() { this.focused = true; }
@@ -85,6 +86,7 @@ function fixture({ packaged = true, updaterMissing = false, platform = "darwin",
 		Menu: { buildFromTemplate: (value: typeof menu) => value, setApplicationMenu: (value: typeof menu) => { menu = value; } },
 		ipcMain: { on: (channel: string, fn: (event: unknown) => void) => listeners.set(channel, fn), handle: (channel: string, fn: (event: unknown) => unknown) => handles.set(channel, fn) },
 		nativeTheme: { shouldUseDarkColors: true, themeSource: "system", on() {} },
+		screen: Object.assign(new EventEmitter(), { getDisplayMatching: () => ({ bounds: { width: 1512, height: 982 } }) }),
 		session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
 	};
 	const context = createContext({

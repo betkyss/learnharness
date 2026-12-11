@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { preloadCachedTranscript, SessionPending } from "./session-pending";
 import { CHAT_REVEAL_FALLBACK_MS, isRouteContentReadyForReveal } from "./chat-open-transition";
 import { clampScrollTop, readSidebarScrollTop, writeSidebarScrollTop } from "./sidebar-scroll-persistence";
+import type { SideThreadFrameBridge } from "./side-thread-float";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
@@ -104,6 +105,7 @@ declare global {
 			/** The zoom truth (owner round 7): subscribes to "lh:zoom" pushes; returns unsubscribe. */
 			onZoom?: (cb: (factor: number) => void) => () => void;
 			getZoom?: () => Promise<number>;
+			sideThreadFrames?: SideThreadFrameBridge;
 			/** Observational update events and a snapshot for late subscribers. */
 			onUpdateStatus?: (cb: (status: UpdateState) => void) => () => void;
 			getUpdateState?: () => Promise<UpdateState>;

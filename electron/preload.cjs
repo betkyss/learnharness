@@ -92,6 +92,15 @@ contextBridge.exposeInMainWorld("lh", {
 		return () => ipcRenderer.removeListener("lh:zoom", listener);
 	},
 	getZoom: () => ipcRenderer.invoke("lh:zoom:get"),
+	sideThreadFrames: {
+		get: (legacyFrame) => ipcRenderer.invoke("lh:side-thread-frame:get", legacyFrame),
+		save: (profile, frame) => ipcRenderer.send("lh:side-thread-frame:save", profile, frame),
+		onProfile: (cb) => {
+			const listener = (_event, snapshot) => cb(snapshot);
+			ipcRenderer.on("lh:side-thread-frame:profile", listener);
+			return () => ipcRenderer.removeListener("lh:side-thread-frame:profile", listener);
+		},
+	},
 	onUpdateStatus: (cb) => {
 		const listener = (_event, status) => cb(status);
 		ipcRenderer.on("lh:update-status", listener);
