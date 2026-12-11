@@ -1268,6 +1268,72 @@ body {
 	baseline-source: first;
 	white-space: nowrap;
 }
+/* Phone prose, including touch landscape. An overflowing inline-block in
+ * WebKit aligns its bottom edge, not its text: use a baseline-aligned flex
+ * scroller for math (and ungrouped code). Do not alter KaTeX's inner boxes,
+ * display math, code blocks, or the sizes of ordinary prose/strong/em. */
+@media (width < 768px), (pointer: coarse) and (height < 768px) {
+	html:not(.lh-electron) :is(.lh-prose, .lh-reasoning-markdown) {
+		& [data-streamdown="inline-code"] {
+			display: inline-flex;
+			align-items: baseline;
+			vertical-align: baseline;
+			font-size: 0.96em;
+			line-height: 1.15;
+			padding-block: 0;
+		}
+		& .lh-nobreak:has([data-streamdown="inline-code"]):not(:has(.katex)) {
+			/* The group's own inline lines keep punctuation after the last
+			 * glyph of wrapped code, not beside the first line of a flex item. */
+			display: inline-block;
+			overflow: visible;
+			vertical-align: baseline;
+			line-height: inherit;
+
+			& [data-streamdown="inline-code"] {
+				display: inline;
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+				box-decoration-break: clone;
+				-webkit-box-decoration-break: clone;
+			}
+		}
+		& :not(.katex-display, .lh-nobreak) > .katex,
+		& .lh-nobreak:has(.katex) {
+			display: inline-flex;
+			align-items: baseline;
+			vertical-align: baseline;
+			white-space: nowrap;
+			overflow-x: auto;
+			overflow-y: hidden;
+			padding: 0.5em 0.2em;
+			margin: -0.5em -0.2em;
+			max-width: calc(100% + 0.4em);
+		}
+		& :not(.katex-display) > .katex {
+			/* Optical sizes: JetBrains Mono has a tall x-height, while
+			 * KaTeX italic needs a larger em to match a lowercase word. */
+			font-size: 1.15em;
+		}
+		& .lh-nobreak:has(.katex) .katex {
+			padding: 0;
+			margin: 0;
+			max-width: none;
+			overflow: visible;
+		}
+	}
+	/* The teaser clips as a unit and measures each formula's true height;
+	 * scroller padding would make even a single variable look too tall. */
+	html:not(.lh-electron) [data-question-preview] .lh-prose {
+		& [data-streamdown="inline-code"] { display: inline; }
+		& :not(.katex-display) > .katex {
+			padding: 0;
+			margin: 0;
+			max-width: none;
+			overflow: visible;
+		}
+	}
+}
 @media (max-width: 767px) {
  .dock-hide {
   right: 1rem;
