@@ -1,11 +1,12 @@
 // DeployService: commit-pinned merge -> push -> ad-hoc LearnHarness.app build -> MacBook SSH deploy, plus a
 // non-blocking zero-token reachability monitor for tickets waiting in pending_deploy.
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { UPSTREAM_TICKET_PREFIX, type DeployTargetStatus, type KanbanSettings, type Ticket } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
+import { redactSecret } from "../durable/relay-probe.ts";
 import type { Bus } from "./bus.ts";
 import type { SettingsStore } from "./settings.ts";
 import { TicketError, type TicketStore } from "./tickets.ts";
@@ -50,6 +51,24 @@ interface PersistedDeployState {
   lastDeployedCommit: string | null;
   lastDeployedAt: number | null;
   lastError: string | null;
+  retry: { commit: string; failures: number } | null;
+}
+
+const AUTOMATIC_FAILURE_LIMIT = 2;
+const deployRepairId = (commit: string) => `deploy-repair-${commit.slice(0, 32)}`;
+
+export function deployDiagnostic(
+  failure: { stdout?: string; stderr?: string; message?: string; signal?: string | null },
+  env: NodeJS.ProcessEnv,
+): string {
+  const secrets = Object.entries(env)
+    .filter(([name]) => /(?:_KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS)(?:_|$)/i.test(name))
+    .map(([, value]) => value);
+  const clean = (value: string) => redactSecret(stripVTControlCharacters(value), secrets).trim();
+  const output = clean([failure.stderr, failure.stdout].filter(Boolean).join("\n"));
+  const errors = output.split(/\r?\n/).filter((line) => /\b(?:error\s+(?:TS\d+|code)\b|error\s*[:\[]|npm error\b|failed to compile\b)/i.test(line));
+  const detail = errors.length ? errors.join("\n").slice(0, 1600) : (output || clean(failure.message ?? "Command failed.")).slice(-1600);
+  return failure.signal ? `Stopped by ${failure.signal}.\n${detail}` : detail;
 }
 
 const DEFAULT_EXECUTOR: DeployExecutor = {
@@ -96,9 +115,8 @@ const DEFAULT_EXECUTOR: DeployExecutor = {
       try {
         await execFileAsync(cmd, args, { cwd: rootDir, env, timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024 });
       } catch (err) {
-        const e = err as { stderr?: string; stdout?: string; message?: string };
-        const detail = (e.stderr || e.stdout || e.message || `${cmd} failed`).trim();
-        throw new TicketError(`Build step "${cmd} ${args.join(" ")}" failed:\n${detail.slice(-1600)}`);
+        const detail = deployDiagnostic(err as Parameters<typeof deployDiagnostic>[0], env);
+        throw new TicketError(`Build step "${cmd} ${args.join(" ")}" failed:\n${detail}`);
       }
     }
     const appPath = join(rootDir, "dist", "mac-arm64", "LearnHarness.app");
@@ -125,12 +143,12 @@ const DEFAULT_EXECUTOR: DeployExecutor = {
       });
       return { status: "ok", output: (stdout || stderr || "Deployed to MacBook.").trim() };
     } catch (err) {
-      const e = err as { code?: number | string; stderr?: string; stdout?: string; message?: string };
-      const detail = (e.stderr || e.stdout || e.message || "deploy.sh failed").trim();
+      const e = err as Parameters<typeof deployDiagnostic>[0] & { code?: number | string };
+      const detail = deployDiagnostic(e, env);
       if (e.code === 75 || /MACBOOK_OFFLINE/i.test(detail)) {
         return { status: "offline", error: `MacBook (${cfg.sshHost}) is offline or unreachable over SSH.` };
       }
-      return { status: "failed", error: detail.slice(-1200) };
+      return { status: "failed", error: detail };
     }
   },
 };
@@ -152,6 +170,7 @@ export class DeployService {
     lastDeployedCommit: null,
     lastDeployedAt: null,
     lastError: null,
+    retry: null,
   };
   private timer?: ReturnType<typeof setTimeout>;
   private stopped = false;
@@ -189,6 +208,7 @@ export class DeployService {
         lastDeployedCommit: typeof raw.lastDeployedCommit === "string" ? raw.lastDeployedCommit : null,
         lastDeployedAt: typeof raw.lastDeployedAt === "number" ? raw.lastDeployedAt : null,
         lastError: typeof raw.lastError === "string" ? raw.lastError : null,
+        retry: typeof raw.retry?.commit === "string" && Number.isSafeInteger(raw.retry.failures) ? raw.retry : null,
       };
     } catch {
       // Ignore corrupt cache file; fresh state will overwrite it.
@@ -197,7 +217,9 @@ export class DeployService {
 
   private saveState(): void {
     try {
-      writeFileSync(this.stateFile, JSON.stringify(this.persisted, null, 2) + "\n");
+      const temporary = this.stateFile + ".tmp";
+      writeFileSync(temporary, JSON.stringify(this.persisted, null, 2) + "\n", { mode: 0o600 });
+      renameSync(temporary, this.stateFile);
     } catch {
       // Non-fatal.
     }
@@ -365,6 +387,7 @@ export class DeployService {
         this.persisted.lastDeployedCommit = merged.mergedCommit;
         this.persisted.lastDeployedAt = Date.now();
         this.persisted.lastError = null;
+        this.persisted.retry = null;
         this.saveState();
         const toClose = [ticket.id, ...this.tickets.pendingDeploy().map((t) => t.id)];
         const closed = this.tickets.markDeployed(
@@ -403,7 +426,39 @@ export class DeployService {
     }
   }
 
-  async deployPending(options: { forceRebuild?: boolean } = {}): Promise<PendingDeployOutcome> {
+  private recordPendingFailure(
+    commit: string,
+    pending: readonly { id: string }[],
+    stage: "Build" | "Deploy",
+    error: string,
+    automatic: boolean,
+  ): void {
+    this.persisted.lastError = error;
+    for (const ticket of pending) this.tickets.update(ticket.id, { deployError: `${stage} failed: ${error}` });
+    if (automatic) {
+      const previous = this.persisted.retry;
+      const failures = (previous?.commit === commit ? previous.failures : 0) + 1;
+      this.persisted.retry = { commit, failures };
+      const id = deployRepairId(commit);
+      if (failures >= AUTOMATIC_FAILURE_LIMIT && !this.tickets.get(id)) {
+        this.tickets.create({
+          id,
+          title: `Investigate LearnHarness deploy failure (${commit.slice(0, 9)})`,
+          priority: "high",
+          description: [
+            `${stage} failed for \`${commit}\` after ${failures} automatic attempts. Waiting tickets: ${pending.map((t) => t.id).join(", ")}.`,
+            "Diagnose the failure and reproduce it locally in this ticket's worktree where possible. Verify the fix with the applicable build and smoke checks, then request commit-pinned Approve for code changes. If the failure requires a host or credentials change, ask the engineer with the evidence.",
+            "Automatic retries for this commit are paused. An explicit deploy retry or a new merged commit can resume deployment.",
+            "Latest diagnostic\n\n" + error.split("\n").map((line) => "    " + line).join("\n"),
+          ].join("\n\n"),
+        });
+        for (const ticket of pending) this.tickets.addNote(ticket.id, `Automatic retries paused for ${commit.slice(0, 9)}. See ${id}.`, "system");
+      }
+    }
+    this.saveState();
+  }
+
+  async deployPending(options: { forceRebuild?: boolean; automatic?: boolean } = {}): Promise<PendingDeployOutcome> {
     if (this.deploying) throw new TicketError("Another merge or deploy is already running. Wait for it to finish.");
     const cfg = this.settings.get().kanban;
     const pending = this.tickets.pendingDeploy();
@@ -426,18 +481,22 @@ export class DeployService {
       }
 
       const head = await this.executor.gitHead(this.rootDir);
+      const repairId = deployRepairId(head);
+      if (options.automatic && this.tickets.get(repairId)) {
+        return { status: "noop", commit: head, deployedTicketIds: [], pendingCount: pending.length, message: `Automatic retries are paused for ${head.slice(0, 9)}. See ${repairId}.` };
+      }
       const appPath = join(this.rootDir, "dist", "mac-arm64", "LearnHarness.app");
       const needsBuild = options.forceRebuild || this.persisted.lastBuiltCommit !== head || !existsSync(appPath);
       if (needsBuild) {
+        this.persisted.lastBuiltCommit = null;
+        this.saveState();
         try {
           await this.executor.build(this.rootDir);
           this.persisted.lastBuiltCommit = head;
           this.saveState();
         } catch (err) {
           const msg = (err as Error).message;
-          this.persisted.lastError = msg;
-          this.saveState();
-          for (const t of pending) this.tickets.update(t.id, { deployError: `Build failed: ${msg}` });
+          this.recordPendingFailure(head, pending, "Build", msg, options.automatic === true);
           return { status: "failed", commit: head, deployedTicketIds: [], pendingCount: pending.length, message: msg };
         }
       }
@@ -449,12 +508,16 @@ export class DeployService {
         this.persisted.lastDeployedCommit = head;
         this.persisted.lastDeployedAt = Date.now();
         this.persisted.lastError = null;
+        this.persisted.retry = null;
         this.saveState();
         const closed = this.tickets.markDeployed(
           pending.map((t) => t.id),
           head,
           `Auto-deployed LearnHarness.app (${head.slice(0, 9)}) to ${cfg.sshHost}.`,
         );
+        if (this.tickets.get(repairId)?.status === "queue") {
+          this.tickets.markDeployed([repairId], head, `Deployment of ${head.slice(0, 9)} succeeded on retry.`);
+        }
         return {
           status: "deployed",
           commit: head,
@@ -469,10 +532,12 @@ export class DeployService {
       if (res.status === "offline") {
         this.reachable = false;
         this.checkedAt = Date.now();
+        this.persisted.lastError = res.error;
+        this.saveState();
+        for (const t of pending) this.tickets.update(t.id, { deployError: res.error });
+      } else {
+        this.recordPendingFailure(head, pending, "Deploy", res.error, options.automatic === true);
       }
-      this.persisted.lastError = res.error;
-      this.saveState();
-      for (const t of pending) this.tickets.update(t.id, { deployError: res.error });
       return {
         status: res.status === "offline" ? "offline" : "failed",
         commit: head,

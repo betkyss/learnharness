@@ -43,6 +43,24 @@ test("plugin setup refuses missing lockfiles before starting any installs", () =
 	});
 });
 
+test("the build refreshes SDKs on every run without reinstalling unchanged plugin dependencies", () => {
+	fixture((root, plugin) => {
+		plugin("a-types", true); plugin("b-javascript"); plugin("z-types", true);
+		const calls: { args: string[]; cwd: string }[] = [];
+		const run = (args: string[], cwd: string) => { calls.push({ args, cwd }); };
+		setupPlugins(root, { run, sdkOnly: true });
+		setupPlugins(root, { run, sdkOnly: true });
+		const expected = ["a-types", "z-types"].map(id => ({
+			args: ["run", "sdk"],
+			cwd: path.join(root, "plugins", id),
+		}));
+		assert.deepEqual(calls, [...expected, ...expected]);
+	});
+	const pkg = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8"));
+	assert.equal(pkg.scripts["plugins:refresh-sdk"], "node scripts/setup-plugins.mjs --sdk-only");
+	assert.match(pkg.scripts.build, /^npm run plugins:refresh-sdk && /);
+});
+
 test("plugin setup stops at a failed SDK generation rather than installing that or later packages", () => {
 	fixture((root, plugin) => {
 		plugin("a-types", true); plugin("z-later");

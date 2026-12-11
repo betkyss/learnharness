@@ -13,7 +13,7 @@ function runNpm(args, cwd) {
 	if (result.status !== 0) throw new Error(`${path.basename(cwd)}: npm ${args.join(" ")} failed (${result.signal ?? result.status})`);
 }
 
-export function setupPlugins(root, { run = runNpm } = {}) {
+export function setupPlugins(root, { run = runNpm, sdkOnly = false } = {}) {
 	const source = path.join(root, "plugins");
 	const packages = readdirSync(source, { withFileTypes: true })
 		.filter(entry => entry.isDirectory())
@@ -25,13 +25,15 @@ export function setupPlugins(root, { run = runNpm } = {}) {
 			return { directory, manifest: JSON.parse(readFileSync(path.join(directory, "package.json"), "utf8")) };
 		});
 	for (const { directory, manifest } of packages) {
+		const hasSdk = typeof manifest.scripts?.sdk === "string";
+		if (sdkOnly && !hasSdk) continue;
 		console.log(`[plugin-setup] ${path.basename(directory)}`);
-		if (typeof manifest.scripts?.sdk === "string") run(["run", "sdk"], directory);
-		run(["ci"], directory);
+		if (hasSdk) run(["run", "sdk"], directory);
+		if (!sdkOnly) run(["ci"], directory);
 	}
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	try { setupPlugins(path.resolve(import.meta.dirname, "..")); }
+	try { setupPlugins(path.resolve(import.meta.dirname, ".."), { sdkOnly: process.argv.includes("--sdk-only") }); }
 	catch (error) { console.error("[plugin-setup]", error); process.exitCode = 1; }
 }

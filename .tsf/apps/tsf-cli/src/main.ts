@@ -73,7 +73,7 @@ const HELP = `tsf: operate this Tiny Software Factory
 
   cron list                              cron prompts and cron jobs, apart
   cron add --name <n> --schedule "<cron>" (--prompt "<text>" | --job <job id>) [--id <id>] [--off]
-  cron update <id> [--name] [--schedule] [--prompt] [--on|--off]
+  cron update <id> [--name] [--schedule] [--prompt | --job <job id>] [--on|--off]
   cron run <id> [--wait 120] | cron rm <id>
 
   tickets                                list Kanban tickets
@@ -562,9 +562,16 @@ async function main() {
       }
       if (!id) fail(`Usage: tsf cron ${sub} <id>`);
       if (sub === "update") {
+        const prompt = str(flags.prompt);
         const job = await api.call<CronJob>("cronUpdate", {
           params: { id },
-          body: { name: str(flags.name), schedule: str(flags.schedule), prompt: str(flags.prompt), enabled: flags.on ? true : flags.off ? false : undefined },
+          body: {
+            name: str(flags.name),
+            schedule: str(flags.schedule),
+            prompt,
+            job: str(flags.job) ?? (prompt === undefined ? undefined : ""),
+            enabled: flags.on ? true : flags.off ? false : undefined,
+          },
         });
         return out(job, () => `Updated ${job.id}: ${job.schedule}, ${job.enabled ? "on" : "off"}.`);
       }

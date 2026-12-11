@@ -253,7 +253,7 @@ export async function openFactory(
       return tickets.actionable().length ? undefined : "the board has no actionable tickets";
     }
     if (job.id === DEPLOY_PENDING_JOB_ID) {
-      if (agent && agent.info().status !== "idle") return "the agent is busy";
+      if (!job.job && agent && agent.info().status !== "idle") return "the agent is busy";
       if (!tickets.pendingDeploy().length) return "no tickets awaiting deploy";
       const st = deploy.status();
       if (st.deploying) return "a deploy is already running";

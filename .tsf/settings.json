@@ -43,7 +43,8 @@
       "id": "deploy-pending",
       "name": "Deploy pending to MacBook",
       "schedule": "*/2 * * * *",
-      "prompt": "## Purpose\n\nDeploy the latest merged `LearnHarness.app` build to MacBook now that it is reachable, and mark all `pending_deploy` tickets as `done`.\n\n## Variables\n\n- `HOST`: macbook\n\n## Instructions\n\n- Only run `kanban_deploy_pending`; do not edit repository code or touch worktrees.\n- If multiple merged tickets are queued in `pending_deploy`, deploy the latest build once to close them all together.\n\n## Workflow\n\n1. Call `kanban_deploy_pending` (`action: \"deploy\"`).\n2. Check the result and ensure every deployed ticket moved to `done` (or stayed in `pending_deploy` with the exact error if deployment failed).\n\n## Definition Of Done\n\n- `kanban_deploy_pending` ran and updated ticket states accurately.\n- Reply in one sentence summarizing what deployed to `HOST` and which tickets closed.",
+      "prompt": "",
+      "job": "deploy-pending",
       "enabled": true
     },
     {
