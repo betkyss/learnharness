@@ -211,7 +211,7 @@ export function Composer({
 	const editorRef = inputRef ?? ownInputRef;
 	const hasMobilePill = Boolean(mobileSessionControl || dictation || onAttachImages);
 	const dictationActive = Boolean(dictation?.active);
-	const layout = useMobileComposerLayout<HTMLFormElement>(value, hasMobilePill && !dictationActive, { desktopStacked: true });
+	const layout = useMobileComposerLayout<HTMLFormElement>(value, hasMobilePill && !dictationActive, { desktopStacked: !dictationActive });
 	return (
 		<div className="flex flex-col">
 			{pendingImages && pendingImages.length > 0 && onRemoveImage && (
@@ -317,7 +317,7 @@ export function Composer({
 					)}
 				/>
 
-				{!hasMobilePill && <AttachFilesButton editorRef={editorRef} />}
+				{!hasMobilePill && <div data-composer-leading="" className="shrink-0"><AttachFilesButton editorRef={editorRef} /></div>}
 
 				<div data-composer-trailing="" className="flex shrink-0 items-end gap-0.5">
 					{hasMobilePill && !dictationActive && mobileSessionControl && (

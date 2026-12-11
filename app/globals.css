@@ -457,6 +457,7 @@ body {
    portrait phones never flash stacked prior to hydration. */
 @media (min-width: 768px) {
 	[data-desktop-composer-layout] {
+		position: relative;
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr) auto;
 		grid-template-areas: "full full full" "leading . trailing";
@@ -473,19 +474,21 @@ body {
 		position: relative;
 		z-index: 1;
 	}
-	[data-desktop-composer-layout] > [data-composer-editor] {
+	[data-desktop-composer-layout] > [data-composer-editor]:is([contenteditable], textarea) {
 		grid-area: full;
 		width: 100%;
 		min-width: 0;
 		padding: 10px 14px 4px;
 		line-height: max(24px, 1.25em);
 		min-height: calc(14px + 1lh);
-		max-height: calc(14px + 8lh);
+		max-height: var(--lh-desktop-editor-max-height, calc(14px + 8lh));
 		overflow-x: hidden;
 		overflow-y: auto;
+		scrollbar-width: var(--lh-desktop-editor-scrollbar, none);
 	}
 }
 .lh-electron [data-desktop-composer-layout] {
+	position: relative;
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr) auto;
 	grid-template-areas: "full full full" "leading . trailing";
@@ -502,16 +505,48 @@ body {
 	position: relative;
 	z-index: 1;
 }
-.lh-electron [data-desktop-composer-layout] > [data-composer-editor] {
+.lh-electron [data-desktop-composer-layout] > [data-composer-editor]:is([contenteditable], textarea) {
 	grid-area: full;
 	width: 100%;
 	min-width: 0;
 	padding: 10px 14px 4px;
 	line-height: max(24px, 1.25em);
 	min-height: calc(14px + 1lh);
-	max-height: calc(14px + 8lh);
+	max-height: var(--lh-desktop-editor-max-height, calc(14px + 8lh));
 	overflow-x: hidden;
 	overflow-y: auto;
+	scrollbar-width: var(--lh-desktop-editor-scrollbar, none);
+}
+
+@media (max-height: 500px) {
+	[data-desktop-composer-layout] { --lh-desktop-editor-max-height: clamp(64px, 26dvh, 128px); }
+}
+
+/* Desktop input-only indicator; the actual editor keeps native scrolling. */
+[data-desktop-composer-layout]::after {
+	content: "";
+	position: absolute;
+	z-index: 2;
+	inset-inline-end: 8px;
+	top: var(--lh-editor-thumb-y, 0px);
+	width: 3px;
+	height: var(--lh-editor-thumb-height, 0px);
+	border-radius: 999px;
+	background: var(--color-muted-foreground);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 140ms ease-out;
+}
+[data-desktop-composer-layout][data-editor-scrolling]::after {
+	opacity: 0.65;
+	transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	[data-desktop-composer-layout]::after { transition: none; }
+}
+@media (forced-colors: active) {
+	[data-desktop-composer-layout] { --lh-desktop-editor-scrollbar: thin; }
+	[data-desktop-composer-layout]::after { display: none; }
 }
 
 /* Thin dark native scrollbar (app-wide): dark thumb, transparent track. */
@@ -1341,7 +1376,7 @@ body {
  [data-home-dock], [data-dock-viewport] + [data-testid="stats-bar"] { padding-bottom: 0; }
  [data-home-dock] { padding-bottom: 8px; }
  [data-home-dock] [contenteditable], [data-testid="composer"] [contenteditable] { min-height: 36px; max-height: 64px; overflow-y: auto; }
- [data-testid="question-dock"] [contenteditable] { min-height: 40px; max-height: none; overflow: visible; }
+ [data-testid="question-dock"] [contenteditable]:not([data-desktop-composer-layout] > *) { min-height: 40px; max-height: none; overflow: visible; }
  .graph-toolbar { top: 8px; left: 56px; right: 8px; }
  .graph-toolbar-row { gap: 4px; }
  .graph-search { flex: 1 1 100%; width: auto; }
@@ -1418,7 +1453,7 @@ html[data-short-viewport="true"] .graph-detail > header { min-height: 32px; padd
 html[data-short-viewport="true"] .graph-detail > div { padding: 8px 12px; }
 html[data-short-viewport="true"] .lh-dock-block,
 html[data-short-viewport="true"] [data-home-dock] { padding-bottom: 8px; }
-html[data-short-viewport="true"] [data-testid="question-dock"] [contenteditable] { min-height: 40px; max-height: none; overflow: visible; }
+html[data-short-viewport="true"] [data-testid="question-dock"] [contenteditable]:not([data-desktop-composer-layout] > *) { min-height: 40px; max-height: none; overflow: visible; }
 /* Lock app frame to the live visualViewport when iOS opens the software keyboard and pans offsetTop,
    preventing the shrunk --vvh container from scrolling above the screen into black body void. */
 html[data-keyboard-open="true"] .lh-app-root {

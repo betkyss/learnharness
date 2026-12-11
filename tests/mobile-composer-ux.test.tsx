@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ModelMenuList } from "../components/settings/model-menu.tsx";
-import { Composer } from "../components/composer.tsx";
+import { ChatSessionComposer, Composer } from "../components/composer.tsx";
 import { InlineDictationIndicator, type Dictation } from "../components/dictation.tsx";
 import {
 	clearOpeningImages,
@@ -23,6 +23,7 @@ import { PluginsContext } from "../components/plugins.tsx";
 import { QuestionDock } from "../components/question-dock.tsx";
 import { PracticeDock } from "../components/practice-dock.tsx";
 import { ReadingThinkingField } from "../components/reading-thinking.tsx";
+import { SideThreadBody } from "../components/side-thread.tsx";
 import { applyVisualViewportToRoot, computeVisualViewportMetrics } from "../components/visual-viewport.tsx";
 import type { ModelCatalogEntry } from "../src/core/index.ts";
 
@@ -379,6 +380,7 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		assert.ok(qIdleHtml.includes('data-testid="question-dock-collapse"'), "expanded QuestionDock must expose Hide collapse button");
 		assert.ok(qIdleHtml.includes('data-testid="question-dictation-toggle"'), "QuestionDock must expose built-in mobile mic button");
 		assert.ok(qIdleHtml.includes('data-mobile-pill="true"') && qIdleHtml.includes("rounded-[24px]") && qIdleHtml.includes("min-h-12"), "QuestionDock thinking field must match unified 48px mobile pill");
+		assert.ok(qIdleHtml.includes("data-desktop-composer-layout"));
 		assert.ok(qIdleHtml.includes('data-mobile-placeholder="Your thinking…"'), "QuestionDock thinking field must use compact mobile placeholder");
 
 		const qRecHtml = renderToStaticMarkup(
@@ -411,6 +413,7 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		);
 		assert.ok(readingIdleHtml.includes('data-testid="reading-dictation-toggle"'), "ReadingThinkingField must expose built-in mobile mic button");
 		assert.ok(readingIdleHtml.includes('data-mobile-pill="true"') && readingIdleHtml.includes("rounded-[24px]") && readingIdleHtml.includes("min-h-12"), "ReadingThinkingField must match unified 48px mobile pill");
+		assert.ok(readingIdleHtml.includes("data-desktop-composer-layout"));
 		assert.ok(readingIdleHtml.includes('data-mobile-placeholder="Thinking while reading…"'), "ReadingThinkingField must use compact mobile placeholder");
 
 		const readingRecHtml = renderToStaticMarkup(
@@ -437,6 +440,7 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		);
 		assert.ok(practiceHtml.includes('data-testid="practice-dock-collapse"'), "PracticeDock must expose Hide collapse button");
 		assert.ok(practiceHtml.includes('data-testid="practice-dictation-toggle"'), "PracticeDock must expose built-in mobile mic button");
+		assert.ok(practiceHtml.includes("data-desktop-composer-layout"));
 		assert.ok(practiceHtml.includes('data-mobile-pill="true"') && practiceHtml.includes("min-h-12"), "PracticeDock thinking field must match unified 48px mobile pill");
 	});
 
@@ -482,7 +486,22 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 		assert.ok(css.includes("[data-desktop-composer-layout]"), "globals.css must style desktop stacked composer layout");
 		assert.ok(css.includes('grid-template-areas: "full full full" "leading . trailing"'), "desktop layout places editor across top and controls below");
-		assert.ok(css.includes("max-height: calc(14px + 8lh)"), "desktop composer editor must cap at 8 lines before scrolling");
+		assert.ok(css.includes("calc(14px + 8lh)"), "desktop composer editor must cap at 8 lines before scrolling");
 		assert.ok(css.includes("max-height: calc(20px + 4lh)"), "mobile expanded composer must keep its 4-line cap intact");
+	});
+
+	it("stacks an active chat without mobile controls and the desktop Side question textarea", () => {
+		const active = renderToStaticMarkup(createElement(ChatSessionComposer, {
+			busy: false, value: "A reply", revision: 1, sendAllowed: true, dictationActive: false,
+			onChange: () => {}, onSend: () => {}, onStop: () => {},
+		}));
+		assert.match(active, /data-desktop-composer-layout/);
+		assert.match(active, /data-composer-leading/);
+		const side = renderToStaticMarkup(createElement(SideThreadBody, {
+			state: { threadId: "t", segmentId: "s", messages: [], answering: false, streamText: "", mode: "panel", anchor: { kind: "composer" } },
+			draft: "A follow-up question", onAsk: async () => true, onStop: () => {}, onExpand: () => {}, onFloat: () => {}, onClose: () => {},
+		}));
+		assert.match(side, /data-desktop-composer-layout/);
+		assert.match(side, /<textarea[^>]*data-composer-editor/);
 	});
 });

@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useRef } from "react";
 import { useMobileViewport } from "./use-narrow-viewport";
+import { useDesktopEditorScroll } from "./desktop-editor-scroll";
 
 export const EXPAND_DURATION_MS = 340;
 export const COLLAPSE_DURATION_MS = 320;
@@ -292,7 +293,8 @@ export function useMobileComposerLayout<T extends HTMLElement>(
 	valueRef.current = value;
 	const isMobile = useMobileViewport();
 	const mobile = isMobile && enabled;
-	const desktopStacked = Boolean(options?.desktopStacked) && enabled && !isMobile;
+	const desktopStacked = Boolean(options?.desktopStacked) && !isMobile;
+	useDesktopEditorScroll(ref, desktopStacked);
 	useLayoutEffect(() => {
 		const row = ref.current;
 		if (!row || !mobile) return;

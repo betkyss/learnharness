@@ -83,7 +83,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	}, [draft]);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const dictationActive = Boolean(dictation?.active);
-	const composerLayout = useMobileComposerLayout<HTMLDivElement>(question, mobileSheet && !dictationActive);
+	const composerLayout = useMobileComposerLayout<HTMLDivElement>(question, mobileSheet && !dictationActive, { desktopStacked: !dictationActive });
 	const composerRef = composerLayout.ref;
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const followAnswer = useRef(true);
