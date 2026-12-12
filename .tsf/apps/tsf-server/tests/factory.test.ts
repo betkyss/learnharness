@@ -815,7 +815,10 @@ test("Codex browser login cancels, device login connects, and warnings follow le
   });
   const params = { provider: "openai-codex" };
   try {
-    await f.api.call("settingsPatch", { body: { models: { stack: [{ grade: "S", ...params, model: "gpt-6.2-sol", thinking: "max" }] } } });
+    const codex = (await f.api.call<AuthState>("authStatus")).providers.find((p) => p.id === params.provider);
+    assert.equal(codex?.models?.[0]?.id, "gpt-6.3-astra");
+    assert.equal(codex?.models?.[0]?.name, "GPT-6.3 Astra");
+    await f.api.call("settingsPatch", { body: { models: { stack: [{ grade: "S", ...params, model: "gpt-6.3-astra", thinking: "xhigh" }] } } });
     assert.match(f.factory.state().warnings.join(" "), /OpenAI Codex is not connected/);
     const browser = await f.api.call<AuthLoginState>("authLogin", { params, body: { method: "browser" } });
     assert.equal(new URL(browser.url!).searchParams.get("code_challenge_method"), "S256");
@@ -830,6 +833,9 @@ test("Codex browser login cancels, device login connects, and warnings follow le
     }
     assert.equal(f.factory.auth.loginState()?.status, "completed", f.factory.auth.loginState()?.error);
     assert.deepEqual(f.factory.state().warnings, []);
+    const agent = await f.factory.agent().conversation.agent(f.factory.durable.ctx);
+    assert.deepEqual(agent.model, { ...params, modelId: "gpt-6.3-astra" });
+    assert.equal(agent.thinkingLevel, "xhigh");
     const create = await imageCreateTool(f.factory).execute({ prompt: "fixture" }, {} as never, f.factory.durable.ctx);
     const edit = await imageEditTool(f.factory).execute({ prompt: "fixture", images: ["unused.png"] }, {} as never, f.factory.durable.ctx);
     for (const result of [create, edit]) {
@@ -914,6 +920,7 @@ test("Codex extra specs carry only their own cost without leaking template tiers
   const template = catalog.models.getModel("openai-codex", "gpt-6.1-sol");
   assert.ok(template && "tiers" in template.cost, "template model carries tiered pricing");
   const expected = {
+    "gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
     "gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
     "gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
     "gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },

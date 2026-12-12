@@ -4,8 +4,11 @@ export async function run(t) {
   const saved = await t.api("GET", "/v1/settings");
   const fails = [];
   try {
+    // Start with subscriptions only. OpenRouter stays visible while any grade uses it.
+    const subscriptions = saved.models.stack.filter((row) => row.provider === "openai-codex" || row.provider === "antigravity");
+    await t.api("PATCH", "/v1/settings", { models: { stack: subscriptions } });
     const p = await t.open({ width: 1440, height: 900 });
-    await p.locator(".page-stage").click({ position: { x: 5, y: 5 } });
+    await p.locator(".ticket-stage").click({ position: { x: 5, y: 5 } });
     await p.keyboard.press("m");
     const toggle = p.getByRole("switch", { name: "Full Model Names" });
     if ((await toggle.getAttribute("aria-checked")) !== "false") fails.push("Full Model Names should start off");
@@ -13,6 +16,10 @@ export async function run(t) {
     const providersText = await p.locator(".provider-list").textContent();
     if (!providersText?.includes("OpenAI Codex") || !providersText?.includes("Google Antigravity")) fails.push("Providers card missing Codex or Antigravity");
     if (/[|·]/.test(providersText ?? "")) fails.push("Providers card uses forbidden separator | or ·");
+    const codex = p.locator(".provider-item", { hasText: "OpenAI Codex" });
+    await codex.getByRole("button", { name: /models/ }).click();
+    if ((await codex.locator(".provider-model-chip").first().textContent()) !== "GPT-6.3 Astra")
+      fails.push("GPT-6.3 Astra should appear first in the Codex subscription list");
     const openrouterRow = p.locator(".provider-row", { hasText: "OpenRouter" });
     if (await openrouterRow.count()) fails.push("Disconnected OpenRouter should not appear in Providers list");
 
@@ -65,6 +72,10 @@ export async function run(t) {
     await renamedRow.getByRole("menuitem", { name: "Delete Renamed Relay" }).click();
     await p.waitForFunction(() => !document.querySelector(".provider-list")?.textContent?.includes("Renamed Relay"));
     await toggle.click();
+    const codexModel = p.getByLabel("Model for S", { exact: true });
+    await codexModel.selectOption({ label: "GPT-6.3 Astra" });
+    await p.locator(".stack-row .real", { hasText: "openai-codex:gpt-6.3-astra" }).waitFor();
+    if (!(await codexModel.locator('option[value="gpt-6.2-astra"]').count())) fails.push("Previous Astra model missing");
     const model = p.getByLabel("Model for A", { exact: true });
     const provider = p.getByLabel("Provider for A", { exact: true });
     if ((await model.inputValue()) !== "gemini-4-hydrogen") fails.push("wrong default for A");

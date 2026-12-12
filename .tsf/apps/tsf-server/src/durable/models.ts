@@ -129,6 +129,13 @@ interface CodexExtraSpec {
 /** Codex models released after pi-ai 1.3.0's static openai-codex table, cloned onto its built-in Codex provider. */
 const CODEX_EXTRA_SPECS: readonly CodexExtraSpec[] = [
   {
+    id: "gpt-6.3-astra",
+    name: "GPT-6.3 Astra",
+    template: "gpt-6-astra",
+    contextWindow: 272_000,
+    cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+  },
+  {
     id: "gpt-6.2-astra",
     name: "GPT-6.2 Astra",
     template: "gpt-6-astra",
@@ -175,6 +182,7 @@ const CODEX_EXTRA_SPECS: readonly CodexExtraSpec[] = [
 ];
 
 const CODEX_PREFERRED_ORDER = [
+  "gpt-6.3-astra",
   "gpt-6.2-astra",
   "gpt-6.2-sol",
   "gpt-6.1-sol",

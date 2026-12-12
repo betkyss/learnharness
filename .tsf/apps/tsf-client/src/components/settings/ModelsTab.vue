@@ -315,6 +315,9 @@ function catalog(provider: ModelProvider) {
   return state.value.providers.find((p) => p.id === provider)?.models ?? [];
 }
 
+const modelOptionLabel = (provider: ModelProvider, model: { id: string; name: string }) =>
+  provider === "openai-codex" ? model.name : model.id;
+
 function modelOptions(row: ModelView) {
   const options = catalog(row.provider);
   return options.some((m) => m.id === row.model) ? options : [{ id: row.model, name: row.model }, ...options];
@@ -639,7 +642,7 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
             <div v-if="expandedId === p.id && (p.models?.length || p.reason)" class="provider-details">
               <div v-if="p.reason" class="faint provider-detail-reason">{{ p.reason }}</div>
               <div v-if="p.models?.length" class="provider-model-chips">
-                <span v-for="m in p.models" :key="m.id" class="provider-model-chip mono">{{ m.id }}</span>
+                <span v-for="m in p.models" :key="m.id" class="provider-model-chip mono" :title="m.id">{{ modelOptionLabel(p.id, m) }}</span>
               </div>
             </div>
             <form v-if="keyEditId === p.id" class="auth-box" @submit.prevent="saveRowKey(p.id)">
@@ -709,7 +712,7 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
                   @keydown.enter="setModel(m.grade)" @blur="setModel(m.grade)" />
                 <select v-else class="select stack-model-input" :value="m.model" :aria-label="`Model for ${m.grade}`"
                   @change="setModel(m.grade, ($event.target as HTMLSelectElement).value)">
-                  <option v-for="option in modelOptions(m)" :key="option.id" :value="option.id">{{ option.id }}</option>
+                  <option v-for="option in modelOptions(m)" :key="option.id" :value="option.id">{{ modelOptionLabel(m.provider, option) }}</option>
                 </select>
               </div>
             </div>
