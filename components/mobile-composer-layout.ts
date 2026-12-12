@@ -336,3 +336,5 @@ export function useMobileComposerLayout<T extends HTMLElement>(
 
 /** The active send affordance on chat, side questions, and answer docks. */
 export const composerSendAccent = "bg-action text-action-foreground hover:opacity-90";
+/** The stop affordance uses the theme's error color and contrasting ink. */
+export const composerStopAccent = "bg-destructive text-destructive-foreground hover:bg-destructive/90";

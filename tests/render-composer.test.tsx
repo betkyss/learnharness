@@ -10,11 +10,12 @@ import React from "react";
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Composer, enterAction } from "../components/composer.tsx";
 
 function render(
-	opts: { busy?: boolean; canSend?: boolean; placeholder?: string; nextProblem?: boolean } = {},
+	opts: { busy?: boolean; canSend?: boolean; placeholder?: string; nextProblem?: boolean; pill?: boolean } = {},
 ) {
 	return renderToStaticMarkup(
 		<Composer
@@ -24,6 +25,7 @@ function render(
 			onSend={() => {}}
 			onStop={() => {}}
 			canSend={opts.canSend ?? true}
+			mobileSessionControl={opts.pill ? <span /> : undefined}
 			{...(opts.placeholder ? { placeholder: opts.placeholder } : {})}
 			{...(opts.nextProblem ? { nextProblem: true, onNext: () => {} } : {})}
 		/>,
@@ -50,6 +52,27 @@ describe("Composer", () => {
 		const idleStop = render({ busy: true, canSend: false });
 		assert.ok(idleStop.includes('aria-label="Stop"'), "empty composer: stop replaces send while streaming");
 	});
+
+	for (const pill of [false, true]) {
+		it(`${pill ? "pill" : "plain"} composer uses the destructive color only for Stop`, () => {
+			function button(busy: boolean, canSend: boolean, label: string) {
+				const html = render({ busy, canSend, pill });
+				const found = parseHTML(html).document.querySelector(`button[aria-label="${label}"]`);
+				assert.ok(found);
+				return found;
+			}
+			const stop = button(true, false, "Stop");
+			const surface = pill ? stop.querySelector("span") : stop;
+			assert.ok(surface);
+			assert.ok(surface.matches(".bg-destructive.text-destructive-foreground"));
+			assert.ok(surface.querySelector("svg.lucide-square"));
+			assert.ok(!stop.hasAttribute("disabled"));
+			for (const [busy, canSend] of [[false, true], [false, false], [true, true]] as const) {
+				const send = button(busy, canSend, "Send");
+				assert.ok(!send.matches(".bg-destructive") && !send.querySelector(".bg-destructive"));
+			}
+		});
+	}
 
 	it("send button uses the configurable control radius", () => {
 		const html = render();
