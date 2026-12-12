@@ -24,15 +24,40 @@ if ! ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 "$SSH_HOST
   exit 75
 fi
 
-# Resolve a space-free persistent staging path on MacBook (avoids openrsync vs GNU rsync space-quoting mismatches).
-REMOTE_HOME="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" 'printf %s "$HOME"')"
-REMOTE_STAGING="$REMOTE_HOME/.cache/learnharness-deploy/LearnHarness.app"
-ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "mkdir -p $(printf '%q' "$REMOTE_STAGING")"
+# Serialize transfers and swaps in this factory account.
+lock="$HOME/Library/Caches/learnharness-deploy/installer.pid"
+mkdir -p "$(dirname "$lock")"
+/usr/bin/shlock -f "$lock" -p "$$" || { echo 'Deployment lock unavailable' >&2; exit 1; }
+transfer=''
+cleanup() {
+  trap '' HUP INT TERM
+  if [ -n "$transfer" ]; then
+    kill -TERM "$transfer" 2>/dev/null || true
+    wait "$transfer" 2>/dev/null || true
+  fi
+  rm -f "$lock"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 
-# Incremental delta sync into persistent staging on MacBook (keeps Electron Framework cached for fast deploys).
-rsync -a --delete --chmod=u+rwX,go+rX \
-  -e "ssh -o BatchMode=yes -o ConnectTimeout=10" \
-  "$APP_SOURCE/" "$SSH_HOST:$REMOTE_STAGING/"
+# Isolate new transfers from legacy receivers and use matching macOS tools.
+REMOTE_HOME="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" 'printf %s "$HOME"')"
+[[ "$REMOTE_HOME" = /* && "$REMOTE_HOME" != / ]] || exit 2
+REMOTE_STAGING="$REMOTE_HOME/.cache/learnharness-deploy/native/LearnHarness.app"
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "mkdir -p $(printf '%q' "$REMOTE_STAGING")"
+echo 'LearnHarness: starting transfer' >&2
+/usr/bin/rsync -aW --rsync-path=/usr/bin/rsync --timeout=90 --delete --chmod=u+rwX,go+rX -e 'ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3' "$APP_SOURCE/" "$SSH_HOST:$REMOTE_STAGING/" &
+transfer=$!
+result=0
+wait "$transfer" || result=$?
+transfer=''
+if [ "$result" -ne 0 ]; then
+  echo "Transfer failed ($result); installed app untouched" >&2
+  exit "$result"
+fi
+echo 'LearnHarness: transfer complete; installing' >&2
 
 # Atomic swap, backup, service restart, health check, auto-rollback, and conditional GUI reopen.
 REMOTE_ARGS="$(printf '%q ' "$REMOTE_APP_PATH" "$REMOTE_BACKUP_DIR" "$REMOTE_SERVICE_LABEL" "$REMOTE_HEALTH_URL" "$REMOTE_STAGING")"
