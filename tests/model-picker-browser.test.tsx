@@ -78,11 +78,12 @@ const trigger = id("mobile-session-settings-trigger");
 const desktopMenu = id("session-model-menu");
 const sheet = id("mobile-session-sheet");
 const search = id("model-search");
+const refresh = id("model-catalog-refresh");
 const shared = id(`model-option-${sharedId}`);
 const wide: Viewport = { width: 1280, height: 800 };
 const phone: Viewport = { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 
-async function openPage(t: TestContext, viewport: Viewport, initial = googleSelection, saveDelayMs = 0): Promise<Page> {
+async function openPage(t: TestContext, viewport: Viewport, initial = googleSelection, saveDelayMs = 0, refreshed?: ModelCatalogResponse): Promise<Page> {
 	const context = await browser.createBrowserContext();
 	t.after(() => context.close());
 	const page = await context.newPage();
@@ -92,6 +93,7 @@ async function openPage(t: TestContext, viewport: Viewport, initial = googleSele
 	await page.setRequestInterception(true);
 
 	let selection = initial;
+	let currentCatalog = catalog;
 	const unexpected: string[] = [];
 	page.on("pageerror", error => unexpected.push(String(error)));
 	page.on("request", async request => {
@@ -103,7 +105,12 @@ async function openPage(t: TestContext, viewport: Viewport, initial = googleSele
 				case "GET /": return request.respond({ contentType: "text/html", body: html });
 				case "GET /picker.js": return request.respond({ contentType: "text/javascript", body: javascript });
 				case "GET /app.css": return request.respond({ contentType: "text/css", body: css });
-				case "GET /api/models": return json(catalog);
+				case "GET /api/models": return json(currentCatalog);
+				case "POST /api/models": {
+					if (!refreshed) break;
+					currentCatalog = refreshed;
+					return json({ outcome: "updated", catalog: currentCatalog });
+				}
 				case "GET /api/settings": return json({ settings });
 				case `GET ${chat}?view=settings`: return json({ settings: selection });
 				case `PUT ${chat}/settings`: {
@@ -277,6 +284,7 @@ describe("session model picker in Chromium", { skip: !browserPath && !process.en
 		await page.keyboard.press("Enter");
 		await expectPressed(page, id("model-provider-groq"));
 		assert.deepEqual(await visibleOptions(page, "model-option-"), [], "A connected provider may have an empty catalog");
+		await page.waitForSelector(`${desktopMenu} section[aria-label="Models"] ${refresh}`, { visible: true });
 
 		await tabTo(page, desktopMenu, id("model-provider-antigravity"));
 		await page.keyboard.press("Enter");
@@ -318,6 +326,37 @@ describe("session model picker in Chromium", { skip: !browserPath && !process.en
 		await expectSave(page, () => page.keyboard.press("Enter"), { model: { provider: "antigravity", id: first }, thinkingLevel: "high" });
 	});
 
+	it("lets Tab and arrows focus Refresh and native Enter refresh only from the action", async t => {
+		const newer = model("google", "gemini-new", "Gemini New", ["low"]);
+		const elsewhere = { ...newer, provider: "antigravity", name: "Antigravity New" };
+		const initial: ChatSettings = { model: antigravityModel, thinkingLevel: "low" };
+		const page = await openPage(t, wide, initial, 0, { ...catalog, models: [...catalog.models, newer, elsewhere] });
+		const posts: string[] = [];
+		page.on("request", request => { if (request.method() === "POST") posts.push(request.url()); });
+		await page.click(trigger);
+		assert.equal(await page.$(refresh), null);
+		await page.click(id("model-provider-google"));
+		await page.waitForSelector(`${search}:focus`, { visible: true });
+		await page.keyboard.type(newer.id);
+		await page.waitForSelector(refresh, { visible: true });
+		await page.keyboard.press("Enter");
+		await page.keyboard.press("Tab");
+		await page.waitForSelector(`${refresh}:focus`);
+		await page.keyboard.press("ArrowUp");
+		await page.waitForSelector(`${search}:focus`);
+		await page.keyboard.press("ArrowDown");
+		await page.waitForSelector(`${refresh}:focus`);
+		assert.deepEqual(posts, []);
+		await page.keyboard.press("Enter");
+		const row = id(`model-option-${newer.id}`);
+		await page.waitForSelector(row, { visible: true });
+		assert.deepEqual(posts, [`${origin}/api/models`]);
+		assert.equal(await page.$eval(search, input => (input as HTMLInputElement).value), newer.id);
+		assert.equal(await page.$(`${search}:focus`) !== null, true);
+		assert.match(await page.$eval(row, button => button.textContent), /Gemini New/);
+		assert.equal(await page.$(refresh), null);
+	});
+
 	it("walks the phone sheet with touch, searches one provider, goes back and restores the saved pair and level after reload", async t => {
 		const page = await openPage(t, phone);
 		const antigravity = id("model-provider-antigravity");
@@ -329,7 +368,13 @@ describe("session model picker in Chromium", { skip: !browserPath && !process.en
 		assert.deepEqual((await visibleOptions(page, "model-provider-")).sort(), ["antigravity", "chatgpt", "google", "groq"]);
 		assert.deepEqual(await bounds(page, sheet), { left: 0, top: 0, right: phone.width, bottom: phone.height });
 
-		await page.waitForSelector(`${id("mobile-session-sheet-close")}:focus`);
+		assert.equal(await page.$(refresh), null, "provider step has no Refresh");
+		await tap(page, id("model-provider-groq"));
+		await expectPhoneStep(page, "models");
+		await page.waitForSelector(`${sheet} ${refresh}`, { visible: true });
+		await tap(page, backToProviders);
+		await expectPhoneStep(page, "providers");
+		assert.equal(await page.$(refresh), null, "returning to providers hides Refresh");
 		await tabTo(page, sheet, antigravity);
 		await page.keyboard.press("Enter");
 		await expectPhoneStep(page, "models");

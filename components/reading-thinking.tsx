@@ -7,6 +7,8 @@ import { InlineDictationIndicator, joinDictation, MobileDictationButton, MobileD
 import { cn } from "@/lib/utils";
 import { composingQuestionKey, pluginQuestionKeySuppressed } from "./plugin-question-keys";
 import { PathInput } from "@/components/path-input";
+import { LearnerImageStrip, useLearnerImageClipboard } from "./learner-image-clipboard";
+import type { ClipboardImageDraft } from "./clipboard-images";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 
@@ -26,6 +28,7 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
  * check, the dock reclaims and this field is plain typing.
  */
 export function ReadingThinkingField({
+	imageDraft,
 	sessionControl,
 	value,
 	revision,
@@ -37,6 +40,7 @@ export function ReadingThinkingField({
 	dictation,
 	onDictationStart,
 }: {
+	imageDraft?: ClipboardImageDraft;
 	sessionControl?: React.ReactNode;
 	value: string;
 	revision: number;
@@ -57,6 +61,7 @@ export function ReadingThinkingField({
 	onDictationStart?: () => void;
 }) {
 	const controller = useOptionalInteractionLayers();
+	const clipboard = useLearnerImageClipboard(Boolean(imageDraft), imageDraft, "readingThinking");
 	const [draft, setDraft] = useState(value);
 	// Appends may arrive back-to-back before React commits. Like Chat's
 	// submit mirror, this ref includes every edit synchronously.
@@ -91,6 +96,7 @@ export function ReadingThinkingField({
 			<div className="sr-only">
 				Thinking while reading
 			</div>
+			{imageDraft && <LearnerImageStrip clipboard={clipboard} />}
 			{dictation && <MobileDictationError dictation={dictation} />}
 			<DockFieldRow value={draft} recording={dictationActive}>
 				{dictationActive && dictation && (
@@ -100,6 +106,7 @@ export function ReadingThinkingField({
 				)}
 				<PathInput
 					ref={inputRef}
+					onPasteImages={imageDraft ? clipboard.onPasteImages : undefined}
 					value={draft}
 					onValueChange={applyDraft}
 					data-composer-editor=""

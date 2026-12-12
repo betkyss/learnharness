@@ -337,6 +337,47 @@ test("settings waits for each slot write and keeps the acknowledged selection wh
 	assert.equal(document.querySelector('[data-testid="slot-model-menu-strong"]'), null);
 });
 
+test("settings model menus end at the options and retain guidance for an empty catalog", async () => {
+	installFetch(); await warm();
+	await render(<><Reader /><AgentSection agent={undefined} models={undefined} graph={undefined} compaction={undefined} onSectionChange={() => true} onModelsChange={() => {}} onCompactionChange={() => true} /></>);
+	for (const slot of ["strong", "cheap", "vision"] as const) {
+		await click(`slot-model-${slot}`);
+		assert.ok(element("model-option-claude-opus-5-5"));
+		assert.ok(element(`slot-model-menu-${slot}`).lastElementChild === element("model-list").closest("[data-lh-model-picker]"), "no trailing footer or divider");
+		await click(`slot-model-${slot}`);
+	}
+	await act(async () => snapshot.refresh());
+	await answer(requests.length - 1, catalog(false));
+	await click("slot-model-strong");
+	assert.match(element("slot-model-menu-strong").textContent ?? "", /Connect a model provider in Providers\./);
+	assert.equal(element("slot-model-menu-strong").querySelector('[data-testid="model-catalog-refresh"]'), null);
+});
+
+for (const chatId of [undefined, "fixture"] as const) test(`${chatId ? "session" : "new-session default"} menus end at the options and retain empty-catalog guidance`, async () => {
+	installFetch();
+	const body = catalog();
+	const strong = body.slots.strong;
+	const requestsOnly = globalThis.fetch;
+	globalThis.fetch = async (input, init) => {
+		if (input === "/api/settings") return Response.json({ settings: { models: { strong } } });
+		if (input === "/api/chats/fixture?view=settings") return Response.json({ settings: strong });
+		return requestsOnly(input, init);
+	};
+	await warm(body);
+	await render(<><Reader /><StatsBar turns={[]} chatId={chatId} /></>);
+	await click("stats-thinking");
+	assert.deepEqual(levels(), ["off", "low✓", "high"]);
+	assert.ok(element("thinking-menu").lastElementChild === element("thinking-option-high"), "no trailing footer or divider");
+	await click("stats-thinking");
+	await click("stats-model");
+	assert.ok(element("model-option-claude-opus-5-5"));
+	assert.ok(element("model-menu").lastElementChild === element("model-list").closest("[data-lh-model-picker]"), "no trailing footer or divider");
+	await act(async () => snapshot.refresh());
+	await answer(requests.length - 1, catalog(false));
+	assert.match(element("model-menu").textContent ?? "", /Connect a model provider in Providers\./);
+	assert.equal(element("model-menu").querySelector('[data-testid="model-catalog-refresh"]'), null);
+});
+
 test("saved completeness follows ordinary repairs and survives temporary connection invalidation", async () => {
 	installFetch(); let state: ReturnType<typeof useModelSetup>;
 	function StateReader() { state = useModelSetup(false); return null; }

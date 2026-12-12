@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, RefreshCw } from "lucide-react";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, subscriptionLabel, type CatalogProvider, type ModelCatalogEntry } from "@/src/core";
-import { formatProviderName } from "@/components/model-catalog";
+import { CATALOG_REFRESH_MESSAGES, formatProviderName, refreshRemoteModelCatalog } from "@/components/model-catalog";
 import { formatTokens } from "@/components/usage-format";
 import { useNarrowViewport } from "@/components/use-narrow-viewport";
 import { SearchMenuList } from "./search-menu-list";
@@ -73,6 +73,15 @@ export function ModelMenuList({ models, providers, effectiveId, effectiveProvide
 	const narrow = useNarrowViewport();
 	const sequential = steps || narrow;
 	const [path, setPath] = useState<{ provider: string; modelId?: string }>();
+	// Keep the request pending even when a new query or provider hides the button.
+	const [refreshState, setRefreshState] = useState<keyof typeof CATALOG_REFRESH_MESSAGES>();
+	const refreshing = refreshState === "pending";
+	async function refresh() {
+		if (refreshing) return;
+		setRefreshState("pending");
+		try { setRefreshState(await refreshRemoteModelCatalog()); }
+		catch { setRefreshState("failed"); }
+	}
 	const providerIds = [...new Set(providers
 		? providers.filter(provider => provider.keyPresent).map(provider => provider.id)
 		: models?.map(model => model.provider))].sort((a, b) => formatProviderName(a).localeCompare(formatProviderName(b)) || a.localeCompare(b));
@@ -109,7 +118,7 @@ export function ModelMenuList({ models, providers, effectiveId, effectiveProvide
 						</button>
 					))}
 					{providerIds.length === 0 && (models ? (
-						<p className="px-2 py-1.5 text-muted-foreground">No connected providers.</p>
+						<p className="px-2 py-1.5 text-muted-foreground">No connected providers. Connect a model provider in Providers.</p>
 					) : (
 						<LoadingIndicator size="compact" label="Loading providers…" />
 					))}
@@ -138,9 +147,9 @@ export function ModelMenuList({ models, providers, effectiveId, effectiveProvide
 				</div>
 			)}
 			{(!sequential || step === "models") && (
-				<section aria-label="Models" data-lh-model-results="" tabIndex={-1} ref={sequential ? panelRef : undefined}
+				<section aria-label="Models" tabIndex={-1} ref={sequential ? panelRef : undefined}
 					className="flex min-h-0 min-w-0 flex-col p-2 outline-none [&_ul]:min-h-0 [&_ul]:overscroll-contain max-md:[&_input]:h-10 max-md:[&_input]:rounded-xl max-md:[&_input]:text-base max-md:[&_li_button]:min-h-11 max-md:[&_li_button]:text-sm">
-					<SearchMenuList
+					{(provider !== undefined || !models) && <SearchMenuList
 						key={provider ?? ""}
 						items={available}
 						itemKey={m => m.id}
@@ -159,8 +168,25 @@ export function ModelMenuList({ models, providers, effectiveId, effectiveProvide
 						placeholder="Search models…"
 						loading="Loading models…"
 						empty="No models match."
+						emptyAction={(buttonRef, focusSearch) => <div className="mt-2 flex flex-col items-center gap-1">
+							<button ref={buttonRef} type="button" data-testid="model-catalog-refresh" aria-label="Refresh model catalog" title="Refresh model catalog" aria-busy={refreshing} disabled={refreshing}
+								onClick={() => { focusSearch(); void refresh(); }}
+								onKeyDown={(event) => {
+									if (event.key !== "ArrowUp") return;
+									event.preventDefault();
+									event.stopPropagation();
+									focusSearch();
+								}}
+								className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent focus-visible:bg-accent disabled:opacity-60">
+								<RefreshCw aria-hidden="true" className={`size-3 ${refreshing ? "animate-spin" : ""}`} />
+								Refresh
+							</button>
+							{refreshState && <span role="status" className={`text-xs ${refreshState === "failed" ? "text-destructive" : ""}`}>{CATALOG_REFRESH_MESSAGES[refreshState]}</span>}
+						</div>}
+						// Only result rows are skipped by the picker Tab loop, not Refresh.
+						wrapList={list => <div className="contents" data-lh-model-results="">{list}</div>}
 						renderItem={m => <ModelRow entry={m} selected={selected(m)} />}
-					/>
+					/>}
 				</section>
 			)}
 			{reasoning && (!sequential || step === "thinking") && (
@@ -179,7 +205,7 @@ export function ModelMenuList({ models, providers, effectiveId, effectiveProvide
 
 /** The level list also appears on its own when a Thinking trigger opens it. */
 export function ThinkingMenuList<T extends string>({
-	levels, effectiveLevel, onPick, disabled, loading = false, empty, footer,
+	levels, effectiveLevel, onPick, disabled, loading = false, empty,
 }: {
 	levels: readonly T[];
 	effectiveLevel: string | undefined;
@@ -187,7 +213,6 @@ export function ThinkingMenuList<T extends string>({
 	disabled?: boolean;
 	loading?: boolean;
 	empty?: string;
-	footer?: string;
 }) {
 	return <>
 		{loading ? (
@@ -201,6 +226,5 @@ export function ThinkingMenuList<T extends string>({
 				{level === effectiveLevel && <span aria-hidden>✓</span>}
 			</button>
 		))}
-		{footer && <div className="mt-1 border-t px-2 pt-1.5 text-xs text-muted-foreground">{footer}</div>}
 	</>;
 }

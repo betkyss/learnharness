@@ -45,8 +45,7 @@ import { useInteractionLayers } from "@/components/interaction-layers";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { populateLevel, supportedThinkingLevel } from "@/components/thinking-default";
 import { RefreshCw } from "lucide-react";
-import { connectedModelEntry, MODEL_CATALOG_LOAD_ERROR, refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
-import type { ModelCatalogRefreshOutcome } from "@/src/core";
+import { CATALOG_REFRESH_MESSAGES, connectedModelEntry, MODEL_CATALOG_LOAD_ERROR, refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { PromptSegmentDialog, type PromptDeleteOutcome, type PromptSaveOutcome } from "./prompt-segment-dialog";
@@ -85,14 +84,6 @@ const SLOT_META: Record<ModelSlotName, { label: string; roster: string }> = {
 /** The owner's final toggleable-tool list (confirm with the user before
  *  changing — the Teacher stream settled this 2026-09-19). */
 export const TOGGLE_TOOLS = ["research", "demo", "visual", "pdf"] as const;
-
-const CATALOG_REFRESH_MESSAGES: Record<ModelCatalogRefreshOutcome | "pending" | "failed", string> = {
-	pending: "Refreshing…",
-	updated: "Model catalog updated.",
-	unchanged: "No catalog changes found.",
-	"no-providers": "No configured providers support catalog refresh.",
-	failed: "Could not refresh. Your current catalog is still available.",
-};
 
 function ModelCatalogRefreshRow() {
 	const [state, setState] = useState<keyof typeof CATALOG_REFRESH_MESSAGES>();
@@ -743,7 +734,6 @@ export function AgentSection({
 												effectiveLevel,
 												onPick: (entry, level) => saveSlot(composeSlotModel(models, slot, entry.provider, entry.id, level), true, true),
 											}}
-											footer={catalog?.length === 0 ? "Connect a model provider in Providers." : undefined}
 										/>
 									</MenuShell>
 								)}

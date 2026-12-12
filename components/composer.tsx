@@ -9,6 +9,7 @@ import { InlineDictationIndicator, MobileDictationButton, MobileDictationError, 
 import { PendingImageStrip, type PendingImage } from "@/components/mobile-image-attachments";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
+import { LearnerImageStrip, type LearnerImageClipboard } from "./learner-image-clipboard";
 import { composerSendAccent, useMobileComposerLayout } from "./mobile-composer-layout";
 
 const noSubscribe = () => () => {};
@@ -72,10 +73,7 @@ export function ChatSessionComposer({
 	dictation,
 	dictationDisabled = false,
 	mobileSessionControl,
-	pendingImages,
-	onAttachImages,
-	onRemoveImage,
-	imageError,
+	clipboard,
 }: {
 	busy: boolean;
 	value: string;
@@ -96,14 +94,12 @@ export function ChatSessionComposer({
 	dictation?: Dictation;
 	dictationDisabled?: boolean;
 	mobileSessionControl?: ReactNode;
-	pendingImages?: readonly PendingImage[];
-	onAttachImages?: (files: FileList) => void;
-	onRemoveImage?: (id: string) => void;
-	imageError?: string | null;
+	/** Only the in-session native composer opts into learner image paste. */
+	clipboard?: LearnerImageClipboard;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
-	const hasImages = (pendingImages?.length ?? 0) > 0;
+	const hasImages = !!clipboard?.images.length;
 	const canSend = sendAllowed && (draft.trim().length > 0 || dictationActive || pendingInput || hasImages);
 	const applyDraft = useCallback((next: string) => {
 		setDraft(next);
@@ -128,10 +124,7 @@ export function ChatSessionComposer({
 			dictation={dictation}
 			dictationDisabled={dictationDisabled}
 			mobileSessionControl={mobileSessionControl}
-			pendingImages={pendingImages}
-			onAttachImages={onAttachImages}
-			onRemoveImage={onRemoveImage}
-			imageError={imageError}
+			clipboard={clipboard}
 		/>
 	);
 }
@@ -159,6 +152,7 @@ export function Composer({
 	onAttachImages,
 	onRemoveImage,
 	imageError,
+	clipboard,
 }: {
 	busy: boolean;
 	value: string;
@@ -197,6 +191,8 @@ export function Composer({
 	onAttachImages?: (files: FileList) => void;
 	onRemoveImage?: (id: string) => void;
 	imageError?: string | null;
+	/** Only the in-session native composer opts into learner image paste. */
+	clipboard?: LearnerImageClipboard;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const electronDesktop = useIsElectronDesktop();
@@ -209,15 +205,17 @@ export function Composer({
 	};
 	const ownInputRef = useRef<HTMLDivElement>(null);
 	const editorRef = inputRef ?? ownInputRef;
-	const hasMobilePill = Boolean(mobileSessionControl || dictation || onAttachImages);
+	const attachImages = clipboard?.addPicked ?? onAttachImages;
+	const hasMobilePill = Boolean(mobileSessionControl || dictation || attachImages);
 	const dictationActive = Boolean(dictation?.active);
 	const layout = useMobileComposerLayout<HTMLFormElement>(value, hasMobilePill && !dictationActive, { desktopStacked: !dictationActive });
 	return (
 		<div className="flex flex-col">
-			{pendingImages && pendingImages.length > 0 && onRemoveImage && (
+			{clipboard && <LearnerImageStrip clipboard={clipboard} />}
+			{!clipboard && pendingImages && pendingImages.length > 0 && onRemoveImage && (
 				<PendingImageStrip images={pendingImages} onRemove={onRemoveImage} />
 			)}
-			{imageError && (
+			{!clipboard && imageError && (
 				<p role="alert" data-testid="composer-image-error" className="px-3 pt-1.5 text-xs text-destructive">
 					{imageError}
 				</p>
@@ -240,7 +238,7 @@ export function Composer({
 				{/* Attachments stay on the leading edge. */}
 				{hasMobilePill && !dictationActive && (
 					<div data-composer-leading="" className="shrink-0">
-						{!electronDesktop && onAttachImages ? (
+						{!electronDesktop && attachImages ? (
 							<>
 								<input
 									ref={mobileImageInputRef}
@@ -251,7 +249,7 @@ export function Composer({
 									data-testid="mobile-attach-image-input"
 									onChange={(e) => {
 										if (e.currentTarget.files && e.currentTarget.files.length > 0) {
-											onAttachImages(e.currentTarget.files);
+											void attachImages(e.currentTarget.files);
 										}
 										e.currentTarget.value = "";
 									}}
@@ -283,6 +281,7 @@ export function Composer({
 					ref={editorRef}
 					value={value}
 					onValueChange={onChange}
+					onPasteImages={clipboard?.onPasteImages}
 					defaultDropTarget={defaultDropTarget}
 					fileInsertion={fileInsertion}
 					data-mobile-placeholder={hasMobilePill ? mobilePlaceholder : undefined}

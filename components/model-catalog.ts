@@ -2,7 +2,7 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 import { AUTH_PROVIDER_KEYS, NATIVE_SUBSCRIPTIONS } from "@/src/core";
-import type { CatalogProvider, ModelCatalogEntry, ModelCatalogHttpRefreshResponse, ModelCatalogHttpResponse } from "@/src/core";
+import type { CatalogProvider, ModelCatalogEntry, ModelCatalogHttpRefreshResponse, ModelCatalogHttpResponse, ModelCatalogRefreshOutcome } from "@/src/core";
 import { onSettingsSaved } from "@/components/settings-signal";
 import { getSwrData, invalidateSwr, setSwrData, SWR_KEYS } from "@/components/client-swr";
 
@@ -16,6 +16,7 @@ let catalogError = false;
 let catalogInflight: Promise<void> | undefined;
 let catalogGeneration = 0;
 let stopCatalogSignals: (() => void) | undefined;
+let remoteRefreshes = 0;
 const catalogReaders = new Set<() => void>();
 const publishCatalog = () => { for (const reader of catalogReaders) reader(); };
 
@@ -45,44 +46,76 @@ function fetchCatalog(revalidate = false): void {
 		.catch(() => {
 			if (generation === catalogGeneration) { catalogError = true; publishCatalog(); }
 		})
-		.finally(() => { if (generation === catalogGeneration) catalogInflight = undefined; });
+		.finally(() => {
+			if (generation !== catalogGeneration) return;
+			catalogInflight = undefined;
+			syncCatalogSignals();
+		});
+	syncCatalogSignals();
 }
 
-/** Explicit settings action, separate from ordinary reads/rereads. */
+/** Status copy for the explicit pi.dev refresh, shared by the Agent
+ *  settings row and the model menu's no-match state. */
+export const CATALOG_REFRESH_MESSAGES: Record<ModelCatalogRefreshOutcome | "pending" | "failed", string> = {
+	pending: "Refreshing…",
+	updated: "Model catalog updated.",
+	unchanged: "No catalog changes found.",
+	"no-providers": "No configured providers support catalog refresh.",
+	failed: "Could not refresh. Your current catalog is still available.",
+};
+
+/** Explicit user action (Agent settings row or the model menu's no-match
+ *  state), separate from ordinary reads/rereads. */
 export async function refreshRemoteModelCatalog() {
 	const generation = catalogGeneration;
-	const response = await fetch("/api/models", { method: "POST" });
-	if (!response.ok) throw new Error("Model catalog refresh failed");
-	const { outcome, catalog } = await response.json() as ModelCatalogHttpRefreshResponse;
-	if (generation === catalogGeneration) {
-		catalogGeneration++;
-		catalogInflight = undefined;
-		catalogCache = catalog;
-		catalogError = false;
-		setSwrData(SWR_KEYS.models, catalog, { persist: true });
-		publishCatalog();
-	} else {
-		// A settings/connection change superseded this response. Re-read the
-		// local catalog instead of reviving a stale selection or connection.
-		fetchCatalog(true);
+	remoteRefreshes++;
+	syncCatalogSignals();
+	try {
+		const response = await fetch("/api/models", { method: "POST" });
+		if (!response.ok) throw new Error("Model catalog refresh failed");
+		const { outcome, catalog } = await response.json() as ModelCatalogHttpRefreshResponse;
+		if (generation === catalogGeneration) {
+			catalogGeneration++;
+			catalogInflight = undefined;
+			catalogCache = catalog;
+			catalogError = false;
+			setSwrData(SWR_KEYS.models, catalog, { persist: true });
+			publishCatalog();
+		} else {
+			// A settings/connection change superseded this response. Re-read the
+			// local catalog instead of reviving a stale selection or connection.
+			fetchCatalog(true);
+		}
+		return outcome;
+	} finally {
+		remoteRefreshes--;
+		syncCatalogSignals();
 	}
-	return outcome;
 }
 
-function subscribeCatalog(read: () => void) {
-	const first = catalogReaders.size === 0;
-	catalogReaders.add(read);
-	if (first) {
-		stopCatalogSignals = onSettingsSaved((section) => {
+function syncCatalogSignals() {
+	// Requests can publish to shared SWR after the initiating menu closes.
+	// Keep invalidation active while a refresh or its reconciliation GET is in flight.
+	if (catalogReaders.size || catalogInflight || remoteRefreshes) {
+		stopCatalogSignals ??= onSettingsSaved((section) => {
 			if (section === "keys" || section === "claudeCode") {
 				catalogGeneration++; catalogInflight = undefined; catalogCache = undefined;
 				invalidateSwr(SWR_KEYS.models);
 				fetchCatalog();
 			} else if (section === "models") fetchCatalog(true);
 		});
-		fetchCatalog(true);
-	} else fetchCatalog();
-	return () => { catalogReaders.delete(read); if (!catalogReaders.size) { stopCatalogSignals?.(); stopCatalogSignals = undefined; } };
+	} else {
+		stopCatalogSignals?.();
+		stopCatalogSignals = undefined;
+	}
+}
+
+function subscribeCatalog(read: () => void) {
+	const first = catalogReaders.size === 0;
+	catalogReaders.add(read);
+	syncCatalogSignals();
+	fetchCatalog(first);
+	return () => { catalogReaders.delete(read); syncCatalogSignals(); };
 }
 
 type CatalogSnapshot = { catalog: ModelCatalogHttpResponse | undefined; failed: boolean };
