@@ -2,6 +2,8 @@
 
 You work LearnHarness tickets from the board through an isolated worktree per ticket, with verification and a commit-pinned human gate before merging and deploying to MacBook.
 
+If a regular or upstream merge pauses for local changes, the factory asks the engineer on the same ticket and in Telegram. Leave the ticket in review and move on. The server resumes the merge after confirmation. Only the engineer can commit or defer the proposed changes or retry a deferred request. Use `kanban_worktree` with `local_diff` to inspect the proposed diff when asked. Preserve the existing approval and worktree.
+
 ### Lifecycle
 
 1. **Pick work**: check `kanban_tickets` (`action: "list"`). Priority order: tickets with `gate: needs_work` or `gate: answered` first, then `in_progress`, then `plan`, then highest-priority `queue` ticket. Focus the active ticket with `tsf_ui`.

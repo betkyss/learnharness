@@ -53,6 +53,8 @@ export const ROUTES = {
   ticketProofDelete: { method: "DELETE", path: "/v1/tickets/:id/proofs/:proofId" },
   ticketAnswer: { method: "POST", path: "/v1/tickets/:id/answer" },
   ticketMerge: { method: "POST", path: "/v1/tickets/:id/merge" },
+  ticketLocalDiff: { method: "GET", path: "/v1/tickets/:id/local-commit/:key" },
+  ticketLocalCommit: { method: "POST", path: "/v1/tickets/:id/local-commit/:key" },
 
   deployStatus: { method: "GET", path: "/v1/deploy/status" },
   deployRun: { method: "POST", path: "/v1/deploy/run" },

@@ -82,6 +82,32 @@ export interface TicketGate {
   note?: string;
 }
 
+/** The separately approved checkout snapshot. Its diff is read from the pinned Git trees on demand. */
+export interface LocalCommitRequest {
+  key: string;
+  status: "pending" | "deferred" | "committed" | "failed";
+  branch: string;
+  pushOnMerge: boolean;
+  base: string;
+  indexTree: string;
+  tree: string;
+  ticketCommit: string;
+  upstreamCommit?: string;
+  files: string[];
+  summary: string;
+  message: string;
+  committed?: string;
+  error?: string;
+}
+
+export function localCommitNextStep(request: LocalCommitRequest): string {
+  return request.pushOnMerge
+    ? "После слияния TSF отправит оба коммита в удалённый репозиторий и запустит деплой."
+    : "После коммита TSF продолжит слияние и деплой.";
+}
+
+export type LocalCommitDecision = "commit" | "defer" | "retry";
+
 /** Compact ticket summary carried in every FactoryState frame. */
 export interface TicketMeta {
   id: string;
@@ -95,6 +121,7 @@ export interface TicketMeta {
   branch?: string;
   gateStatus?: GateStatus;
   gateKind?: TicketGateKind;
+  localCommitStatus?: LocalCommitRequest["status"];
   mergedCommit?: string;
   deployedCommit?: string;
   hasDeployError?: boolean;
@@ -110,6 +137,7 @@ export interface Ticket extends TicketMeta {
   proofs: TicketProof[];
   worktree?: string;
   gate?: TicketGate;
+  localCommit?: LocalCommitRequest;
   deployError?: string;
 }
 
@@ -166,7 +194,8 @@ export const isTicketPriority = (v: unknown): v is TicketPriority =>
   typeof v === "string" && (TICKET_PRIORITIES as readonly string[]).includes(v);
 
 /** Whether the board cron job should wake the agent for this ticket. */
-export function isActionableTicket(t: Pick<TicketMeta, "status" | "gateStatus">): boolean {
+export function isActionableTicket(t: Pick<TicketMeta, "status" | "gateStatus" | "localCommitStatus">): boolean {
+  if (t.localCommitStatus) return false;
   if (t.status === "queue" || t.status === "plan" || t.status === "in_progress") return true;
   if (t.status === "review" && (t.gateStatus === "needs_work" || t.gateStatus === "answered")) return true;
   return false;

@@ -4,7 +4,7 @@ import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { createWorktree, removeWorktree, worktreeDiff, worktreeStatus } from "../../../src/factory/worktree.ts";
 
-const ACTIONS = ["create", "status", "diff", "cleanup"] as const;
+const ACTIONS = ["create", "status", "diff", "local_diff", "cleanup"] as const;
 
 export function worktreeTool(deps: FactoryDeps) {
   return defineAppTool({
@@ -12,7 +12,7 @@ export function worktreeTool(deps: FactoryDeps) {
     description:
       "Manage a ticket's isolated git worktree under .worktrees/<ticket-id> on branch tsf/<ticket-id>. Always create a worktree before editing code.",
     parameters: Type.Object({
-      action: StringEnum(ACTIONS, { description: "create, status, diff or cleanup." }),
+      action: StringEnum(ACTIONS, { description: "create, status, diff, local_diff (read the proposed main checkout commit), or cleanup." }),
       ticket_id: Type.String({ description: "Ticket id (kebab-case)." }),
       force: Type.Optional(Type.Boolean({ description: "cleanup: force removal even if unmerged." })),
     }),
@@ -40,6 +40,10 @@ export function worktreeTool(deps: FactoryDeps) {
         if (args.action === "diff") {
           const { stat, diff } = await worktreeDiff(root, base, ticket.id);
           return toolText([stat || "(no committed diff vs base branch)", diff ? `\n${diff}` : ""].join(""));
+        }
+        if (args.action === "local_diff") {
+          if (!ticket.localCommit) return toolError("This ticket has no local commit proposal.");
+          return toolText(await deps.deploy.localDiff(ticket.id, ticket.localCommit.key));
         }
         await removeWorktree(root, ticket.id, args.force === true);
         deps.tickets.update(ticket.id, { worktree: null, branch: null });

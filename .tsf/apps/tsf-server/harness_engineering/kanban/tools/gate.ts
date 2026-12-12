@@ -148,6 +148,7 @@ export function upstreamAutoDeployTool(deps: FactoryDeps) {
           upstreamCommit: args.upstream_commit,
           summary: args.summary,
         });
+        if (res.status === "blocked") return toolText(res.message);
         deps.ui({
           action: "toast",
           text: res.status === "deployed" ? `Upstream synced and deployed (${args.ticket_id})` : `Upstream merged, waiting for MacBook (${args.ticket_id})`,
@@ -173,6 +174,7 @@ export function mergeDeployTool(deps: FactoryDeps) {
     execute: async (args) => {
       try {
         const res = await deps.deploy.mergeAndDeploy(args.ticket_id);
+        if (res.status === "blocked") return toolText(res.message);
         deps.ui({
           action: "toast",
           text: res.status === "deployed" ? `Deployed ${args.ticket_id} to MacBook` : `Merged ${args.ticket_id}, waiting for MacBook`,

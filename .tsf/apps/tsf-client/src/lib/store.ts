@@ -20,6 +20,7 @@ import {
   type Frame,
   type GateDecision,
   type JobRunInfo,
+  type LocalCommitDecision,
   type ModelProvider,
   type Preference,
   type PreferenceLoad,
@@ -150,7 +151,7 @@ export const pulses = reactive({ list: 0, page: 0, agent: 0 } as Record<Panel, n
 /** The list's shape: tickets, folders and pages with their titles, states and order. */
 const treeShape = (s: FactoryState) =>
   JSON.stringify([
-    s.tickets.map((t) => [t.id, t.title, t.status, t.priority, t.position, t.gateStatus, t.planDone, t.planTotal, t.proofCount]),
+    s.tickets.map((t) => [t.id, t.title, t.status, t.priority, t.position, t.gateStatus, t.localCommitStatus, t.planDone, t.planTotal, t.proofCount]),
     s.folders.map((f) => [f.id, f.title, f.parent, f.position]),
     s.pages.map((p) => [p.id, p.title, p.folder, p.position]),
   ]);
@@ -576,6 +577,7 @@ function cacheTicket(t: Ticket) {
       ...(t.branch ? { branch: t.branch } : {}),
       ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
       ...(t.gateKind ? { gateKind: t.gateKind } : {}),
+      ...(t.localCommitStatus ? { localCommitStatus: t.localCommitStatus } : {}),
       ...(t.mergedCommit ? { mergedCommit: t.mergedCommit } : {}),
       ...(t.deployedCommit ? { deployedCommit: t.deployedCommit } : {}),
       ...(t.hasDeployError ? { hasDeployError: true } : {}),
@@ -664,6 +666,14 @@ export const mergeDeployTicket = (id: string) =>
       timeoutMs: 600_000,
     }),
   );
+
+export const localCommitDiff = (id: string, key: string) =>
+  attempt(() => api.call<{ diff: string }>("ticketLocalDiff", { params: { id, key } }));
+
+export const answerLocalCommit = (id: string, key: string, decision: LocalCommitDecision) =>
+  attempt(() => api.call<{ status: string; message: string }>("ticketLocalCommit", {
+    params: { id, key }, body: { decision }, timeoutMs: 600_000,
+  }));
 
 export const probeDeployTarget = () =>
   attempt(() => api.call<DeployTargetStatus>("deployStatus", { query: { probe: "1" }, timeoutMs: 15_000 }));

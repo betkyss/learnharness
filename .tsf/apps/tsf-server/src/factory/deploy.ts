@@ -4,13 +4,14 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify, stripVTControlCharacters } from "node:util";
-import { UPSTREAM_TICKET_PREFIX, type DeployTargetStatus, type KanbanSettings, type Ticket } from "@tsf/shared";
+import { UPSTREAM_TICKET_PREFIX, type DeployTargetStatus, type KanbanSettings, type LocalCommitDecision, type LocalCommitRequest, type Ticket } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
 import { redactSecret } from "../durable/relay-probe.ts";
 import type { Bus } from "./bus.ts";
 import type { SettingsStore } from "./settings.ts";
 import { TicketError, type TicketStore } from "./tickets.ts";
-import { git, gitHead, mergePinnedCommit, worktreeStatus, type MergePinnedOptions, type MergePinnedResult, type WorktreeInfo } from "./worktree.ts";
+import { localCommitDiff, prepareLocalCommit } from "./local-commit.ts";
+import { LocalChangesError, git, gitHead, mergePinnedCommit, verifyMergeSource, worktreeStatus, type MergePinnedOptions, type MergePinnedResult, type WorktreeInfo } from "./worktree.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,14 +30,18 @@ export interface DeployExecutor {
   isAncestor?(rootDir: string, ancestor: string, descendant: string): Promise<boolean>;
 }
 
-export interface MergeDeployOutcome {
+function blocked(message: string) {
+  return { status: "blocked" as const, message, deployedTicketIds: [] };
+}
+
+export type MergeDeployOutcome = ReturnType<typeof blocked> | {
   status: "deployed" | "pending_deploy";
   mergedCommit: string;
   pushed: boolean;
   pushError?: string;
   deployedTicketIds: string[];
   message: string;
-}
+};
 
 export interface PendingDeployOutcome {
   status: "noop" | "offline" | "deployed" | "failed";
@@ -298,6 +303,8 @@ export class DeployService {
     if (!ticket.gate || ticket.gate.status !== "approved") {
       throw new TicketError(`Ticket "${ticketId}" does not have an approved human gate yet.`);
     }
+    if (ticket.mergedCommit) throw new TicketError("This ticket is already merged.");
+    if (ticket.localCommit) return blocked("Слияние приостановлено. Решение о локальных правках доступно в тикете.");
     const cfg = this.settings.get().kanban;
     return this.runMergeBuildDeploy(ticket, ticket.gate.commit, cfg);
   }
@@ -316,10 +323,20 @@ export class DeployService {
     }
     const ticket = this.tickets.get(ticketId);
     if (!ticket) throw new TicketError(`No ticket "${ticketId}".`);
-    if (ticket.status === "done") throw new TicketError(`Ticket "${ticketId}" is already done.`);
+    if (ticket.status === "done" || ticket.mergedCommit) throw new TicketError(`Ticket "${ticketId}" is already done.`);
+    if (ticket.localCommit) return blocked("Обновление приостановлено. Решение о локальных правках доступно в тикете.");
+    if (ticket.gate?.status === "pending") throw new TicketError("Waiting for the engineer's answer.");
     const upstreamCommit = opts.upstreamCommit?.trim();
+    const head = await this.verifiedUpstreamHead(ticket, upstreamCommit);
+    if (opts.summary?.trim()) {
+      this.tickets.addNote(ticket.id, `Upstream auto-deploy (${upstreamCommit.slice(0, 9)}): ${opts.summary.trim()}`, "agent");
+    }
+    return this.runMergeBuildDeploy(ticket, head, this.settings.get().kanban, upstreamCommit);
+  }
+
+  private async verifiedUpstreamHead(ticket: Ticket, upstreamCommit: string): Promise<string> {
     if (!upstreamCommit || !/^[0-9a-f]{7,40}$/i.test(upstreamCommit)) {
-      throw new TicketError(`Invalid upstream commit SHA "${opts.upstreamCommit ?? ""}".`);
+      throw new TicketError(`Invalid upstream commit SHA "${upstreamCommit ?? ""}".`);
     }
 
     const wtInfo = await (this.executor.worktreeStatus ?? worktreeStatus)(this.rootDir, ticket.id);
@@ -336,25 +353,102 @@ export class DeployService {
         `Branch ${wtInfo.branch} (${wtInfo.head.slice(0, 9)}) does not contain upstream commit ${upstreamCommit.slice(0, 9)}. Merge upstream inside the worktree first.`,
       );
     }
-    if (opts.summary?.trim()) {
-      this.tickets.addNote(ticket.id, `Upstream auto-deploy (${upstreamCommit.slice(0, 9)}): ${opts.summary.trim()}`, "agent");
-    }
-    const cfg = this.settings.get().kanban;
-    return this.runMergeBuildDeploy(ticket, wtInfo.head, cfg);
+    return wtInfo.head;
   }
 
-  private async runMergeBuildDeploy(ticket: Ticket, expectedCommit: string, cfg: KanbanSettings): Promise<MergeDeployOutcome> {
+  private requestedCommit(id: string, key: string): LocalCommitRequest {
+    const ticket = this.tickets.get(id);
+    const request = ticket?.localCommit;
+    if (!ticket || ticket.status !== "review" || ticket.mergedCommit || !request || request.key !== key) {
+      throw new TicketError("Запрос уже закрыт или обновлён.");
+    }
+    return request;
+  }
+
+  async localDiff(id: string, key: string): Promise<string> {
+    return localCommitDiff(this.rootDir, this.requestedCommit(id, key));
+  }
+
+  /** Human-only. Neither the files nor the commit message come from the caller. */
+  async answerLocalCommit(id: string, key: string, decision: LocalCommitDecision): Promise<MergeDeployOutcome> {
+    if (this.deploying) throw new TicketError("Another merge or deploy is already running. Wait for it to finish.");
+    const request = this.requestedCommit(id, key);
+    const pending = request.status === "pending";
+    if (pending === (decision === "retry")) throw new TicketError("Запрос уже закрыт или обновлён.");
+    if (decision === "defer") {
+      const message = "Слияние отложено. Повторите его в карточке тикета.";
+      this.tickets.setLocalCommit(id, { ...request, status: "deferred" }, message);
+      return blocked(message);
+    }
+    const ticket = this.tickets.get(id)!;
+    return this.runMergeBuildDeploy(ticket, request.ticketCommit, this.settings.get().kanban, request.upstreamCommit, decision);
+  }
+
+  private async resumeLocalCommit(ticket: Ticket, opts: MergePinnedOptions, decision: "commit" | "retry") {
+    const request = ticket.localCommit!;
+    if (request.branch !== opts.baseBranch) throw new TicketError("Базовая ветка изменилась. Проверьте тикет заново.");
+    if (request.upstreamCommit) {
+      const head = await this.verifiedUpstreamHead(ticket, request.upstreamCommit);
+      if (head !== request.ticketCommit) throw new TicketError("Версия upstream-тикета изменилась. Повторите проверку.");
+    } else if (ticket.gate?.status !== "approved" || ticket.gate.commit !== request.ticketCommit) {
+      throw new TicketError("Требуется новое одобрение слияния.");
+    }
+    await verifyMergeSource(this.rootDir, opts);
+    if (decision === "retry") return;
+    const result = await prepareLocalCommit(this.rootDir, opts, request.upstreamCommit, {
+      request,
+      assertCurrent: () => this.requestedCommit(ticket.id, request.key),
+    });
+    if ("request" in result) {
+      const message = "Правки изменились. Проверьте обновлённое предложение.";
+      this.tickets.setLocalCommit(ticket.id, result.request, message);
+      return blocked(message);
+    }
+    this.tickets.setLocalCommit(ticket.id, { ...request, status: "committed", committed: result.commit },
+      `Создан локальный коммит ${result.commit.slice(0, 9)} — ${request.message}.`);
+  }
+
+  private async runMergeBuildDeploy(
+    ticket: Ticket,
+    expectedCommit: string,
+    cfg: KanbanSettings,
+    upstreamCommit?: string,
+    decision?: "commit" | "retry",
+  ): Promise<MergeDeployOutcome> {
+    if (this.deploying) throw new TicketError("Another merge or deploy is already running. Wait for it to finish.");
     this.deploying = true;
     this.bus.changed();
     try {
-      const merged = await this.executor.merge(this.rootDir, {
+      const opts: MergePinnedOptions = {
         baseBranch: cfg.baseBranch,
         remote: cfg.remote,
         pushOnMerge: cfg.pushOnMerge,
         ticketId: ticket.id,
         ticketTitle: ticket.title,
         expectedCommit,
-      });
+      };
+      let merged: MergePinnedResult;
+      try {
+        if (decision) {
+          const paused = await this.resumeLocalCommit(ticket, opts, decision);
+          if (paused) return paused;
+        }
+        merged = await this.executor.merge(this.rootDir, opts);
+      } catch (error) {
+        if (error instanceof LocalChangesError) {
+          const result = await prepareLocalCommit(this.rootDir, opts, upstreamCommit);
+          if ("request" in result) {
+            this.tickets.setLocalCommit(ticket.id, result.request);
+            return blocked("Слияние приостановлено. Подтвердите коммит локальных правок в тикете или Telegram.");
+          }
+        }
+        const current = this.tickets.get(ticket.id)?.localCommit;
+        if (current && current.key === ticket.localCommit?.key) {
+          const message = (error as Error).message;
+          this.tickets.setLocalCommit(ticket.id, { ...current, status: "failed", error: message }, message);
+        }
+        throw error;
+      }
 
       this.tickets.update(ticket.id, { mergedCommit: merged.mergedCommit, worktree: null, branch: null });
       if (merged.pushError) {

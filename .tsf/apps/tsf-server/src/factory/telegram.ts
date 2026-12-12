@@ -7,7 +7,9 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   TICKET_STATUSES,
   formatGateQuestions,
+  localCommitNextStep,
   type DeployTargetStatus,
+  type LocalCommitRequest,
   type Ticket,
   type TicketMeta,
   type TicketPriority,
@@ -273,8 +275,22 @@ function ago(ts: number): string {
   return `${Math.floor(hours / 24)} д`;
 }
 
-function gateLabelForList(t: Pick<TicketMeta, "status" | "gateStatus" | "gateKind">): string {
+function localCommitNotice(ticket: Ticket, request: LocalCommitRequest) {
+  const text = [
+    `Слияние заблокировано — ${ticket.title}`, ticket.id, "", request.summary,
+    ...request.files.map((path) => path.replace(/[\x00-\x1f]/g, " ")),
+    "", `Коммит в ${request.branch}`, request.message, "", localCommitNextStep(request),
+  ].join("\n");
+  const buttons = [
+    [{ text: "Закоммитить и продолжить", data: `lc:${ticket.id}:${request.key}` }],
+    [{ text: "Отложить", data: `ld:${ticket.id}:${request.key}` }],
+  ];
+  return { text, buttons };
+}
+
+function gateLabelForList(t: Pick<TicketMeta, "status" | "gateStatus" | "gateKind" | "localCommitStatus">): string {
   if (t.status === "done" || t.status === "pending_deploy") return "";
+  if (t.localCommitStatus) return t.localCommitStatus === "pending" ? " (локальные правки)" : " (слияние приостановлено)";
   if (t.gateStatus === "pending") return t.gateKind === "question" ? " (нужны ответы)" : " (нужен апрув)";
   if (t.gateStatus === "answered" || (t.gateKind === "question" && t.gateStatus === "needs_work")) return " (ответы отправлены)";
   if (t.gateStatus === "needs_work") return " (правки)";
@@ -293,6 +309,7 @@ export class TelegramService {
   private readonly gates: TelegramGateStore;
   private readonly unsubscribeTickets: () => void;
   private gateWork = Promise.resolve();
+  private readonly localDecisions = new Set<Promise<void>>();
   private stopped = false;
   private client?: TelegramApi;
   private offset = 0;
@@ -314,6 +331,7 @@ export class TelegramService {
     this.offsetFile = join(opts.dataDir, "telegram-offset.json");
     this.gates = new TelegramGateStore(opts.db);
     this.unsubscribeTickets = opts.bus.onFrame((frame) => {
+      if (frame.type === "ticket") this.registerLocalRequest(frame.ticket);
       if (frame.type === "ticket" || frame.type === "ticket.deleted") void this.reconcileGateMessages();
     });
     this.loadOffset();
@@ -335,7 +353,18 @@ export class TelegramService {
   }
 
   async settle(): Promise<void> {
+    await Promise.all(this.localDecisions);
     await this.gateWork;
+  }
+
+  private registerLocalRequest(ticket: Ticket): void {
+    const request = ticket.localCommit;
+    if (request?.status !== "pending") return;
+    const chatId = this.notifyTarget();
+    if (!chatId) return;
+    const ref = { chatId, ticketId: ticket.id, key: request.key };
+    this.gates.ensure(ref);
+    if (this.gates.request(ref)?.refreshAt === null) this.gates.refreshAt(ref, Date.now());
   }
 
   /** One batch of updates, handled in order. Tests drive the bot with this; so does the loop. */
@@ -378,7 +407,7 @@ export class TelegramService {
       if (this.stopped || target === undefined || !api) return;
       for (const ref of this.gates.requests()) {
         try {
-          const pending = this.pendingGate(ref);
+          const pending = this.pendingNotice(ref);
           const refresh = ref.chatId === target && ref.refreshAt !== null && ref.refreshAt <= now;
           if (pending && !refresh) continue;
 
@@ -387,15 +416,11 @@ export class TelegramService {
             this.gates.forgetMessage(msg.chatId, msg.messageId);
           }
 
-          const ticket = this.pendingGate(ref);
-          if (!ticket) {
+          const notice = this.pendingNotice(ref);
+          if (!notice) {
             this.gates.forgetRequest(ref);
           } else if (refresh) {
-            const awaiting = this.gates.awaiting(ref.chatId);
-            const text = awaiting?.key === ref.key && awaiting.ticketId === ref.ticketId
-              ? this.gateInputText(ticket)
-              : this.gateNoticeText(ticket);
-            const sentAt = await this.sendGateText(ref, text, this.gateButtons(ticket));
+            const sentAt = await this.sendGateText(ref, notice.text, notice.buttons);
             this.gates.refreshAt(ref, sentAt + GATE_REFRESH_MS);
           }
         } catch (error) {
@@ -407,6 +432,19 @@ export class TelegramService {
       this.log.warn("telegram.gate_sync_failed", { error: this.redact(String((error as Error)?.message ?? error)) });
     });
     return this.gateWork;
+  }
+
+  private pendingNotice(ref: TelegramGateRef) {
+    const current = this.tickets.get(ref.ticketId);
+    const request = current?.localCommit;
+    if (current && request?.status === "pending" && request.key === ref.key) return localCommitNotice(current, request);
+    const ticket = this.pendingGate(ref);
+    if (!ticket) return;
+    const awaiting = this.gates.awaiting(ref.chatId);
+    const text = awaiting?.key === ref.key && awaiting.ticketId === ref.ticketId
+      ? this.gateInputText(ticket)
+      : this.gateNoticeText(ticket);
+    return { text, buttons: this.gateButtons(ticket) };
   }
 
   private pendingGate(ref: TelegramGateRef): (Ticket & { gate: NonNullable<Ticket["gate"]> }) | undefined {
@@ -552,6 +590,9 @@ export class TelegramService {
       return;
     }
     if (on && !this.controller) {
+      for (const meta of this.tickets.list()) {
+        if (meta.localCommitStatus === "pending") this.registerLocalRequest(this.tickets.get(meta.id)!);
+      }
       const controller = new AbortController();
       this.controller = controller;
       this.log.info("telegram.started", {});
@@ -889,6 +930,28 @@ export class TelegramService {
       return this.createFromWizard(chatId, first, cb.id);
     }
 
+    if (kind === "lc" || kind === "ld") {
+      const request = first && this.tickets.get(first)?.localCommit;
+      if (chatId !== owner || !request || request.status !== "pending" || request.key !== second) {
+        return this.answer(cb.id, "Запрос уже закрыт или обновлён");
+      }
+      await this.safely(() => this.answer(cb.id));
+      // Keep polling while the build runs. The deploy service serializes web and Telegram decisions.
+      const work = this.safely(async () => {
+        try {
+          const result = await this.deploy.answerLocalCommit(first, second, kind === "lc" ? "commit" : "defer");
+          if (result.status !== "blocked" || this.tickets.get(first)?.localCommit?.status !== "pending") {
+            await this.send(chatId, result.message);
+          }
+        } catch (error) {
+          await this.send(chatId, `Слияние приостановлено. ${this.redact((error as Error).message).slice(0, 1000)}`);
+        }
+      });
+      this.localDecisions.add(work);
+      void work.finally(() => this.localDecisions.delete(work));
+      return;
+    }
+
     if (kind === "ga" || kind === "gn" || kind === "gq" || kind === "gc" || kind === "gate") {
       return this.onGateCallback(cb, chatId, kind, first, second);
     }
@@ -1077,6 +1140,11 @@ export class TelegramService {
     if (!clean) return this.send(chatId, "Укажи id: /ticket <id>");
     const ticket = this.tickets.get(clean);
     if (!ticket) return this.send(chatId, `Нет тикета ${clean}.`);
+    if (ticket.localCommit?.status === "pending" && chatId === this.notifyTarget()) {
+      const { text, buttons } = localCommitNotice(ticket, ticket.localCommit);
+      const ref = { chatId, ticketId: ticket.id, key: ticket.localCommit.key };
+      return this.render(chatId, text, buttons, editMessageId, ref, messageDate);
+    }
     const lines = [ticket.id, ticket.title, `Статус: ${STATUS_RU[ticket.status]}`, `Приоритет: ${PRIORITY_RU[ticket.priority]}`];
     if (ticket.planTotal) lines.push(`План: ${ticket.planDone} из ${ticket.planTotal}`);
     if (ticket.proofCount) lines.push(`Доказательств: ${ticket.proofCount}`);

@@ -284,7 +284,7 @@ export default defineJob({
         "",
         "## Definition Of Done",
         "",
-        "- Either `TICKET` was verified, committed, and auto-deployed via `kanban_upstream_auto_deploy` (now `done` or `pending_deploy`), OR paused cleanly in `Waiting for Human` (`review`) via `kanban_ask_questions` with structured developer questions.",
+        "- Finish when the ticket is deployed, pending deploy, waiting for answers, or waiting for the engineer to confirm a local commit. If auto-deploy paused for local changes, leave that request intact and stop. The factory resumes after confirmation.",
         "- Reply in one or two concise sentences summarizing the outcome.",
       ].join("\n"),
     );

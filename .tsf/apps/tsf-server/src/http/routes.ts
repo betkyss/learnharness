@@ -345,6 +345,17 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
     ticketMerge: async (req, res) => {
       res.json(await factory.deploy.mergeAndDeploy(param(req.params.id)));
     },
+    ticketLocalDiff: async (req, res) => {
+      const diff = await factory.deploy.localDiff(param(req.params.id), param(req.params.key));
+      res.set("Cache-Control", "no-store").json({ diff });
+    },
+    ticketLocalCommit: async (req, res) => {
+      const decision = str(body(req), "decision", 16);
+      if (decision !== "commit" && decision !== "defer" && decision !== "retry") {
+        throw invalid("Expected commit, defer or retry.");
+      }
+      res.json(await factory.deploy.answerLocalCommit(param(req.params.id), param(req.params.key), decision));
+    },
 
     deployStatus: async (req, res) => {
       if (req.query.probe === "1" || req.query.probe === "true") {

@@ -208,6 +208,7 @@ const MIGRATIONS = [
      FOREIGN KEY (chat_id, ticket_id, gate_key) REFERENCES telegram_gate_requests ON DELETE CASCADE
    );
    CREATE INDEX telegram_gate_message_request ON telegram_gate_messages (chat_id, ticket_id, gate_key);`,
+  `ALTER TABLE tickets ADD COLUMN local_commit TEXT;`,
 ];
 
 export function openDb(path: string): DatabaseSync {

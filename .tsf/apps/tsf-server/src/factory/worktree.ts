@@ -1,7 +1,8 @@
 // Git worktree and commit-pinned merge helpers for Kanban tickets. Keeps the factory's main checkout on baseBranch
 // while every ticket works in .worktrees/<ticket-id> on branch tsf/<ticket-id>.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { constants, existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { copyFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { TicketError } from "./tickets.ts";
@@ -25,15 +26,22 @@ export function branchName(ticketId: string): string {
   return `tsf/${ticketId}`;
 }
 
-export async function git(cwd: string, args: string[], timeout = 60_000): Promise<string> {
+export async function gitOutput(cwd: string, args: string[], indexFile?: string, timeout = 60_000): Promise<string> {
   try {
-    const { stdout } = await execFileAsync("git", args, { cwd, timeout, maxBuffer: 8 * 1024 * 1024 });
-    return stdout.trim();
+    const { stdout } = await execFileAsync("git", args, {
+      cwd, timeout, maxBuffer: 64 * 1024 * 1024,
+      env: indexFile ? { ...process.env, GIT_INDEX_FILE: indexFile } : undefined,
+    });
+    return stdout;
   } catch (err) {
     const e = err as { stderr?: string; stdout?: string; message?: string };
     const detail = (e.stderr || e.stdout || e.message || "git command failed").trim();
     throw new TicketError(`git ${args[0] ?? ""} failed: ${detail.slice(0, 800)}`);
   }
+}
+
+export async function git(cwd: string, args: string[], timeout = 60_000): Promise<string> {
+  return (await gitOutput(cwd, args, undefined, timeout)).trim();
 }
 
 export async function gitHead(rootDir: string): Promise<string> {
@@ -134,23 +142,18 @@ export interface MergePinnedResult {
   pushError?: string;
 }
 
-export async function mergePinnedCommit(rootDir: string, opts: MergePinnedOptions): Promise<MergePinnedResult> {
+export class LocalChangesError extends TicketError {
+  constructor(files: string[]) {
+    super(`Main checkout has uncommitted changes that block merge:\n${files.slice(0, 10).join("\n")}`);
+  }
+}
+
+export async function verifyMergeSource(rootDir: string, opts: MergePinnedOptions): Promise<void> {
   assertTicketId(opts.ticketId);
   const branch = branchName(opts.ticketId);
   const currentBranch = await git(rootDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
   if (currentBranch !== opts.baseBranch) {
     throw new TicketError(`Main checkout is on "${currentBranch}", expected "${opts.baseBranch}". Switch it back before merging.`);
-  }
-
-  // Ensure no dirty tracked changes in the main checkout (live .tsf/settings.json edits and untracked files are allowed).
-  const unstaged = await git(rootDir, ["diff", "--name-only"]);
-  const staged = await git(rootDir, ["diff", "--cached", "--name-only"]);
-  const blocking = [...new Set([...unstaged.split("\n"), ...staged.split("\n")])]
-    .map((f) => f.trim())
-    .filter(Boolean)
-    .filter((f) => f !== ".tsf/settings.json");
-  if (blocking.length) {
-    throw new TicketError(`Main checkout has uncommitted changes that block merge:\n${blocking.slice(0, 10).join("\n")}`);
   }
 
   // Commit pinning: refuse if the ticket's branch moved since the engineer approved.
@@ -166,12 +169,64 @@ export async function mergePinnedCommit(rootDir: string, opts: MergePinnedOption
   if (wtInfo.exists && !wtInfo.clean) {
     throw new TicketError(`Worktree ${wtInfo.path} has uncommitted changes. Commit or clean them, then ask for approval again.`);
   }
+  if (wtInfo.exists && wtInfo.head !== actualCommit) throw new TicketError("The ticket worktree changed. Verify it again before merging.");
+}
+
+export const LIVE_SETTINGS = ".tsf/settings.json";
+export const TRACKED_PATHS = ["--", ".", ":(exclude)" + LIVE_SETTINGS];
+
+export async function blockingFiles(rootDir: string): Promise<string[]> {
+  const paths = ["--name-only", "--no-renames", "-z", ...TRACKED_PATHS];
+  const staged = await gitOutput(rootDir, ["diff", "--cached", ...paths]);
+  const unstaged = await gitOutput(rootDir, ["diff", ...paths]);
+  return [...new Set((staged + unstaged).split("\0").filter(Boolean))];
+}
+
+// A staged settings edit also has to stay out of the merge commit. Give Git a clean index
+// for the merge, then put the user's original settings entry back alongside the merged files.
+async function mergeWithLocalSettings(root: string, commit: string, message: string): Promise<void> {
+  const staged = await git(root, ["diff", "--cached", "--name-only", "--", LIVE_SETTINGS]);
+  const index = join(await git(root, ["rev-parse", "--absolute-git-dir"]), "index");
+  const lock = staged ? index + ".lock" : undefined;
+  const run = (...args: string[]) => gitOutput(root, args, lock);
+  if (lock) await copyFile(index, lock, constants.COPYFILE_EXCL);
+  let installed = false;
+  try {
+    let original: string | undefined;
+    if (lock) {
+      if (await git(root, ["diff", "--name-only", "HEAD..." + commit, "--", LIVE_SETTINGS])) {
+        throw new TicketError("The ticket changes staged .tsf/settings.json. Resolve the settings edit first.");
+      }
+      original = (await run("write-tree")).trim();
+      await run("reset", "-q", "HEAD", "--", LIVE_SETTINGS);
+    }
+    try {
+      await run("merge", "--no-ff", "--no-autostash", commit, "-m", message);
+    } catch (error) {
+      await run("merge", "--abort").catch(() => {});
+      throw error;
+    }
+    if (lock && original) {
+      await run("reset", "-q", original, "--", LIVE_SETTINGS);
+      await rename(lock, index);
+      installed = true;
+    }
+  } finally {
+    if (lock && !installed) await rm(lock, { force: true });
+  }
+}
+
+export async function mergePinnedCommit(rootDir: string, opts: MergePinnedOptions): Promise<MergePinnedResult> {
+  await verifyMergeSource(rootDir, opts);
+  const blocking = await blockingFiles(rootDir);
+  if (blocking.length) throw new LocalChangesError(blocking);
+  const branch = branchName(opts.ticketId);
+  const actualCommit = opts.expectedCommit;
 
   const msg = `Merge ticket ${opts.ticketId}: ${opts.ticketTitle.replaceAll("\n", " ").slice(0, 80)}`;
   try {
-    await git(rootDir, ["merge", "--no-ff", actualCommit, "-m", msg]);
+    await mergeWithLocalSettings(rootDir, actualCommit, msg);
   } catch (err) {
-    await git(rootDir, ["merge", "--abort"]).catch(() => {});
     throw new TicketError(`Merge conflict merging ${branch} into ${opts.baseBranch}. Rebase or merge ${opts.baseBranch} inside the worktree, re-verify, and ask for approval again. Details: ${(err as Error).message}`);
   }
 

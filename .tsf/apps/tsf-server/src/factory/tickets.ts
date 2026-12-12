@@ -12,6 +12,7 @@ import {
   isTicketStatus,
   slug,
   type GateDecision,
+  type LocalCommitRequest,
   type Ticket,
   type TicketGate,
   type TicketGateKind,
@@ -48,6 +49,7 @@ interface TicketRow {
   worktree: string | null;
   branch: string | null;
   gate: string | null;
+  local_commit: string | null;
   merged_commit: string | null;
   deployed_commit: string | null;
   deploy_error: string | null;
@@ -72,6 +74,7 @@ function toTicket(row: TicketRow): Ticket {
   const notes = parseJson<TicketNote[]>(row.notes, []);
   const proofs = parseJson<TicketProof[]>(row.proofs, []);
   const gate = parseJson<TicketGate | undefined>(row.gate, undefined);
+  const localCommit = parseJson<LocalCommitRequest | undefined>(row.local_commit, undefined);
   return {
     id: row.id,
     title: row.title,
@@ -88,6 +91,7 @@ function toTicket(row: TicketRow): Ticket {
     ...(row.worktree ? { worktree: row.worktree } : {}),
     ...(row.branch ? { branch: row.branch } : {}),
     ...(gate ? { gate, gateStatus: gate.status, gateKind: gate.kind ?? "approval" } : {}),
+    ...(localCommit ? { localCommit, localCommitStatus: localCommit.status } : {}),
     ...(row.merged_commit ? { mergedCommit: row.merged_commit } : {}),
     ...(row.deployed_commit ? { deployedCommit: row.deployed_commit } : {}),
     ...(row.deploy_error ? { deployError: row.deploy_error, hasDeployError: true } : {}),
@@ -109,6 +113,7 @@ function toMeta(t: Ticket): TicketMeta {
     ...(t.branch ? { branch: t.branch } : {}),
     ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
     ...(t.gateKind ? { gateKind: t.gateKind } : {}),
+    ...(t.localCommitStatus ? { localCommitStatus: t.localCommitStatus } : {}),
     ...(t.mergedCommit ? { mergedCommit: t.mergedCommit } : {}),
     ...(t.deployedCommit ? { deployedCommit: t.deployedCommit } : {}),
     ...(t.hasDeployError ? { hasDeployError: true } : {}),
@@ -315,14 +320,26 @@ export class TicketStore {
     const mergedCommit = patch.mergedCommit === null ? null : (patch.mergedCommit ?? cur.mergedCommit ?? null);
     const deployedCommit = patch.deployedCommit === null ? null : (patch.deployedCommit ?? cur.deployedCommit ?? null);
     const deployError = patch.deployError === null ? null : (patch.deployError ?? cur.deployError ?? null);
+    const keepRequest = status === "review" && !mergedCommit && branch === (cur.branch ?? null) && worktree === (cur.worktree ?? null);
     this.db
       .prepare(
         `UPDATE tickets
          SET title = ?, description = ?, status = ?, priority = ?, position = ?, plan = ?,
-             worktree = ?, branch = ?, merged_commit = ?, deployed_commit = ?, deploy_error = ?, updated_at = ?
+             worktree = ?, branch = ?, merged_commit = ?, deployed_commit = ?, deploy_error = ?, updated_at = ?,
+             local_commit = CASE WHEN ? THEN local_commit ELSE NULL END
          WHERE id = ?`,
       )
-      .run(title, description, status, priority, position, JSON.stringify(plan), worktree, branch, mergedCommit, deployedCommit, deployError, Date.now(), id);
+      .run(title, description, status, priority, position, JSON.stringify(plan), worktree, branch, mergedCommit, deployedCommit, deployError,
+        Date.now(), Number(keepRequest), id);
+    return this.changed(id);
+  }
+
+  setLocalCommit(id: string, request: LocalCommitRequest, note?: string): Ticket {
+    const ticket = this.get(id);
+    if (!ticket || ticket.mergedCommit || ticket.gate?.status === "pending") throw new TicketError("The ticket is no longer ready for merge.");
+    if (note) ticket.notes.push({ id: SHORT_ID(), at: Date.now(), by: "system", text: note });
+    this.db.prepare("UPDATE tickets SET status = 'review', local_commit = ?, notes = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(request), JSON.stringify(ticket.notes.slice(-100)), Date.now(), id);
     return this.changed(id);
   }
 
@@ -366,6 +383,9 @@ export class TicketStore {
   askGate(id: string, input: { question?: string; questions?: AskGateQuestionInput[]; commit: string; kind?: TicketGateKind }): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
+    if (cur.localCommit && cur.localCommit.status !== "failed") {
+      throw new TicketError("Local changes are waiting for the engineer. Keep the existing approval and worktree.");
+    }
     const kind: TicketGateKind = input.kind === "question" ? "question" : "approval";
     const question = (input.question ?? "").trim();
     const questions = input.questions?.length ? sanitizeQuestions(input.questions) : undefined;
@@ -390,7 +410,7 @@ export class TicketStore {
       { id: SHORT_ID(), at: Date.now(), by: "agent" as const, text: `${notePrefix} on commit ${commit.slice(0, 9)}:\n${bodyText}` },
     ].slice(-100);
     this.db
-      .prepare("UPDATE tickets SET status = 'review', gate = ?, notes = ?, updated_at = ? WHERE id = ?")
+      .prepare("UPDATE tickets SET status = 'review', gate = ?, local_commit = NULL, notes = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(gate), JSON.stringify(notes), Date.now(), id);
     return this.changed(id);
   }

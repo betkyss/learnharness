@@ -1295,6 +1295,16 @@ button.chip:hover { border-color: var(--accent); color: var(--text); }
 .banner-head .spacer { flex: 1; }
 .gate-question { margin: 0; font-size: calc(13.5px * var(--text-scale)); white-space: pre-wrap; }
 .gate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.local-commit { min-width: 0; overflow-wrap: anywhere; }
+.local-commit ul { margin: 0; padding: 0; list-style: none; max-height: 12em; overflow: auto; font-size: calc(12px * var(--text-scale)); }
+.local-commit li { padding: 3px 0; white-space: pre-wrap; }
+.local-commit pre {
+  margin: 0; padding: 12px; max-height: 42vh; overflow: auto; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--bg); font-size: calc(12px * var(--text-scale));
+}
+.local-commit .commit-message { display: flex; gap: 8px; align-items: center; font-size: calc(13px * var(--text-scale)); }
+.local-commit .commit-message svg { flex: none; }
+.local-commit .btn { max-width: 100%; height: auto; min-height: 32px; white-space: normal; }
 
 .question-list { display: flex; flex-direction: column; gap: 12px; }
 .question-card {

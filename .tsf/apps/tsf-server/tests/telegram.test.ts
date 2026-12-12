@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { TsfError, type FactoryState, type Settings } from "@tsf/shared";
 import type { DeployExecutor } from "../src/factory/deploy.ts";
+import { createWorktree, git, gitHead, mergePinnedCommit } from "../src/factory/worktree.ts";
 import { GATE_REFRESH_MS } from "../src/factory/telegram-gates.ts";
 import type { TelegramApi, TelegramKeyboard, TelegramSentMessage, TelegramUpdate } from "../src/factory/telegram.ts";
 import { boot, tempDir, TOKEN } from "./boot.ts";
@@ -99,6 +100,177 @@ function fakeExecutor(online: () => boolean): DeployExecutor & { merges: number;
 
 const enable = (f: Awaited<ReturnType<typeof boot>>, userId: number | null) =>
   f.api.call("settingsPatch", { body: { telegram: { enabled: true, userId } } });
+
+/** Real checkout, worktree and bare push destination. Only Telegram, the build and the Mac are simulated. */
+async function localChangesFixture(id: string) {
+  const root = tempDir("tsf-commit-");
+  const remote = tempDir("tsf-origin-");
+  await git(remote, ["init", "--bare", "-b", "main-fork"]);
+  await git(root, ["init", "-b", "main-fork"]);
+  await git(root, ["config", "user.name", "Factory test"]);
+  await git(root, ["config", "user.email", "factory@example.com"]);
+  await git(root, ["remote", "add", "origin", remote]);
+  const write = (name: string, value: string) => fs.writeFileSync(join(root, name), value + "\n");
+  fs.mkdirSync(join(root, ".tsf"));
+  write(".tsf/settings.json", "{}");
+  write("ticket.ts", "initial");
+  write("local file.ts", "original");
+  write("remove.ts", "old");
+  await git(root, ["add", "."]);
+  await git(root, ["commit", "-m", "base"]);
+  const base = await gitHead(root);
+  const wt = await createWorktree(root, "main-fork", id);
+  fs.writeFileSync(join(wt.path, "ticket.ts"), "ticket\n");
+  await git(wt.path, ["commit", "-am", "ticket"]);
+  const head = await gitHead(wt.path);
+  write(".tsf/settings.json", "live settings");
+  write("notes.tmp", "private draft");
+  write("local file.ts", "staged");
+  write("новый.ts", "added");
+  await git(root, ["add", "local file.ts", "новый.ts"]);
+  write("local file.ts", "final");
+  fs.unlinkSync(join(root, "remove.ts"));
+  const fake = new FakeTelegram();
+  const executor = fakeExecutor(() => true);
+  const options = { rootDir: root, telegramApi: fake, deployExecutor: { ...executor, merge: mergePinnedCommit, gitHead } };
+  const f = await boot(undefined, options);
+  await enable(f, USER);
+  await f.api.call("settingsPatch", { body: { kanban: { baseBranch: "main-fork", remote: "origin", pushOnMerge: true } } });
+  const tickets = f.factory.tickets;
+  tickets.create({ id, title: "Test local changes", status: "in_progress" });
+  if (!id.startsWith("upstream-sync-")) {
+    tickets.askGate(id, { question: "Merge?", commit: head });
+    tickets.answerGate(id, "approved");
+  }
+  return { f, options, fake, root, remote, base, wt, write, head, executor };
+}
+
+test("local commit review refreshes stale snapshots, survives restart and resumes a pinned merge exactly once", async () => {
+  const id = "local-changes";
+  const { f, options, root, remote, fake, head, base, write, executor } = await localChangesFixture(id);
+  try {
+    const response = await f.api.call<{ status: string }>("ticketMerge", { params: { id } });
+    assert.equal(response.status, "blocked");
+    const ticket = f.factory.tickets.get(id)!;
+    assert.equal(ticket.gate?.status, "approved");
+    assert.equal(ticket.gate.commit, head);
+    assert.throws(() => f.factory.tickets.askGate(id, { question: "Again?", commit: head }), /existing approval/);
+    const request = ticket.localCommit!;
+    assert.deepEqual(request.files, ["local file.ts", "remove.ts", "новый.ts"]);
+    assert.equal(await gitHead(root), base);
+    assert.equal(await git(root, ["show", ":local file.ts"]), "staged");
+    const params = { id, key: request.key };
+    const { diff } = await f.api.call<{ diff: string }>("ticketLocalDiff", { params });
+    assert.match(diff, /\+final/);
+    assert.doesNotMatch(diff, /staged|live settings|private draft/);
+    await f.factory.telegram.settle();
+    assert.ok(fake.last.includes(request.message));
+    assert.ok(fake.last.includes("новый.ts"));
+    assert.doesNotMatch(fake.last, /\+final|settings.json|notes.tmp/);
+    write("local file.ts", "changed after preview");
+    await f.api.call("ticketLocalCommit", { params, body: { decision: "commit" } });
+    assert.equal(await gitHead(root), base);
+    await f.factory.telegram.settle();
+    assert.ok(fake.deleted.includes(fake.sent[0].message_id));
+    assert.notEqual(f.factory.tickets.get(id)!.localCommit!.key, request.key);
+    await assert.rejects(f.api.call("ticketLocalCommit", { params, body: { decision: "commit" } }), /обновлён/);
+  } finally {
+    await f.close();
+  }
+  const restarted = await boot(f.data, options);
+  try {
+    const { telegram, tickets } = restarted.factory;
+    fake.callback(fake.sent[0].buttons![0][0].data);
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /обновлён/);
+    const next = tickets.get(id)!.localCommit!;
+    const params = { id, key: next.key };
+    const accept = () => restarted.api.call<{ status: string }>("ticketLocalCommit", { params, body: { decision: "commit" } });
+    const results = await Promise.allSettled([accept(), accept()]);
+    assert.equal(results.filter((result) => result.status === "fulfilled" && result.value.status === "deployed").length, 1);
+    assert.equal(executor.deploys, 1);
+    assert.equal(tickets.get(id)?.localCommit, undefined);
+    await telegram.settle();
+    assert.ok(fake.deleted.includes(fake.sent[1].message_id));
+    assert.equal(await gitHead(remote), await gitHead(root));
+    assert.equal(await git(root, ["rev-parse", "HEAD^2"]), head);
+    assert.equal(await git(root, ["rev-parse", "HEAD^1^"]), base);
+    assert.equal(await git(root, ["rev-parse", "HEAD^1^{tree}"]), next.tree);
+    assert.equal(await git(root, ["log", "-1", "--format=%s", "HEAD^1"]), next.message);
+    assert.equal(await git(root, ["show", "HEAD:local file.ts"]), "changed after preview");
+    assert.equal(await git(root, ["show", "HEAD:.tsf/settings.json"]), "{}");
+    assert.equal(await git(root, ["ls-files", "notes.tmp"]), "");
+    assert.equal(await git(root, ["diff", "--name-only"]), ".tsf/settings.json");
+    assert.equal(await git(root, ["diff", "--cached", "--name-only"]), "");
+  } finally {
+    await restarted.close();
+  }
+});
+
+test("upstream waits for a separate Telegram decision, honours deferral and rechecks the verified commit", async () => {
+  const id = "upstream-sync-abc1234";
+  const { f, fake, root, head, base, executor } = await localChangesFixture(id);
+  try {
+    const { deploy, telegram, tickets } = f.factory;
+    await git(root, ["add", ".tsf/settings.json"]);
+    const run = () => deploy.autoMergeAndDeployUpstream(id, { upstreamCommit: head });
+    assert.equal((await run()).status, "blocked");
+    await telegram.settle();
+    const first = tickets.get(id)!.localCommit!;
+    assert.equal(first.upstreamCommit, head);
+    assert.ok(fake.last.includes("отправит оба коммита"));
+    assert.deepEqual(tickets.actionable(), []);
+    fake.callback(fake.sent[0].buttons![1][0].data);
+    await telegram.pollOnce();
+    await telegram.settle();
+    assert.equal(tickets.get(id)?.localCommit?.status, "deferred");
+    assert.equal((await run()).status, "blocked");
+    assert.equal(await gitHead(root), base);
+    await f.api.call("ticketLocalCommit", { params: { id, key: first.key }, body: { decision: "retry" } });
+    await telegram.settle();
+    const request = fake.sent.at(-1)!;
+    assert.notEqual(tickets.get(id)?.localCommit?.key, first.key);
+    fake.callback(request.buttons![0][0].data, USER, request);
+    await telegram.pollOnce();
+    await telegram.settle();
+    assert.equal(tickets.get(id)?.status, "done", fake.last);
+    assert.equal(tickets.get(id)?.localCommit, undefined);
+    assert.equal(executor.deploys, 1);
+    assert.equal(await git(root, ["rev-parse", "HEAD^2"]), head);
+    assert.equal(await git(root, ["show", "HEAD:.tsf/settings.json"]), "{}");
+    assert.equal(await git(root, ["show", ":.tsf/settings.json"]), "live settings");
+    assert.ok(fake.deleted.includes(request.message_id));
+  } finally {
+    await f.close();
+  }
+});
+
+test("a moved ticket cannot commit local changes, and a merge conflict preserves the confirmed commit", async () => {
+  const id = "commit-conflict";
+  const { f, root, base, wt, write, executor } = await localChangesFixture(id);
+  try {
+    const { deploy, tickets } = f.factory;
+    write("ticket.ts", "local");
+    await deploy.mergeAndDeploy(id);
+    const first = tickets.get(id)!.localCommit!;
+    await git(wt.path, ["commit", "--allow-empty", "-m", "changed"]);
+    await assert.rejects(deploy.answerLocalCommit(id, first.key, "commit"), /moved/);
+    assert.equal(await gitHead(root), base);
+    tickets.askGate(id, { question: "New version?", commit: await gitHead(wt.path) });
+    tickets.answerGate(id, "approved");
+    await deploy.mergeAndDeploy(id);
+    const next = tickets.get(id)!.localCommit!;
+    await assert.rejects(deploy.answerLocalCommit(id, next.key, "commit"), /Merge conflict/);
+    assert.equal(await git(root, ["rev-parse", "HEAD^{tree}"]), next.tree);
+    assert.equal(await git(root, ["rev-parse", "HEAD^"]), base);
+    assert.match(tickets.get(id)!.localCommit!.error!, /Merge conflict/);
+    assert.equal(tickets.get(id)?.localCommit?.committed, await gitHead(root));
+    assert.equal(executor.deploys, 0);
+    assert.ok(fs.existsSync(wt.path));
+  } finally {
+    await f.close();
+  }
+});
 
 test("telegram settings validate strictly and default to off", async () => {
   const f = await boot();

@@ -67,6 +67,10 @@ function formatTicket(t: Ticket): string {
   if (t.mergedCommit) lines.push(`mergedCommit: ${t.mergedCommit}`);
   if (t.deployedCommit) lines.push(`deployedCommit: ${t.deployedCommit}`);
   if (t.deployError) lines.push(`deployError: ${t.deployError}`);
+  if (t.localCommit) {
+    lines.push(`Local commit (${t.localCommit.status}): ${t.localCommit.message}. Wait for the engineer.`, ...t.localCommit.files);
+    if (t.localCommit.error) lines.push(t.localCommit.error);
+  }
   if (t.gate) {
     const qText = t.gate.kind === "question" ? formatGateQuestions(t.gate) : t.gate.question;
     const aText = t.gate.kind === "question" ? formatGateAnswers(t.gate.questions, t.gate.answers, t.gate.note) : t.gate.note;
@@ -127,7 +131,10 @@ export function ticketsTool(deps: FactoryDeps) {
             items
               .map(
                 (t) =>
-                  `- ${t.id} [${t.status}] (${t.priority}) "${t.title}" plan:${t.planDone}/${t.planTotal} proofs:${t.proofCount}${t.gateStatus ? ` gate:${t.gateStatus}` : ""}${t.mergedCommit ? ` merged:${t.mergedCommit.slice(0, 7)}` : ""}`,
+                  `- ${t.id} [${t.status}] (${t.priority}) "${t.title}" plan:${t.planDone}/${t.planTotal} proofs:${t.proofCount}` +
+                  (t.gateStatus ? ` gate:${t.gateStatus}` : "") +
+                  (t.localCommitStatus ? ` local_commit:${t.localCommitStatus}` : "") +
+                  (t.mergedCommit ? ` merged:${t.mergedCommit.slice(0, 7)}` : ""),
               )
               .join("\n"),
           );

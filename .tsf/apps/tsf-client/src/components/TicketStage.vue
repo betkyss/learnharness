@@ -34,6 +34,7 @@ import {
   type TicketStatus,
 } from "@tsf/shared";
 import BarPulse from "./BarPulse.vue";
+import LocalCommitCard from "./LocalCommitCard.vue";
 import NavItems from "./NavItems.vue";
 import { markdown } from "../lib/markdown";
 import {
@@ -382,6 +383,13 @@ async function workNow() {
           </div>
         </header>
 
+        <LocalCommitCard
+          v-if="active.localCommit"
+          :key="active.localCommit.key"
+          :ticket-id="active.id"
+          :request="active.localCommit"
+        />
+
         <!-- Human Gate card -->
         <section v-if="active.gate && active.gate.status === 'pending'" class="ticket-banner gate-pending">
           <div class="banner-head">
@@ -501,7 +509,7 @@ async function workNow() {
             <span v-if="active.gate.answeredAt" class="faint">{{ ago(active.gate.answeredAt) }}</span>
             <span class="spacer" />
             <button
-              v-if="active.gate.status === 'approved' && active.status === 'review'"
+              v-if="active.gate.status === 'approved' && active.status === 'review' && !active.localCommit"
               class="btn primary small"
               :disabled="deployBusy"
               @click="retryMergeDeploy"
