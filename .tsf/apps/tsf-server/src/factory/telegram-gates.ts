@@ -7,6 +7,7 @@ export const TELEGRAM_DELETE_LIMIT_MS = 48 * 60 * 60 * 1000;
 
 // Twelve ASCII characters leave enough room for the full ticket ID in callback_data.
 export function telegramGateKey(gate: TicketGate): string {
+  if (gate.command) return gate.command.key;
   return createHash("sha256")
     .update(JSON.stringify([gate.askedAt, gate.commit, gate.kind ?? "approval", gate.question, gate.questions]))
     .digest("base64url")

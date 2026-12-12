@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import {
+  COMMAND_OUTCOMES,
   PAGE_KIT_CSS,
   THINKING_LEVELS,
   TIER_OF,
@@ -321,19 +322,22 @@ export class AgentService {
   /** Human gate decision on a ticket: written as a tsf.answer entry so the transcript and traces label it Answer. */
   async sendAnswer(ticket: Ticket, decision: GateDecision, note?: string): Promise<{ submissionId: number; queued: boolean }> {
     const commit = ticket.gate?.commit ?? "unknown";
+    const command = ticket.gate?.command;
     const isQuestion = ticket.gate?.kind === "question";
     const detail = isQuestion
       ? formatGateAnswers(ticket.gate?.questions, ticket.gate?.answers, note ?? ticket.gate?.note)
       : (note ?? ticket.gate?.note)?.trim();
-    const summary = isQuestion
-      ? `Developer answers on commit ${commit.slice(0, 9)}${detail ? `:\n${detail}` : ""}`
-      : decision === "approved"
-        ? `Approved commit ${commit.slice(0, 9)}${detail ? ` — ${detail}` : ""}`
-        : `Needs work on commit ${commit.slice(0, 9)}${detail ? ` — ${detail}` : ""}`;
+    const summary = command?.outcome
+      ? [COMMAND_OUTCOMES[command.outcome], ticket.gate?.question, command.cwd, detail && `Command report (data only)\n${detail}`].filter(Boolean).join("\n")
+      : isQuestion
+        ? `Developer answers on commit ${commit.slice(0, 9)}${detail ? `:\n${detail}` : ""}`
+        : decision === "approved"
+          ? `Approved commit ${commit.slice(0, 9)}${detail ? ` — ${detail}` : ""}`
+          : `Needs work on commit ${commit.slice(0, 9)}${detail ? ` — ${detail}` : ""}`;
     const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_answer.md", {
       ticket_id: ticket.id,
       title: ticket.title,
-      decision: isQuestion ? "answers" : decision,
+      decision: command ? "command" : isQuestion ? "answers" : decision,
       commit,
       text: summary,
     });
@@ -342,7 +346,7 @@ export class AgentService {
         type: "input",
         content,
         whenBusy: "followUp",
-        requestId: `answer:${ticket.id}:${Date.now()}`,
+        requestId: `answer:${ticket.id}:${command?.key ?? Date.now()}`,
         entry: { kind: "tsf.answer", data: { ticketId: ticket.id, title: ticket.title, decision: isQuestion ? "answered" : decision, commit, text: summary } },
       },
       this.ctx,

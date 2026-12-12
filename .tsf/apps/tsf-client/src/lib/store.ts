@@ -12,6 +12,7 @@ import {
   type AuthLoginMethod,
   type AuthLoginState,
   type AuthState,
+  type CommandDecision,
   type ProviderTestResult,
   type CronJob,
   type CustomTheme,
@@ -361,7 +362,8 @@ export function openPage(id: string) {
 
 function command(c: UiCommand) {
   if (c.action === "focus") {
-    if (factory.value?.tickets.some((t) => t.id === c.id)) {
+    // The full ticket frame can arrive before the coalesced board state when a tool focuses a new request.
+    if (tickets.has(c.id) || factory.value?.tickets.some((t) => t.id === c.id)) {
       openTicket(c.id);
     } else if (factory.value?.folders.some((f) => f.id === c.id)) {
       ui.viewMode = "pages";
@@ -669,6 +671,9 @@ export const mergeDeployTicket = (id: string) =>
 
 export const localCommitDiff = (id: string, key: string) =>
   attempt(() => api.call<{ diff: string }>("ticketLocalDiff", { params: { id, key } }));
+
+export const answerCommand = (id: string, key: string, decision: CommandDecision) =>
+  attempt(() => api.call<{ ok: boolean }>("ticketCommand", { params: { id, key }, body: { decision } }));
 
 export const answerLocalCommit = (id: string, key: string, decision: LocalCommitDecision) =>
   attempt(() => api.call<{ status: string; message: string }>("ticketLocalCommit", {

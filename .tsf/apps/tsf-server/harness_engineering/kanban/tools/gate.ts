@@ -5,6 +5,32 @@ import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { gitHead, worktreeStatus } from "../../../src/factory/worktree.ts";
 
+export function askCommandTool(deps: FactoryDeps) {
+  const directories = ["worktree", "root"] as const;
+  return defineAppTool({
+    name: "kanban_ask_command",
+    description: "Propose one exact non-interactive Bash block for the engineer to run or decline in TSF or Telegram. Use instead of handing off a terminal command. Returns immediately without running anything. Never include secrets.",
+    parameters: Type.Object({
+      ticket_id: Type.String({ description: "Open ticket id." }),
+      directory: StringEnum(directories, { description: "worktree for ticket changes, root only for a necessary operation in the factory checkout." }),
+      purpose: Type.String({ description: "Why the operation is needed, in Russian." }),
+      impact: Type.String({ description: "What will change and what could go wrong, in Russian." }),
+      script: Type.String({ description: "Exact Bash script to run once on the factory host. No interactive input, secrets, merge, push or deploy." }),
+    }),
+    enums: { directory: directories },
+    example: { ticket_id: "repair-installer", directory: "worktree", purpose: "Вернуть право запуска установщика", impact: "Меняет права файла в рабочей копии. Установка не запускается.", script: "chmod u+x .tsf/scripts/deploy.sh" },
+    execute: async ({ ticket_id, ...input }) => {
+      try {
+        const ticket = await deps.commands.ask(ticket_id, input);
+        deps.ui({ action: "focus", id: ticket.id });
+        return toolText(`Command requested on ${ticket.id}. Nothing executed. Leave it in review and finish this turn. The server will report the decision and result.`);
+      } catch (error) {
+        return toolError((error as Error).message);
+      }
+    },
+  });
+}
+
 export function askApprovalTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "kanban_ask_approval",

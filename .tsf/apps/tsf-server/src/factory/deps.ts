@@ -9,6 +9,7 @@ import type { Logger } from "../log.ts";
 import type { AgentService } from "./agent.ts";
 import type { AuthService } from "./auth.ts";
 import type { Bus } from "./bus.ts";
+import type { CommandService } from "./commands.ts";
 import type { CronService } from "./cron.ts";
 import type { DeployService } from "./deploy.ts";
 import type { SettingsStore } from "./settings.ts";
@@ -36,6 +37,7 @@ export interface FactoryDeps {
   /** Page-kit components the agent reuses: built in, or stashed with components_stash. */
   components: ComponentStore;
   tickets: TicketStore;
+  commands: CommandService;
   deploy: DeployService;
   cron: CronService;
   snippets: SnippetService;

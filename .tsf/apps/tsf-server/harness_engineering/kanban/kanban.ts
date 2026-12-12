@@ -5,7 +5,7 @@ import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ExtensionEntry, FactoryDeps } from "../../src/factory/deps.ts";
 import { fileSection } from "../section.ts";
 import { checkKanbanGuard } from "./guard.ts";
-import { askApprovalTool, askQuestionsTool, deployPendingTool, mergeDeployTool, upstreamAutoDeployTool } from "./tools/gate.ts";
+import { askApprovalTool, askCommandTool, askQuestionsTool, deployPendingTool, mergeDeployTool, upstreamAutoDeployTool } from "./tools/gate.ts";
 import { screenshotTool } from "./tools/screenshot.ts";
 import { kanbanSettingsTool } from "./tools/settings.ts";
 import { ticketsTool } from "./tools/tickets.ts";
@@ -20,6 +20,7 @@ export function kanbanExtension(deps: FactoryDeps): ExtensionEntry {
         worktreeTool(deps),
         askApprovalTool(deps),
         askQuestionsTool(deps),
+        askCommandTool(deps),
         mergeDeployTool(deps),
         upstreamAutoDeployTool(deps),
         deployPendingTool(deps),

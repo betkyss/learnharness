@@ -23,6 +23,10 @@ export function worktreeTool(deps: FactoryDeps) {
         const ticket = deps.tickets.get(args.ticket_id);
         if (!ticket) return toolError(`No ticket "${args.ticket_id}".`);
         const root = deps.config.paths.rootDir;
+        if (ticket.gateKind === "command" && (ticket.gateStatus === "pending" || ticket.gateStatus === "running") &&
+            (args.action === "cleanup" || args.action === "create")) {
+          return toolError("Keep this worktree until the engineer's command request is settled.");
+        }
         const base = deps.settings.get().kanban.baseBranch;
 
         if (args.action === "create") {

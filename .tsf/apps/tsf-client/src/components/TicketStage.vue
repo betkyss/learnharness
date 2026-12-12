@@ -34,6 +34,7 @@ import {
   type TicketStatus,
 } from "@tsf/shared";
 import BarPulse from "./BarPulse.vue";
+import CommandCard from "./CommandCard.vue";
 import LocalCommitCard from "./LocalCommitCard.vue";
 import NavItems from "./NavItems.vue";
 import { markdown } from "../lib/markdown";
@@ -56,6 +57,7 @@ import {
 } from "../lib/store";
 
 const active = computed(() => (ui.activeTicket ? tickets.get(ui.activeTicket) : undefined));
+const commandOpen = computed(() => active.value?.gateKind === "command" && ["pending", "running"].includes(active.value.gateStatus ?? ""));
 const deploy = computed(() => factory.value?.deployTarget);
 
 const editingTitle = ref(false);
@@ -357,19 +359,19 @@ async function workNow() {
               @keydown.enter="saveTitle"
               @keydown.esc="editingTitle = false"
             />
-            <h1 v-else class="ticket-h1" title="Click to edit title" @click="startTitleEdit">
+            <h1 v-else class="ticket-h1" title="Click to edit title" @click="!commandOpen && startTitleEdit()">
               {{ active.title }}
             </h1>
-            <button class="icon-btn small" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
+            <button class="icon-btn small" :disabled="commandOpen" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
               <Play :size="15" />
             </button>
-            <button class="icon-btn small" title="Delete ticket" aria-label="Delete ticket" @click="removeTicket">
+            <button class="icon-btn small" :disabled="commandOpen" title="Delete ticket" aria-label="Delete ticket" @click="removeTicket">
               <Trash2 :size="15" />
             </button>
           </div>
 
           <div class="ticket-controls">
-            <select class="select control-select" :value="active.status" aria-label="Ticket status" @change="changeStatus">
+            <select class="select control-select" :disabled="commandOpen" :value="active.status" aria-label="Ticket status" @change="changeStatus">
               <option v-for="s in TICKET_STATUSES" :key="s" :value="s">{{ TICKET_STATUS_LABELS[s] }}</option>
             </select>
             <select class="select control-select" :value="active.priority" aria-label="Ticket priority" @change="changePriority">
@@ -391,7 +393,8 @@ async function workNow() {
         />
 
         <!-- Human Gate card -->
-        <section v-if="active.gate && active.gate.status === 'pending'" class="ticket-banner gate-pending">
+        <CommandCard v-if="active.gate?.command" :key="active.gate.command.key" :ticket-id="active.id" :gate="active.gate" />
+        <section v-else-if="active.gate && active.gate.status === 'pending'" class="ticket-banner gate-pending">
           <div class="banner-head">
             <ShieldAlert :size="18" class="warn" />
             <strong>{{ active.gate.kind === "question" ? "Waiting for your answers" : "Approval requested" }}</strong>
@@ -557,7 +560,7 @@ async function workNow() {
           <header class="section-head">
             <span class="eyebrow">Spec</span>
             <span class="spacer" />
-            <button v-if="!editingSpec" class="btn small ghost" @click="startSpecEdit"><Pencil :size="13" />Edit</button>
+            <button v-if="!editingSpec" :disabled="commandOpen" class="btn small ghost" @click="startSpecEdit"><Pencil :size="13" />Edit</button>
           </header>
           <div v-if="editingSpec" class="form">
             <textarea v-model="specDraft" class="textarea" rows="8" placeholder="Describe the goal, constraints and Done When checks" />

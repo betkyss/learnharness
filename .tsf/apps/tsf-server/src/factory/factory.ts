@@ -29,6 +29,7 @@ import { PreferenceService } from "./preferences.ts";
 import { SubagentService } from "./subagents.ts";
 import { ToolSummaryService } from "./summaries.ts";
 import { TelegramService, type TelegramApi } from "./telegram.ts";
+import { CommandService } from "./commands.ts";
 
 export interface Factory extends FactoryDeps {
   durable: DurableHarness;
@@ -56,6 +57,7 @@ export async function openFactory(
   const pages = new PageStore(db, bus);
   const components = new ComponentStore(db, join(config.harnessDir, "pages", "components"), bus);
   const tickets = new TicketStore(db, bus);
+  const commands = new CommandService(config, tickets, () => deps.agent());
   const deploy = new DeployService(
     { rootDir: config.paths.rootDir, tsfDir: config.paths.tsfDir, dataDir, settings, tickets, bus, log },
     options.deployExecutor,
@@ -63,6 +65,7 @@ export async function openFactory(
   const telegram = new TelegramService({
     settings,
     tickets,
+    commands,
     deploy,
     db,
     bus,
@@ -182,6 +185,7 @@ export async function openFactory(
     pages,
     components,
     tickets,
+    commands,
     deploy,
     cron,
     snippets,
@@ -233,6 +237,7 @@ export async function openFactory(
   subagents.attach(durable, entries, (info) => agent!.sendSubagentReport(info, subagents.reporting(info.id)));
   const stopSubagentChecks = bus.onChange(() => subagents.check());
   durable.harness.resume();
+  commands.recover();
   jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
   jobs.resume();
   jobs.watch();
@@ -368,6 +373,7 @@ export async function openFactory(
       await auth.close();
       await applied.catch(() => {});
       await telegram.settle();
+      await commands.close();
       jobs.close();
       subagents.close();
       stopSubagentChecks();

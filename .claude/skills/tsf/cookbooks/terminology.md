@@ -127,10 +127,11 @@ Anything the engineer can do in the UI, the agent can do for them with a tool. T
 | Create, inspect, diff, clean up ticket worktrees | `kanban_worktree` | — |
 | Capture Playwright proof screenshot for a ticket | `kanban_screenshot` | — |
 | Request commit-pinned merge & deploy approval | `kanban_ask_approval` | — |
+| Propose a one-time command on a ticket | `kanban_ask_command` | `tsf tickets show <id>` |
 | Merge approved commit, build & deploy to MacBook | `kanban_merge_deploy`, `kanban_deploy_pending` | `tsf deploy` |
 | Configure Kanban & MacBook deploy settings | `kanban_settings` | `tsf settings set kanban.<key>=<val>` |
 
-Human gate answers (`Approve & Deploy` and `Needs work` on a ticket) are **human-only by design**: an agent that could approve its own merge would have no gate. Subscription OAuth login, submitting a callback URL or device code, cancelling login, and logout are human-only: the engineer controls which account the factory can use. Other deliberate human-only actions include stopping the agent (`Mod .`, `tsf abort`), resizing panels, pressing hotkeys, and pressing a thumb in a page (the agent saves preferences with `create_user_preference` instead).
+Only the engineer can answer a human gate, including running or declining a proposed command in the ticket or private Telegram chat. A command decision is independent of merge and deploy approval. Subscription OAuth login, submitting a callback URL or device code, cancelling login, and logout are human-only. The engineer controls which account the factory can use. Other deliberate human-only actions include stopping the agent (`Mod .`, `tsf abort`), resizing panels, pressing hotkeys, and pressing a thumb in a page (the agent saves preferences with `create_user_preference` instead).
 
 ## Old names
 

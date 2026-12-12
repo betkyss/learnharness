@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { StringEnum, Type } from "@earendil-works/pi-ai";
-import { TICKET_PRIORITIES, TICKET_STATUSES, formatGateAnswers, formatGateQuestions, type Ticket } from "@tsf/shared";
+import { COMMAND_OUTCOMES, TICKET_PRIORITIES, TICKET_STATUSES, formatGateAnswers, formatGateQuestions, type Ticket } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { IMAGE_FILE, imagesDir, saveUpload } from "../../../src/images/index.ts";
@@ -76,6 +76,11 @@ function formatTicket(t: Ticket): string {
     const aText = t.gate.kind === "question" ? formatGateAnswers(t.gate.questions, t.gate.answers, t.gate.note) : t.gate.note;
     lines.push(`gate: ${t.gate.status} (${t.gate.kind ?? "approval"}) on ${t.gate.commit.slice(0, 9)}`);
     if (qText) lines.push(qText);
+    if (t.gate.command) {
+      const cmd = t.gate.command;
+      lines.push(cmd.outcome ? COMMAND_OUTCOMES[cmd.outcome] : "Do not touch this ticket until the server reports the command result.",
+        cmd.impact, cmd.account, cmd.cwd, cmd.script);
+    }
     if (aText) lines.push(`answer:\n${aText}`);
   }
   if (t.description) lines.push("", "## Spec", t.description);
@@ -132,7 +137,7 @@ export function ticketsTool(deps: FactoryDeps) {
               .map(
                 (t) =>
                   `- ${t.id} [${t.status}] (${t.priority}) "${t.title}" plan:${t.planDone}/${t.planTotal} proofs:${t.proofCount}` +
-                  (t.gateStatus ? ` gate:${t.gateStatus}` : "") +
+                  (t.gateStatus ? ` gate:${t.gateStatus}${t.gateKind === "command" ? " (command)" : ""}` : "") +
                   (t.localCommitStatus ? ` local_commit:${t.localCommitStatus}` : "") +
                   (t.mergedCommit ? ` merged:${t.mergedCommit.slice(0, 7)}` : ""),
               )

@@ -15,7 +15,7 @@ const serverDir = join(tsfDir, "apps", "tsf-server");
 
 /** Playwright from the project, else a global install. */
 async function findChromium() {
-  const tries = ["playwright", "playwright-core"];
+  const tries = ["playwright", "playwright-core", join(serverDir, "node_modules/playwright-core/index.mjs")];
   try {
     const root = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
     tries.push(`${root}/playwright/index.mjs`, `${root}/playwright-core/index.mjs`, `${root}/@playwright/cli/node_modules/playwright-core/index.mjs`);
@@ -62,6 +62,7 @@ const server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning",
     TSF_PORT: String(port),
     TSF_TOKEN: token,
     TSF_PROVIDER: "faux",
+    TSF_ENV_FILE: "none",
     TSF_OPEN: "off",
   },
   stdio: ["ignore", "ignore", "pipe"],
@@ -83,11 +84,12 @@ try {
     if (i > 80 || server.exitCode !== null) throw new Error(`The throwaway factory did not start.\n${serverErr.slice(-800)}`);
     await new Promise((r) => setTimeout(r, 250));
   }
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.LH_TEST_CHROME || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const contexts = [];
   const t = {
     base,
     api,
+    root: join(tmp, "root"),
     /** A signed-in page in a fresh context, so localStorage starts empty. */
     async open(viewport = { width: 1440, height: 900 }) {
       const context = await browser.newContext({ viewport });

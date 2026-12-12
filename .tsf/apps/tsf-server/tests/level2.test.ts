@@ -303,7 +303,8 @@ test("preferences: thumbs in a page stack, the agent saves its own, and eager on
 });
 
 test("identity, classifier and tool summary: the agent names itself, code asks the classifier, and tool calls get summed up", async () => {
-  const f = await boot();
+  // This checks the shipped summary defaults, independent of the engineer's lines and custom prompt.
+  const f = await boot(tempDir());
   try {
     await send(f.api, "name yourself");
     assert.equal((await f.api.call<Settings>("settingsGet")).agentName, "Faux");

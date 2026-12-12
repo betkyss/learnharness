@@ -2,6 +2,8 @@
 
 The engineer can work the board from a Telegram bot. The bot is deterministic: commands and buttons, no free chat, no model behind it. It is a second interface on the same tickets and the same deploy target.
 
+One-time command requests from `kanban_ask_command` appear automatically in the owner's private chat. Only the engineer can run or decline them. Do not send duplicate instructions.
+
 What the bot does, so you know what the engineer already sees:
 
 - `/board` — counts per status and the MacBook's reachability.

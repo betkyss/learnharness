@@ -41,8 +41,31 @@ export interface TicketProof {
 }
 
 export type GateDecision = "approved" | "needs_work" | "answered";
-export type GateStatus = "pending" | GateDecision;
-export type TicketGateKind = "approval" | "question";
+export type GateStatus = "pending" | "running" | GateDecision;
+export type TicketGateKind = "approval" | "question" | "command";
+
+export type CommandDecision = "run" | "decline";
+export type CommandOutcome = "succeeded" | "failed" | "declined" | "stale" | "interrupted";
+
+export interface TicketCommand {
+  key: string;
+  script: string;
+  impact: string;
+  directory: "worktree" | "root";
+  account: string;
+  cwd: string;
+  branch: string;
+  snapshot: string;
+  outcome?: CommandOutcome;
+}
+
+export const COMMAND_OUTCOMES: Record<CommandOutcome, string> = {
+  succeeded: "Команда выполнена",
+  failed: "Команда завершилась с ошибкой",
+  declined: "Команда отклонена",
+  stale: "Запрос устарел, команда не запущена",
+  interrupted: "Выполнение прервано, проверьте результат",
+};
 
 export interface TicketQuestionOption {
   id: string;
@@ -66,8 +89,9 @@ export interface TicketQuestionAnswer {
 }
 
 export interface TicketGate {
-  /** approval: Approve & Deploy or Needs work; question: structured questions with options (Approve disabled). */
+  /** Command decisions are separate from approval to merge and deploy. */
   kind?: TicketGateKind;
+  command?: TicketCommand;
   status: GateStatus;
   /** Approval summary, or optional context shown above structured questions (or legacy freeform questions text). */
   question: string;
@@ -194,9 +218,10 @@ export const isTicketPriority = (v: unknown): v is TicketPriority =>
   typeof v === "string" && (TICKET_PRIORITIES as readonly string[]).includes(v);
 
 /** Whether the board cron job should wake the agent for this ticket. */
-export function isActionableTicket(t: Pick<TicketMeta, "status" | "gateStatus" | "localCommitStatus">): boolean {
-  if (t.localCommitStatus) return false;
+export function isActionableTicket(t: Pick<TicketMeta, "status" | "gateStatus" | "gateKind" | "localCommitStatus">): boolean {
+  if (t.localCommitStatus || t.gateStatus === "running") return false;
   if (t.status === "queue" || t.status === "plan" || t.status === "in_progress") return true;
+  if (t.gateKind === "command") return false;
   if (t.status === "review" && (t.gateStatus === "needs_work" || t.gateStatus === "answered")) return true;
   return false;
 }

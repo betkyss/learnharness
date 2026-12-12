@@ -681,3 +681,67 @@ test("telegram announces a MacBook that returns, reports a board deploy, and the
     await f.close();
   }
 });
+
+test("private command buttons show the complete script and consume the same request as the web UI", async () => {
+  // Maximum ticket length exercises the 64-byte Telegram callback limit.
+  const id = "command-" + "x".repeat(40);
+  const { f, fake, wt, executor } = await localChangesFixture(id);
+  try {
+    const { commands, tickets, telegram } = f.factory;
+    const script = "# Проверка\n" + "    # строка с отступом\n".repeat(370) + "printf done >> marker";
+    const ask = async () => {
+      const t = await commands.ask(id, { directory: "worktree", purpose: "Проверка", impact: "Создаст файл", script });
+      await telegram.settle();
+      return t.gate!.command!.key;
+    };
+    const key = await ask();
+    assert.ok(fake.sent.length > 1);
+    assert.ok(fake.sent.slice(0, -1).every((m) => !m.buttons));
+    assert.ok(fake.sent.every((m) => m.chatId === USER && m.text.length <= 4096));
+    const text = fake.sent.map((m) => m.text.replace(/^Часть \d+ из \d+\n/, "")).join("");
+    assert.ok(text.endsWith(script));
+    assert.ok(text.includes("Создаст файл"));
+    assert.ok(text.includes(wt.path));
+    const [run, decline] = fake.sent.at(-1)!.buttons![0];
+    assert.deepEqual([run.text, decline.text], ["Выполнить один раз", "Отклонить"]);
+    assert.ok(Buffer.byteLength(run.data) <= 64);
+    fake.callback(run.data, USER + 1);
+    fake.callback(run.data);
+    fake.updates.at(-1)!.callback_query!.message!.chat = { id: -10, type: "group" };
+    fake.callback(`ga:${id}:${key}`);
+    await telegram.pollOnce();
+    assert.equal(tickets.get(id)?.gateStatus, "pending");
+    fake.callback(decline.data);
+    await telegram.pollOnce();
+    await commands.settle();
+    await telegram.settle();
+    assert.equal(tickets.get(id)?.gate?.command?.outcome, "declined");
+    assert.ok(fake.sent.every((m) => fake.deleted.includes(m.message_id)));
+    assert.equal(fs.existsSync(join(wt.path, "marker")), false);
+
+    const next = await ask();
+    fake.callback(run.data);
+    await telegram.pollOnce();
+    assert.equal(tickets.get(id)?.gateStatus, "pending");
+    const button = fake.sent.at(-1)!.buttons![0][0];
+    fake.callback(button.data);
+    fake.callback(button.data);
+    await telegram.pollOnce();
+    await assert.rejects(f.api.call("ticketCommand", { params: { id, key: next }, body: { decision: "run" } }));
+    await commands.settle();
+    assert.equal(tickets.get(id)?.gate?.command?.outcome, "succeeded");
+    assert.equal(fs.readFileSync(join(wt.path, "marker"), "utf8"), "done");
+    assert.equal(executor.merges, 0);
+    assert.equal(executor.deploys, 0);
+
+    const last = await ask();
+    const card = fake.sent.at(-1)!;
+    await f.api.call("ticketCommand", { params: { id, key: last }, body: { decision: "decline" } });
+    await telegram.settle();
+    assert.ok(fake.deleted.includes(card.message_id));
+    fake.callback(card.buttons![0][0].data);
+    await telegram.pollOnce();
+    assert.equal(tickets.get(id)?.gate?.command?.outcome, "declined");
+    assert.equal(fs.readFileSync(join(wt.path, "marker"), "utf8"), "done");
+  } finally { await f.close(); }
+});

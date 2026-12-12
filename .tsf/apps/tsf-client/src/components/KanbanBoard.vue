@@ -75,6 +75,11 @@ function badgeFor(t: TicketMeta): { text: string; tone: string } | undefined {
     return t.deployedCommit ? { text: `Deployed ${t.deployedCommit.slice(0, 7)}`, tone: "ok" } : undefined;
   }
   if (t.status === "pending_deploy") return { text: "Waiting MacBook", tone: "warn" };
+  if (t.gateKind === "command") {
+    if (t.gateStatus === "pending") return { text: "Подтвердить команду", tone: "warn" };
+    if (t.gateStatus === "running") return { text: "Команда выполняется", tone: "accent" };
+    return undefined;
+  }
   if (t.localCommitStatus) {
     return { text: t.localCommitStatus === "pending" ? "Локальные правки" : "Слияние приостановлено", tone: "warn" };
   }

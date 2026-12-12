@@ -46,7 +46,7 @@ export function checkKanbanGuard(toolName: string, args: Record<string, unknown>
     const rawPath = String(args.path ?? args.file_path ?? args.filePath ?? "").trim();
     if (!rawPath) return undefined;
     if (touchesForbiddenFile(rawPath, rootDir)) {
-      return "kanban guard: editing .env, chatgpt-credentials.json or .tsf/ is blocked while the kanban guard is active.";
+      return "kanban guard: editing .env, chatgpt-credentials.json or .tsf/ is blocked. For a required factory code change, use kanban_ask_command in the ticket worktree. Never include secrets.";
     }
     if (!isInsideWorktree(rawPath, rootDir)) {
       return `kanban guard: ${toolName} is only allowed inside .worktrees/<ticket-id>. Create a worktree with kanban_worktree first.`;
@@ -57,6 +57,10 @@ export function checkKanbanGuard(toolName: string, args: Record<string, unknown>
   if (toolName !== "bash") return undefined;
   const command = String(args.command ?? "");
   if (!command.trim()) return undefined;
+
+  if (/\/v1\/tickets\/[^\s/]+\/command\/|\bticketCommand\b/.test(command)) {
+    return "kanban guard: only the engineer can answer a command request in the ticket or Telegram.";
+  }
 
   if (/\bgit\s+(?:-C\s+\S+\s+)?push\b/.test(command)) {
     return "kanban guard: git push is blocked from bash. Request engineer approval with kanban_ask_approval and use kanban_merge_deploy after Approve.";
@@ -72,7 +76,7 @@ export function checkKanbanGuard(toolName: string, args: Record<string, unknown>
     hasFileWriteRedirect(command) ||
     /\b(rm|mv|cp|chmod|chown|touch|truncate|tee|sed\s+-i|perl\s+-i)\b/.test(command);
   if (touchesSensitive && looksMutating) {
-    return "kanban guard: modifying .env, chatgpt-credentials.json or .tsf/ is blocked from bash.";
+    return "kanban guard: modifying .env, chatgpt-credentials.json or .tsf/ is blocked from bash. For required factory code changes, use kanban_ask_command without secrets.";
   }
 
   const inWorktree = bashScopedToWorktree(command, rootDir);

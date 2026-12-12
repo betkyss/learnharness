@@ -55,6 +55,7 @@ export const ROUTES = {
   ticketMerge: { method: "POST", path: "/v1/tickets/:id/merge" },
   ticketLocalDiff: { method: "GET", path: "/v1/tickets/:id/local-commit/:key" },
   ticketLocalCommit: { method: "POST", path: "/v1/tickets/:id/local-commit/:key" },
+  ticketCommand: { method: "POST", path: "/v1/tickets/:id/command/:key" },
 
   deployStatus: { method: "GET", path: "/v1/deploy/status" },
   deployRun: { method: "POST", path: "/v1/deploy/run" },

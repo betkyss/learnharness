@@ -5,6 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  COMMAND_OUTCOMES,
   TICKET_STATUSES,
   formatGateQuestions,
   localCommitNextStep,
@@ -18,6 +19,7 @@ import {
 import type { LoggerLike } from "#durable";
 import type { AgentService } from "./agent.ts";
 import type { Bus } from "./bus.ts";
+import type { CommandService } from "./commands.ts";
 import type { DeployService } from "./deploy.ts";
 import type { SettingsStore } from "./settings.ts";
 import { GATE_REFRESH_MS, TELEGRAM_DELETE_LIMIT_MS, TelegramGateStore, telegramGateKey, type TelegramGateRef } from "./telegram-gates.ts";
@@ -231,6 +233,7 @@ type Wizard =
 interface TelegramServiceOptions {
   settings: SettingsStore;
   tickets: TicketStore;
+  commands: CommandService;
   deploy: DeployService;
   db: DatabaseSync;
   bus: Bus;
@@ -257,6 +260,19 @@ function chunks(text: string, size = 4000): string[] {
   }
   if (rest.trim()) out.push(rest);
   return out.length ? out : [""];
+}
+
+// Keep indentation and whitespace across message boundaries in long scripts and here documents.
+function commandParts(text: string): string[] {
+  const parts: string[] = [];
+  while (text.length > 3900) {
+    let cut = text.lastIndexOf("\n", 3899) + 1;
+    if (cut < 1500) cut = /[\ud800-\udbff]/.test(text[3899]) ? 3899 : 3900;
+    parts.push(text.slice(0, cut));
+    text = text.slice(cut);
+  }
+  parts.push(text);
+  return parts.length === 1 ? parts : parts.map((part, i) => `Часть ${i + 1} из ${parts.length}\n${part}`);
 }
 
 function clipButton(text: string, max = 42): string {
@@ -291,6 +307,7 @@ function localCommitNotice(ticket: Ticket, request: LocalCommitRequest) {
 function gateLabelForList(t: Pick<TicketMeta, "status" | "gateStatus" | "gateKind" | "localCommitStatus">): string {
   if (t.status === "done" || t.status === "pending_deploy") return "";
   if (t.localCommitStatus) return t.localCommitStatus === "pending" ? " (локальные правки)" : " (слияние приостановлено)";
+  if (t.gateKind === "command") return t.gateStatus === "pending" ? " (подтвердить команду)" : t.gateStatus === "running" ? " (команда выполняется)" : "";
   if (t.gateStatus === "pending") return t.gateKind === "question" ? " (нужны ответы)" : " (нужен апрув)";
   if (t.gateStatus === "answered" || (t.gateKind === "question" && t.gateStatus === "needs_work")) return " (ответы отправлены)";
   if (t.gateStatus === "needs_work") return " (правки)";
@@ -300,6 +317,7 @@ function gateLabelForList(t: Pick<TicketMeta, "status" | "gateStatus" | "gateKin
 export class TelegramService {
   private readonly settings: SettingsStore;
   private readonly tickets: TicketStore;
+  private readonly commands: CommandService;
   private readonly deploy: DeployService;
   private readonly agent: () => AgentService;
   private readonly log: LoggerLike;
@@ -323,6 +341,7 @@ export class TelegramService {
   constructor(opts: TelegramServiceOptions) {
     this.settings = opts.settings;
     this.tickets = opts.tickets;
+    this.commands = opts.commands;
     this.deploy = opts.deploy;
     this.agent = opts.agent;
     this.log = opts.log;
@@ -331,7 +350,7 @@ export class TelegramService {
     this.offsetFile = join(opts.dataDir, "telegram-offset.json");
     this.gates = new TelegramGateStore(opts.db);
     this.unsubscribeTickets = opts.bus.onFrame((frame) => {
-      if (frame.type === "ticket") this.registerLocalRequest(frame.ticket);
+      if (frame.type === "ticket") this.registerRequest(frame.ticket);
       if (frame.type === "ticket" || frame.type === "ticket.deleted") void this.reconcileGateMessages();
     });
     this.loadOffset();
@@ -357,9 +376,10 @@ export class TelegramService {
     await this.gateWork;
   }
 
-  private registerLocalRequest(ticket: Ticket): void {
-    const request = ticket.localCommit;
-    if (request?.status !== "pending") return;
+  private registerRequest(ticket: Ticket): void {
+    const request = ticket.gate?.status === "pending" ? ticket.gate.command :
+      ticket.localCommit?.status === "pending" ? ticket.localCommit : undefined;
+    if (!request) return;
     const chatId = this.notifyTarget();
     if (!chatId) return;
     const ref = { chatId, ticketId: ticket.id, key: request.key };
@@ -455,6 +475,13 @@ export class TelegramService {
 
   private gateNoticeText(ticket: Ticket & { gate: NonNullable<Ticket["gate"]> }): string {
     const { gate } = ticket;
+    if (gate.command) {
+      const { script, impact, account, cwd, branch } = gate.command;
+      return [
+        `Выполнить команду один раз?\n${ticket.title}`, ticket.id, "", gate.question, impact, "",
+        account, cwd, `${branch}  ${gate.commit.slice(0, 9)}`, "", "Bash", script,
+      ].join("\n");
+    }
     return gate.kind === "question"
       ? [`Ждёт ответа: ${ticket.title}`, ticket.id, "", formatGateQuestions(gate).slice(0, 3500)].join("\n")
       : [`Нужен апрув: ${ticket.title}`, `${ticket.id}, коммит ${gate.commit.slice(0, 9)}`, gate.question.slice(0, 1200)].join("\n");
@@ -469,7 +496,7 @@ export class TelegramService {
   private async sendGateText(ref: TelegramGateRef, text: string, buttons: TelegramKeyboard): Promise<number> {
     const api = this.api();
     if (!api) throw new Error("Telegram unavailable");
-    const parts = chunks(text);
+    const parts = this.pendingGate(ref)?.gate.command ? commandParts(text) : chunks(text);
     let firstSentAt: number | undefined;
     for (const [index, part] of parts.entries()) {
       const message = await api.sendMessage(ref.chatId, part, index === parts.length - 1 ? buttons : undefined);
@@ -591,7 +618,9 @@ export class TelegramService {
     }
     if (on && !this.controller) {
       for (const meta of this.tickets.list()) {
-        if (meta.localCommitStatus === "pending") this.registerLocalRequest(this.tickets.get(meta.id)!);
+        if (meta.localCommitStatus === "pending" || (meta.gateKind === "command" && meta.gateStatus === "pending")) {
+          this.registerRequest(this.tickets.get(meta.id)!);
+        }
       }
       const controller = new AbortController();
       this.controller = controller;
@@ -930,6 +959,16 @@ export class TelegramService {
       return this.createFromWizard(chatId, first, cb.id);
     }
 
+    if (kind === "cr" || kind === "cd") {
+      const gate = first && this.tickets.get(first)?.gate;
+      if (chatId !== owner || cb.message?.chat.type !== "private" || !gate || gate.status !== "pending" ||
+          !gate.command || gate.command.key !== second) {
+        return this.answer(cb.id, "Запрос уже закрыт или обновлён");
+      }
+      this.commands.answer(first, second, kind === "cr" ? "run" : "decline");
+      return this.answer(cb.id, kind === "cr" ? "Проверяю условия запуска" : "Команда отклонена");
+    }
+
     if (kind === "lc" || kind === "ld") {
       const request = first && this.tickets.get(first)?.localCommit;
       if (chatId !== owner || !request || request.status !== "pending" || request.key !== second) {
@@ -974,7 +1013,7 @@ export class TelegramService {
       ? value === "approve" ? "ga" : value === "answer" || gate?.kind === "question" ? "gq" : "gn"
       : kind;
     const currentKey = gate && telegramGateKey(gate);
-    const valid = ticket && gate?.status === "pending" && currentKey && (
+    const valid = ticket && gate?.status === "pending" && !gate.command && currentKey && (
       isLegacy ? this.legacyGateMatches(ticket, message) : value === currentKey
     );
     if (!valid || !ticket || !currentKey) {
@@ -1140,6 +1179,14 @@ export class TelegramService {
     if (!clean) return this.send(chatId, "Укажи id: /ticket <id>");
     const ticket = this.tickets.get(clean);
     if (!ticket) return this.send(chatId, `Нет тикета ${clean}.`);
+    if (ticket.gate?.command) {
+      if (chatId !== this.notifyTarget()) return this.send(chatId, "Откройте запрос в личном чате с ботом.");
+      const gate = ticket.gate;
+      if (gate.status === "pending") {
+        const ref = { chatId, ticketId: ticket.id, key: telegramGateKey(gate) };
+        return this.render(chatId, this.gateNoticeText({ ...ticket, gate }), this.gateButtons({ id: ticket.id, gate }), editMessageId, ref, messageDate);
+      }
+    }
     if (ticket.localCommit?.status === "pending" && chatId === this.notifyTarget()) {
       const { text, buttons } = localCommitNotice(ticket, ticket.localCommit);
       const ref = { chatId, ticketId: ticket.id, key: ticket.localCommit.key };
@@ -1152,6 +1199,7 @@ export class TelegramService {
     if (ticket.mergedCommit) lines.push(`Коммит: ${ticket.mergedCommit.slice(0, 9)}`);
     if (ticket.deployedCommit) lines.push(`Задеплоено: ${ticket.deployedCommit.slice(0, 9)}`);
     if (ticket.deployError) lines.push(`Деплой: ${ticket.deployError.slice(0, 300)}`);
+    if (ticket.gate?.command) lines.push(ticket.gate.command.outcome ? COMMAND_OUTCOMES[ticket.gate.command.outcome] : "Команда выполняется");
     if (ticket.gate?.status === "pending") {
       const label = ticket.gate.kind === "question" ? "Ждёт ответа" : `Нужен апрув на коммит ${ticket.gate.commit.slice(0, 9)}`;
       const body = ticket.gate.kind === "question" ? formatGateQuestions(ticket.gate) : ticket.gate.question;
@@ -1175,6 +1223,12 @@ export class TelegramService {
 
   private gateButtons(ticket: { id: string; gate: NonNullable<Ticket["gate"]> }): TelegramKeyboard {
     const key = telegramGateKey(ticket.gate);
+    if (ticket.gate.command) {
+      return [[
+        { text: "Выполнить один раз", data: `cr:${ticket.id}:${key}` },
+        { text: "Отклонить", data: `cd:${ticket.id}:${key}` },
+      ]];
+    }
     if (ticket.gate.kind === "question") {
       return [[{ text: "Ответить", data: `gq:${ticket.id}:${key}` }]];
     }

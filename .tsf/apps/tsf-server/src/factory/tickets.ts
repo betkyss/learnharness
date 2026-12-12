@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  COMMAND_OUTCOMES,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
   formatGateAnswers,
@@ -11,9 +12,11 @@ import {
   isTicketPriority,
   isTicketStatus,
   slug,
+  type CommandOutcome,
   type GateDecision,
   type LocalCommitRequest,
   type Ticket,
+  type TicketCommand,
   type TicketGate,
   type TicketGateKind,
   type TicketMeta,
@@ -59,6 +62,12 @@ interface TicketRow {
 
 const SHORT_ID = () => randomBytes(4).toString("hex");
 const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
+
+function assertNoOpenCommand(ticket: Ticket) {
+  if (ticket.gateKind === "command" && (ticket.gateStatus === "pending" || ticket.gateStatus === "running")) {
+    throw new TicketError("Сначала отклоните запрос команды или дождитесь её завершения.");
+  }
+}
 
 function parseJson<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback;
@@ -320,6 +329,10 @@ export class TicketStore {
     const mergedCommit = patch.mergedCommit === null ? null : (patch.mergedCommit ?? cur.mergedCommit ?? null);
     const deployedCommit = patch.deployedCommit === null ? null : (patch.deployedCommit ?? cur.deployedCommit ?? null);
     const deployError = patch.deployError === null ? null : (patch.deployError ?? cur.deployError ?? null);
+    if (status !== cur.status || branch !== (cur.branch ?? null) || worktree !== (cur.worktree ?? null) ||
+        mergedCommit !== (cur.mergedCommit ?? null) || title !== cur.title || description !== cur.description) {
+      assertNoOpenCommand(cur);
+    }
     const keepRequest = status === "review" && !mergedCommit && branch === (cur.branch ?? null) && worktree === (cur.worktree ?? null);
     this.db
       .prepare(
@@ -337,6 +350,7 @@ export class TicketStore {
   setLocalCommit(id: string, request: LocalCommitRequest, note?: string): Ticket {
     const ticket = this.get(id);
     if (!ticket || ticket.mergedCommit || ticket.gate?.status === "pending") throw new TicketError("The ticket is no longer ready for merge.");
+    assertNoOpenCommand(ticket);
     if (note) ticket.notes.push({ id: SHORT_ID(), at: Date.now(), by: "system", text: note });
     this.db.prepare("UPDATE tickets SET status = 'review', local_commit = ?, notes = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(request), JSON.stringify(ticket.notes.slice(-100)), Date.now(), id);
@@ -379,14 +393,18 @@ export class TicketStore {
     return this.changed(id);
   }
 
-  /** Record a non-blocking approval or question gate pinned to a commit SHA and move the ticket to Waiting for Human. */
-  askGate(id: string, input: { question?: string; questions?: AskGateQuestionInput[]; commit: string; kind?: TicketGateKind }): Ticket {
+  /** A command request may never replace another outstanding human decision. */
+  askGate(id: string, input: { question?: string; questions?: AskGateQuestionInput[]; commit: string; kind?: "approval" | "question"; command?: TicketCommand }): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
+    assertNoOpenCommand(cur);
+    if (input.command && (cur.gateStatus === "pending" || cur.localCommit || cur.mergedCommit || cur.status === "done" || cur.status === "pending_deploy")) {
+      throw new TicketError("Запрос команды доступен только для открытого тикета без другого ожидающего решения.");
+    }
     if (cur.localCommit && cur.localCommit.status !== "failed") {
       throw new TicketError("Local changes are waiting for the engineer. Keep the existing approval and worktree.");
     }
-    const kind: TicketGateKind = input.kind === "question" ? "question" : "approval";
+    const kind: TicketGateKind = input.command ? "command" : input.kind === "question" ? "question" : "approval";
     const question = (input.question ?? "").trim();
     const questions = input.questions?.length ? sanitizeQuestions(input.questions) : undefined;
     if (kind === "approval" && !question) throw new TicketError("An approval request needs a summary question.");
@@ -399,11 +417,12 @@ export class TicketStore {
       kind,
       status: "pending",
       question: question.slice(0, 3500),
+      ...(input.command ? { command: input.command } : {}),
       ...(questions ? { questions } : {}),
       commit,
       askedAt: Date.now(),
     };
-    const notePrefix = kind === "question" ? "Asked developer questions" : "Requested approval";
+    const notePrefix = input.command ? "Requested a one-time command" : kind === "question" ? "Asked developer questions" : "Requested approval";
     const bodyText = kind === "question" ? formatGateQuestions(gate) : gate.question;
     const notes: TicketNote[] = [
       ...cur.notes,
@@ -415,11 +434,49 @@ export class TicketStore {
     return this.changed(id);
   }
 
+  /** Consume the key synchronously before any asynchronous check or process launch. */
+  decideCommand(id: string, key: string, run: boolean): Ticket {
+    const ticket = this.get(id);
+    const gate = ticket?.gate;
+    if (!ticket || ticket.status !== "review" || gate?.kind !== "command" || !gate.command ||
+        gate.status !== "pending" || gate.command.key !== key) throw new TicketError("Запрос команды уже закрыт или обновлён.");
+    gate.answeredAt = Date.now();
+    gate.status = run ? "running" : "answered";
+    if (!run) gate.command.outcome = "declined";
+    return this.saveCommand(ticket, "user", run ? "Разрешён однократный запуск команды." : COMMAND_OUTCOMES.declined);
+  }
+
+  finishCommand(id: string, key: string, outcome: Exclude<CommandOutcome, "declined">, detail: string): Ticket {
+    const ticket = this.get(id);
+    const gate = ticket?.gate;
+    if (!ticket || gate?.status !== "running" || !gate.command || gate.command.key !== key) {
+      throw new TicketError("Запуск команды уже закрыт.");
+    }
+    gate.status = "answered";
+    gate.command.outcome = outcome;
+    gate.note = detail;
+    return this.saveCommand(ticket, "system", [COMMAND_OUTCOMES[outcome], detail].filter(Boolean).join("\n"));
+  }
+
+  private saveCommand(ticket: Ticket, by: TicketNote["by"], text: string): Ticket {
+    const gate = ticket.gate!;
+    const at = Date.now();
+    ticket.notes.push({ id: SHORT_ID(), at, by, text });
+    const result = this.db.prepare(
+      `UPDATE tickets SET status = ?, gate = ?, notes = ?, updated_at = ?
+       WHERE id = ? AND json_extract(gate, '$.command.key') = ? AND json_extract(gate, '$.status') = ?`,
+    ).run(gate.status === "running" ? "review" : "queue", JSON.stringify(gate), JSON.stringify(ticket.notes.slice(-100)),
+      at, ticket.id, gate.command!.key, by === "user" ? "pending" : "running");
+    if (!result.changes) throw new TicketError("Запрос команды уже закрыт или обновлён.");
+    return this.changed(ticket.id);
+  }
+
   /** Human-only decision on a pending approval or question gate. */
   answerGate(id: string, decision: GateDecision, note?: string, answers?: TicketQuestionAnswer[]): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
     if (!cur.gate || cur.gate.status !== "pending") throw new TicketError(`Ticket "${id}" has no pending gate request.`);
+    assertNoOpenCommand(cur);
     const kind: TicketGateKind = cur.gate.kind === "question" ? "question" : "approval";
     if (kind === "question" && decision === "approved") {
       throw new TicketError(`Ticket "${id}" is waiting for developer answers, not merge approval. Send your answers instead.`);
@@ -505,6 +562,7 @@ export class TicketStore {
   delete(id: string): void {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
+    assertNoOpenCommand(cur);
     this.db.prepare("DELETE FROM tickets WHERE id = ?").run(id);
     this.bus.emit({ type: "ticket.deleted", id });
     this.bus.changed();

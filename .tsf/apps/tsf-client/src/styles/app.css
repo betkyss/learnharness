@@ -1295,10 +1295,14 @@ button.chip:hover { border-color: var(--accent); color: var(--text); }
 .banner-head .spacer { flex: 1; }
 .gate-question { margin: 0; font-size: calc(13.5px * var(--text-scale)); white-space: pre-wrap; }
 .gate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.local-commit { min-width: 0; overflow-wrap: anywhere; }
+.command-card, .local-commit { min-width: 0; overflow-wrap: anywhere; }
+.command-context { color: var(--muted); line-height: 1.55; font-size: calc(12px * var(--text-scale)); }
+.command-card summary { cursor: pointer; font-size: calc(13px * var(--text-scale)); }
+.command-card details[open] summary { margin-bottom: 8px; }
+.command-card pre { white-space: pre-wrap; tab-size: 4; }
 .local-commit ul { margin: 0; padding: 0; list-style: none; max-height: 12em; overflow: auto; font-size: calc(12px * var(--text-scale)); }
 .local-commit li { padding: 3px 0; white-space: pre-wrap; }
-.local-commit pre {
+.command-card pre, .local-commit pre {
   margin: 0; padding: 12px; max-height: 42vh; overflow: auto; border: 1px solid var(--line);
   border-radius: var(--radius); background: var(--bg); font-size: calc(12px * var(--text-scale));
 }

@@ -14,6 +14,14 @@ const PAGE_HTML = `<div class="stack">
 
 export const FAUX_RULES: FauxRule[] = [
   (turn) => {
+    if (turn.lastUser !== "Request the test ticket command") return undefined;
+    if (turn.results.length) return say(turn.results[0].text);
+    return call("kanban_ask_command", {
+      ticket_id: "command-test", directory: "root", purpose: "Проверить рабочий каталог",
+      impact: "Показать путь без изменения файлов.", script: "printf 'Проверка\\n'\npwd",
+    });
+  },
+  (turn) => {
     if (!/^# Scheduled Run:/m.test(turn.lastUser)) return undefined;
     return say("Cron run done. Nothing changed.");
   },

@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import {
   AgentModel,
+  COMMAND_OUTCOMES,
   TsfClient,
   TsfError,
   ago,
@@ -979,6 +980,8 @@ async function main() {
               ? [
                   `gate: ${t.gate.status} (${t.gate.kind ?? "approval"}, ${t.gate.commit.slice(0, 9)})`,
                   ...(t.gate.kind === "question" ? [formatGateQuestions(t.gate)] : [t.gate.question]),
+                  ...(t.gate.command ? [t.gate.command.impact, t.gate.command.account, t.gate.command.cwd, t.gate.command.script,
+                    t.gate.command.outcome ? COMMAND_OUTCOMES[t.gate.command.outcome] : "Respond in the ticket or private Telegram chat."] : []),
                   ...(t.gate.kind === "question"
                     ? (() => {
                         const ans = formatGateAnswers(t.gate.questions, t.gate.answers, t.gate.note);

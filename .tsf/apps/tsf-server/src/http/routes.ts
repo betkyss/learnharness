@@ -342,6 +342,12 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       const submission = await agent().sendAnswer(ticket, (ticket.gate?.status ?? decision) as GateDecision, note);
       res.json({ ticket, submission });
     },
+    ticketCommand: (req, res) => {
+      const { decision } = body(req);
+      if (decision !== "run" && decision !== "decline") throw invalid("Expected run or decline.");
+      factory.commands.answer(param(req.params.id), param(req.params.key), decision);
+      res.status(202).json({ ok: true });
+    },
     ticketMerge: async (req, res) => {
       res.json(await factory.deploy.mergeAndDeploy(param(req.params.id)));
     },

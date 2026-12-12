@@ -325,7 +325,7 @@ export class DeployService {
     if (!ticket) throw new TicketError(`No ticket "${ticketId}".`);
     if (ticket.status === "done" || ticket.mergedCommit) throw new TicketError(`Ticket "${ticketId}" is already done.`);
     if (ticket.localCommit) return blocked("Обновление приостановлено. Решение о локальных правках доступно в тикете.");
-    if (ticket.gate?.status === "pending") throw new TicketError("Waiting for the engineer's answer.");
+    if (ticket.gate?.status === "pending" || ticket.gate?.status === "running") throw new TicketError("Waiting for the engineer's answer or command result.");
     const upstreamCommit = opts.upstreamCommit?.trim();
     const head = await this.verifiedUpstreamHead(ticket, upstreamCommit);
     if (opts.summary?.trim()) {
@@ -541,7 +541,7 @@ export class DeployService {
           priority: "high",
           description: [
             `${stage} failed for \`${commit}\` after ${failures} automatic attempts. Waiting tickets: ${pending.map((t) => t.id).join(", ")}.`,
-            "Diagnose the failure and reproduce it locally in this ticket's worktree where possible. Verify the fix with the applicable build and smoke checks, then request commit-pinned Approve for code changes. If the failure requires a host or credentials change, ask the engineer with the evidence.",
+            "Diagnose the failure and reproduce it locally in this ticket's worktree where possible. If a necessary terminal step would require the engineer, propose it via kanban_ask_command with the evidence and impact. Keep secrets out of requests. Verify the fix with the applicable build and smoke checks, then request commit-pinned Approve for code changes.",
             "Automatic retries for this commit are paused. An explicit deploy retry or a new merged commit can resume deployment.",
             "Latest diagnostic\n\n" + error.split("\n").map((line) => "    " + line).join("\n"),
           ].join("\n\n"),
