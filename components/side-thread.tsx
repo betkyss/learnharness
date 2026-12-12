@@ -20,7 +20,7 @@ import type { SelectionAction } from "./selection-toolbar";
 import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
-import { composerSendAccent, useMobileComposerLayout } from "./mobile-composer-layout";
+import { composerSendAccent, composerStopAccent, useMobileComposerLayout } from "./mobile-composer-layout";
 import { shouldKeepSideThreadPinned } from "./chat-scroll-lockstep";
 
 /** Ask always opens the selected teaching segment's ONE conversation. Cite
@@ -426,7 +426,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 								className={cn(
 									"flex size-9 items-center justify-center rounded-full transition-colors",
 									state.answering
-										? "bg-secondary text-foreground hover:bg-row-hover"
+										? composerStopAccent
 										: canSend
 											? composerSendAccent
 											: "bg-secondary text-muted-foreground/70",

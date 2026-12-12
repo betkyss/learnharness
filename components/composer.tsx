@@ -10,7 +10,7 @@ import { PendingImageStrip, type PendingImage } from "@/components/mobile-image-
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { LearnerImageStrip, type LearnerImageClipboard } from "./learner-image-clipboard";
-import { composerSendAccent, useMobileComposerLayout } from "./mobile-composer-layout";
+import { composerSendAccent, composerStopAccent, useMobileComposerLayout } from "./mobile-composer-layout";
 
 const noSubscribe = () => () => {};
 function useIsElectronDesktop(): boolean {
@@ -207,6 +207,7 @@ export function Composer({
 	const editorRef = inputRef ?? ownInputRef;
 	const attachImages = clipboard?.addPicked ?? onAttachImages;
 	const hasMobilePill = Boolean(mobileSessionControl || dictation || attachImages);
+	const showStop = busy && !canSend;
 	const dictationActive = Boolean(dictation?.active);
 	const layout = useMobileComposerLayout<HTMLFormElement>(value, hasMobilePill && !dictationActive, { desktopStacked: !dictationActive });
 	return (
@@ -346,12 +347,12 @@ export function Composer({
 					) : (
 						<button
 							type="submit"
-							aria-label={busy && !canSend ? "Stop" : "Send"}
+							aria-label={showStop ? "Stop" : "Send"}
 							disabled={!busy && !canSend}
 							className={cn(
 								"flex size-10 shrink-0 items-center justify-center rounded-md transition-colors",
-								hasMobilePill ? "size-11 rounded-full bg-transparent" : busy && !canSend
-									? "bg-secondary text-foreground hover:bg-row-hover"
+								hasMobilePill ? "size-11 rounded-full bg-transparent" : showStop
+									? composerStopAccent
 									: cn(composerSendAccent, "disabled:opacity-40"),
 							)}
 						>
@@ -359,17 +360,17 @@ export function Composer({
 								<span
 									className={cn(
 										"flex size-9 items-center justify-center rounded-full transition-colors",
-										busy && !canSend
-											? "bg-secondary text-foreground"
+										showStop
+											? composerStopAccent
 											: canSend
 												? composerSendAccent
 												: "bg-secondary text-muted-foreground/70",
 									)}
 								>
-									{busy && !canSend ? <SquareIcon className="size-3.5" /> : <ArrowUpIcon className="size-4" />}
+									{showStop ? <SquareIcon className="size-3.5" /> : <ArrowUpIcon className="size-4" />}
 								</span>
 							) : (
-								busy && !canSend ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-4" />
+								showStop ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-4" />
 							)}
 						</button>
 					)}

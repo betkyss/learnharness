@@ -40,6 +40,7 @@ describe("floating/docked raw side conversation", () => {
 		const sendBtn = doc.querySelector('[aria-label="Send side question"]')!;
 		assert.ok(surface.contains(sendBtn), "send button lives inside the unified composer pill");
 		assert.ok(sendBtn.querySelector("svg.lucide-arrow-up"), "idle send button uses ArrowUpIcon");
+		assert.equal(sendBtn.querySelector(".bg-destructive"), null, "idle send does not use stop styling");
 		assert.equal(doc.querySelector('[data-testid="mobile-attach-button"]'), null, "no + attachment button in Side question");
 		assert.equal(doc.querySelector('[data-testid="mobile-session-settings-trigger"]'), null, "no model sparkles trigger in Side question");
 		assert.ok(doc.querySelector('[title="Pin to side"] svg.lucide-pin'));
@@ -69,7 +70,8 @@ describe("floating/docked raw side conversation", () => {
 		assert.ok(stream.querySelector(".lh-prose"), "streaming reply renders with MessageResponse .lh-prose");
 		const stopBtn = doc.querySelector('[aria-label="Stop side answer"]')!;
 		assert.ok(doc.querySelector('[data-testid="side-composer-surface"]')!.contains(stopBtn));
-		assert.ok(stopBtn.querySelector("svg.lucide-square"));
+		assert.ok(stopBtn.querySelector(".bg-destructive.text-destructive-foreground svg.lucide-square"));
+		assert.ok(!stopBtn.hasAttribute("disabled"));
 		assert.equal(doc.querySelector('textarea')!.hasAttribute("disabled"), false);
 	});
 	it("repairs only the arriving helper reply, not finished or stopped history", () => {
