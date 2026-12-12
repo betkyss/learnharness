@@ -1,10 +1,9 @@
 import type { Element, ElementContent, Root, RootContent, Text } from "hast";
 
 /**
- * Chrome may break a line on either side of an inline-block, so "f, the slope"
- * could start a line with ",". This step wraps inline code and math with the
- * punctuation directly touching it (no space between) in a `span.lh-nobreak`.
- * CSS keeps the group together and lets long code wrap inside on mobile.
+ * Chrome may break a line on either side of an inline-block. Group inline
+ * code/math and touching punctuation so they move between lines together
+ * unless too wide for the column (then the group wraps internally).
  *
  * Runs in Streamdown's rehype list, after sanitize/harden and BEFORE
  * rehype-katex (the math plugin is appended after the list), so inline math
@@ -12,7 +11,6 @@ import type { Element, ElementContent, Root, RootContent, Text } from "hast";
  * inside the wrapper. Inline = any `code` not inside `pre`.
  *
  * A link or emphasis holding only such a span counts as the span itself.
- * The group owns the overflow rules (globals.css).
  *
  * Unicode punctuation and a following trend arrow stay with the span.
  * Letters never glue, so text without spaces (CJK) keeps wrapping normally.
@@ -20,7 +18,7 @@ import type { Element, ElementContent, Root, RootContent, Text } from "hast";
  */
 export const NOBREAK_CLASS = "lh-nobreak";
 
-const FOLLOWING_MARKS = /^(?:\p{P}+|[ \t]*[↑↓]\p{P}*)/u;
+const FOLLOWING_MARKS = /^(?:\p{P}*[ \t]*[↑↓]\p{P}*|\p{P}+)/u;
 const TRAILING = /\p{P}+$/u;
 
 /** Inline wrappers that may hold nothing but a span ("[`f`](url)",
@@ -31,6 +29,36 @@ function isInlineCode(node: RootContent | ElementContent | undefined): node is E
 	if (node?.type !== "element") return false;
 	if (node.tagName === "code") return true;
 	return WRAPPERS.has(node.tagName) && node.children.length === 1 && isInlineCode(node.children[0]);
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function codeElement(node: Element): Element {
+	while (node.tagName !== "code") node = node.children[0] as Element;
+	return node;
+}
+
+function isMathCode(node: Element): boolean {
+	const classes = node.properties.className;
+	return Array.isArray(classes) && classes.some(cls => cls === "math-inline" || cls === "language-math");
+}
+
+/** Leave edge graphemes in the group's no-wrap context; only the middle
+ * can wrap. Keep a single <code> and exactly the original text for copy. */
+function wrapCodeMiddle(node: Element) {
+	const text = node.children[0];
+	if (node.children.length !== 1 || text?.type !== "text" || !text.value) return;
+	const segments = graphemes.segment(text.value);
+	const start = segments.containing(0)!.segment.length;
+	const end = segments.containing(text.value.length - 1)!.index;
+	if (start >= end) return;
+	node.children = [
+		{ type: "text", value: text.value.slice(0, start) },
+		{ type: "element", tagName: "span", properties: { className: ["lh-inline-code-middle"] }, children: [
+			{ type: "text", value: text.value.slice(start, end) },
+		] },
+		{ type: "text", value: text.value.slice(end) },
+	];
 }
 
 function glueChildren(parent: Root | Element) {
@@ -72,7 +100,20 @@ function glueChildren(parent: Root | Element) {
 			break;
 		}
 		if (group.length === 1) out.push(node);
-		else out.push({ type: "element", tagName: "span", properties: { className: [NOBREAK_CLASS] }, children: group });
+		else {
+			let math = false;
+			for (const part of group) if (part.type === "element") {
+				const code = codeElement(part);
+				if (isMathCode(code)) math = true;
+				else wrapCodeMiddle(code);
+			}
+			// One flex item exposes the first text baseline even if the group
+			// becomes a scrollport. Contents still share ordinary inline lines.
+			const children: ElementContent[] = math
+				? [{ type: "element", tagName: "span", properties: { className: ["lh-nobreak-math-body"] }, children: group }]
+				: group;
+			out.push({ type: "element", tagName: "span", properties: { className: [NOBREAK_CLASS] }, children });
+		}
 	}
 	parent.children = out;
 }

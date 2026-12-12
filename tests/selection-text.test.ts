@@ -30,6 +30,16 @@ describe("readSourceText", () => {
 		assert.equal(chunks.filter((c) => c.atomic).length, 2);
 	});
 
+	it("keeps body-font inline numerals atomic and stable for existing citations", () => {
+		const v = viewport(`<div data-source-message-id="m">about <span class="lh-inline-number" data-tex="12.5">12.5</span> units</div>`);
+		const { text, chunks } = readSourceText(sourceElements(v, "m"));
+		const numeral = v.querySelector(".lh-inline-number")!;
+		assert.equal(text, "about $12.5$ units");
+		const selector = selectorFromBoundaries(text, chunks, { node: numeral.firstChild!, offset: 1 }, { node: numeral.firstChild!, offset: 2 });
+		assert.equal(selector?.text, "$12.5$");
+		assert.deepEqual(rawRangeFor(text, selector!), { start: 6, end: 12 });
+	});
+
 	it("ignores whitespace-only text between block elements", () => {
 		const v = viewport(`<div data-source-message-id="m"><ol>\n<li>one</li>\n<li>two</li>\n</ol>\n<p>three</p></div>`);
 		assert.equal(readSourceText(sourceElements(v, "m")).text, "one\ntwo\nthree");

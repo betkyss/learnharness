@@ -12,6 +12,7 @@ import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible, isPluginWidgetLocalKey } from "./plugin-input-focus";
 import { composingQuestionKey, pluginQuestionKeySuppressed } from "./plugin-question-keys";
+import { rightPanelOrigin } from "./right-panel-state";
 import { PathInput, pathInputClassName } from "@/components/path-input";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { ToolContentResponse } from "@/components/ai-elements/message";
@@ -50,7 +51,7 @@ import type { PrepareBuiltinSubmission } from "./plugin-submission-adapters";
 import { LearnerImageStrip, useLearnerImageClipboard } from "./learner-image-clipboard";
 import type { ClipboardImageDraft } from "./clipboard-images";
 import { ConfidenceControl, QC_CONFIDENCE_ROW, QC_CONFIDENCE_LABEL, QC_CONFIDENCE_TRACK, QC_CONFIDENCE_VALUE } from "@/components/confidence-rail";
-import { QuestionOptionRow, QuestionOptionMark, QC_OPTION_LIST, QC_OPTION_ROW, QC_OPTION_MARK, QC_OPTION_LETTER, QC_OPTION_LABEL, QC_NUMBER_HINT } from "@/components/question-option-presentation";
+import { QuestionOptionRow, QuestionOptionMark, QC_OPTION_LIST, QC_OPTION_ROW, QC_OPTION_MARK, QC_OPTION_LABEL, QC_OPTION_LETTER, QC_NUMBER_HINT } from "@/components/question-option-presentation";
 import {
 	ANSWER_COLUMN_FRAME,
 	ANSWER_OPTIONS_PAD,
@@ -703,7 +704,7 @@ function QuestionDockForm({
 			if (!e.repeat && otherFocusKey.current === key) otherFocusKey.current = null;
 			// Tab is already default-prevented by provider capture; do not
 			// treat that as a claim. Eligibility, not focus alone, owns rows.
-			if (!isInteractionScopeEligible(rootRef.current, controller)) return;
+			if (rightPanelOrigin(e.target) || !isInteractionScopeEligible(rootRef.current, controller)) return;
 			const t = e.target as HTMLElement | null;
 			// A TYPING field is where keys mean text (owner round 4): the
 			// thinking/answer fields, search boxes, renames — never a range

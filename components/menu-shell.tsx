@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { popupAnchorRect, useAnchoredPlacement, type PopupAlign, type PopupPlacement, type PopupSide } from "./anchored-popup-placement";
 import { createPortal } from "react-dom";
 import { cycleModelPickerFocus, useMenuSaveFocus, walkMenuButtons } from "./menu-keyboard";
 import { INTERACTION_LAYER_Z_BASE } from "./host-dialog";
@@ -52,16 +53,9 @@ const CAP_VH = 0.6; // 60vh — the graph pattern's cap
 export const MENU_OPEN_EVENT = "lh:menu-open";
 export const MENU_CLOSE_EVENT = "lh:menu-close";
 
-export type MenuSide = "up" | "down";
-export type MenuAlign = "left" | "right";
-
-/** One placement decision. `style` is the fixed-position payload; the side
- *  rides back for the flip assertion in tests. */
-export interface MenuPlacement {
-	side: MenuSide;
-	style: Record<string, string | number>;
-	maxHeight: number;
-}
+export type MenuSide = PopupSide;
+export type MenuAlign = PopupAlign;
+export type MenuPlacement = PopupPlacement;
 
 /** Pure: the placement decision — anchored rect + viewport + the menu's
  *  UNCAPPED content height (scrollHeight, so re-placements after a search
@@ -70,7 +64,7 @@ export interface MenuPlacement {
  *  other side is roomier. The cap always keeps the menu inside its side's
  *  room and viewport bounds, including short viewports. */
 export function computeMenuPlacement(
-	rect: { top: number; bottom: number; left: number; right: number },
+	rect: NonNullable<ReturnType<typeof popupAnchorRect>>,
 	viewport: { width: number; height: number; offsetTop?: number; offsetLeft?: number },
 	contentHeight: number,
 	preferredSide: MenuSide,
@@ -103,22 +97,8 @@ export function computeMenuPlacement(
 	const desiredLeft = align === "right" ? rect.right - width : rect.left;
 	const left = Math.max(vpLeft + EDGE, Math.min(desiredLeft, vpRight - EDGE - width));
 	return { side, style: { left, top, maxWidth: viewportWidth }, maxHeight };
-
 }
-
-type AnchorRect = { top: number; bottom: number; left: number; right: number };
-
-/** The rect a menu places against: a virtual anchor (a text range) wins
- *  when it yields one, else the element seam. */
-export function menuAnchorRect(
-	{ getAnchorRect, anchorRef, anchorTestid }: { getAnchorRect?: () => AnchorRect | null; anchorRef?: RefObject<HTMLElement | null>; anchorTestid?: string },
-	doc: Pick<Document, "querySelector">,
-): AnchorRect | null {
-	const virtual = getAnchorRect?.();
-	if (virtual) return virtual;
-	const element = anchorRef ? anchorRef.current : anchorTestid !== undefined ? doc.querySelector(`[data-testid="${anchorTestid}"]`) : null;
-	return element?.getBoundingClientRect() ?? null;
-}
+export const menuAnchorRect = popupAnchorRect;
 
 /** The shared shell. One anchor seam: pass `anchorRef` (a live element
  *  ref) or `anchorTestid` (the settings section's pattern — the trigger is
@@ -140,7 +120,7 @@ export function MenuShell({
 }: {
 	anchorRef?: RefObject<HTMLElement | null>;
 	anchorTestid?: string;
-	getAnchorRect?: () => AnchorRect | null;
+	getAnchorRect?: Parameters<typeof popupAnchorRect>[0]["getAnchorRect"];
 	/** The menu body's own testid (sites assert it). */
 	testid: string;
 	/** Which way the menu opens from the anchor when both sides fit. */
@@ -161,7 +141,6 @@ export function MenuShell({
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
 	const rememberFocus = useMenuSaveFocus(pending);
-	const [placed, setPlaced] = useState<MenuPlacement | null>(null);
 	const focusedOnceRef = useRef(false);
 	const controller = useInteractionLayers();
 	const anchor = () => {
@@ -174,6 +153,8 @@ export function MenuShell({
 	const originOwner = controller.ownerOf(anchor());
 	const layer = useInteractionLayer({ kind: "popup", enabled: true, rootRef: menuRef, anchorRef: anchorRef ?? resolvedAnchorRef, ownerId: ownerId ?? originOwner?.id, onClose });
 	const portal = controller.getPortalContainer(anchor(), ownerId ?? originOwner?.id);
+	const placed = useAnchoredPlacement({ root: menuRef, anchorRef, anchorTestid, getAnchorRect, preferredSide, align, portal,
+		menuPlacement: computeMenuPlacement });
 
 	// Announce open↔close for lockable surfaces (see MENU_OPEN_EVENT).
 	useEffect(() => {
@@ -211,58 +192,6 @@ export function MenuShell({
 		if (cycleModelPickerFocus(e)) return;
 		walkMenuButtons(e, e.currentTarget);
 	};
-
-	// Read through a ref so a fresh callback each render never re-runs placement.
-	const getAnchorRectRef = useRef(getAnchorRect);
-	getAnchorRectRef.current = getAnchorRect;
-
-	// Measure + (re)place: on mount, then on every capture-phase scroll and
-	// resize (rAF-throttled). scrollHeight keeps the flip decision honest
-	// after the content changes shape (a search filtering the list).
-	useLayoutEffect(() => {
-		let raf = 0;
-		const place = () => {
-			const rect = menuAnchorRect({ getAnchorRect: getAnchorRectRef.current, anchorRef, anchorTestid }, document);
-			if (!rect || !menuRef.current) return;
-			const vv = window.visualViewport;
-			const p = computeMenuPlacement(
-				rect,
-				{
-					width: vv && vv.width > 0 ? vv.width : window.innerWidth,
-					height: vv && vv.height > 0 ? vv.height : window.innerHeight,
-					offsetTop: vv ? vv.offsetTop : 0,
-					offsetLeft: vv ? vv.offsetLeft : 0,
-				},
-				menuRef.current.scrollHeight,
-				preferredSide,
-				align,
-				menuRef.current.getBoundingClientRect().width,
-			);
-			setPlaced(p);
-		};
-		place();
-		const rePlace = () => {
-			if (raf) cancelAnimationFrame(raf);
-			raf = requestAnimationFrame(place);
-		};
-		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(rePlace);
-		if (menuRef.current) observer?.observe(menuRef.current);
-		const mutations = typeof MutationObserver === "undefined" ? null : new MutationObserver(rePlace);
-		if (menuRef.current) mutations?.observe(menuRef.current, { childList: true, subtree: true, characterData: true });
-		window.addEventListener("scroll", rePlace, true);
-		window.addEventListener("resize", rePlace);
-		window.visualViewport?.addEventListener("resize", rePlace);
-		window.visualViewport?.addEventListener("scroll", rePlace);
-		return () => {
-			if (raf) cancelAnimationFrame(raf);
-			observer?.disconnect();
-			mutations?.disconnect();
-			window.removeEventListener("scroll", rePlace, true);
-			window.removeEventListener("resize", rePlace);
-			window.visualViewport?.removeEventListener("resize", rePlace);
-			window.visualViewport?.removeEventListener("scroll", rePlace);
-		};
-	}, [anchorRef, anchorTestid, preferredSide, align]);
 
 	// First pass: mounted hidden at the viewport's top-left so the layout
 	// effect can measure the real content height before anything is seen.

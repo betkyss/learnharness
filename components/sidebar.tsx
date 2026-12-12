@@ -68,7 +68,8 @@ import type { ChatGPTControlBridge, NativeSubscriptionControlBridge } from "@/sr
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
 import { isMobileTouchViewport, type MobileViewportWindowLike } from "@/components/use-narrow-viewport";
-const SIDEBAR_AUTOCLOSE = 928;
+import type { DesktopUIPreferences } from "@/components/ui-preferences";
+export const SIDEBAR_AUTOCLOSE = 928;
 
 /** True when the sidebar must stay in overlay-drawer mode: narrow browser windows
  *  (< SIDEBAR_AUTOCLOSE) OR touch phones rotated to landscape (e.g. 932×430 iPhone
@@ -93,12 +94,15 @@ declare global {
 			chooseAttachmentFolder?: () => Promise<string | null>;
 			/** Open only the app-owned community plugins directory. */
 			openPluginsFolder?: () => Promise<void>;
+			/** Host-owned device UI preferences. Not a plugin API. */
+			uiPreferences?: DesktopUIPreferences;
 			/** External Next desktop-dev uses the server's web connections. */
 			subscriptionTransport?: "desktop" | "web";
 			openSubscriptionBrowser?: (action: string) => Promise<void>;
 			chatgpt?: ChatGPTControlBridge;
 			subscriptions?: NativeSubscriptionControlBridge;
-			expandWindow: () => void;
+			/** Optional minimum viewport width in CSS pixels; no argument keeps the sidebar behavior. */
+			expandWindow: (minimumCssWidth?: number) => void;
 			/** Native chrome follows the active theme (theme wave): main sets
 			 *  themeSource and repaints the window background / overlay. */
 			setAppearance?: (a: { mode: ThemeMode; background: string }) => void;
@@ -119,9 +123,21 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; toggle: () => void; overlay: boolean; openOverlay: () => void; close: () => void; initialOrganization?: SourceOrganization }>({
- overlay: false, openOverlay: () => {}, close: () => {},
+const SidebarContext = createContext<{
+	open: boolean;
+	/** Inline preference independent of temporary suppression or the mobile drawer. */
+	requestedOpen: boolean;
+	toggle: () => void;
+	overlay: boolean;
+	openOverlay: () => void;
+	close: () => void;
+	initialOrganization?: SourceOrganization;
+}>({
+	overlay: false,
+	openOverlay: () => {},
+	close: () => {},
 	open: false,
+	requestedOpen: false,
 	toggle: () => {},
 });
 
@@ -258,7 +274,10 @@ export function SidebarProvider({ children, initialOrganization }: { children: R
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: narrow ? (!IS_ELECTRON && drawerOpen) : open, toggle, overlay: narrow && !IS_ELECTRON, openOverlay: () => setDrawerOpen(true), close: () => setDrawerOpen(false), initialOrganization }}>
+		<SidebarContext.Provider value={{
+			open: narrow ? (!IS_ELECTRON && drawerOpen) : open, requestedOpen: open, toggle,
+			overlay: narrow && !IS_ELECTRON, openOverlay: () => setDrawerOpen(true), close: () => setDrawerOpen(false), initialOrganization,
+		}}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("lh-app-root flex h-[var(--vvh,var(--lh-app-height,100dvh))]", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform,translate]")}>{children}</div>
 		</SidebarContext.Provider>

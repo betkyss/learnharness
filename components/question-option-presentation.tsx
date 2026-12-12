@@ -7,6 +7,7 @@ export const QC_OPTION_LIST = "flex flex-col gap-2 pb-2";
 export const QC_OPTION_ROW = "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-sm outline-none transition-colors";
 export const QC_OPTION_MARK = "flex size-[18px] shrink-0 items-center justify-center border";
 export const QC_OPTION_LETTER = "text-xs font-medium leading-none";
+// Let Markdown wrap locally rather than widening the row.
 export const QC_OPTION_LABEL = "min-w-0 flex-1";
 // Native dock's number hint, also used by the detached layout probe.
 export const QC_NUMBER_HINT = "ml-auto text-xs text-muted-foreground/60";

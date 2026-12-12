@@ -358,6 +358,21 @@ describe("plan popup (live derivation)", () => {
 		assert.match(html, /opacity: ?0[;,}]/, "diagram hidden until the first fit applies");
 	});
 
+	it("uses the named host cover without a visible heading or inner canvas box", () => {
+		const html = renderToStaticMarkup(<PlanPopup messages={messages()} onClose={() => {}} />);
+		assert.match(html, /role="region" aria-label="The full plan"/);
+		assert.match(html, /data-page-surface-frame=""/);
+		assert.doesNotMatch(html, /(?:>The plan<|live — statuses derive from your check outcomes)/);
+		const viewport = /<div [^>]*data-plan-viewport=""[^>]*>/.exec(html)?.[0];
+		assert.ok(viewport);
+		assert.doesNotMatch(viewport, /\b(?:rounded\S*|border\S*)\b/);
+		assert.match(html, /Drag to pan · <span class="md:hidden">pinch<\/span><span class="hidden md:inline">scroll<\/span> to zoom/);
+		assert.match(html, /data-sidebar-swipe-ignore=""/);
+		for (const label of ["Close", "Zoom out", "Fit plan to screen", "Zoom in"]) {
+			assert.equal(html.split(`aria-label="${label}"`).length - 1, 1);
+		}
+	});
+
 	it("dims an arrow when EITHER end is gray — white needs both ends white (owner, 2026-09-26)", () => {
 		// x upcoming → y visited: the OLD rule (target-only) painted this
 		// white; the new rule keeps it gray — a gray box's outgoing arrows

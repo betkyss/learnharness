@@ -1,143 +1,105 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type TouchEvent as ReactTouchEvent } from "react";
 import { createPortal } from "react-dom";
-import type { LucideIcon } from "lucide-react";
+import { PuzzleIcon } from "lucide-react";
+import type { PluginSurfaceTarget } from "@/src/core";
 import { Button } from "./ui/button";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
-import { captureSelection, type CapturedSelection } from "./selection-text";
+import { composingQuestionKey, pluginQuestionKeySuppressed } from "./plugin-question-keys";
+import { findCurrentSurfaceBoundary, findSurfaceBoundary } from "./plugin-surface-targets";
+import { captureSelection, sameSelection, type CapturedSelection } from "./selection-text";
+import type { SelectionAction } from "./selection-action-registry";
 import {
 	isSelectionRectVisible, observeSelectionActions, resolveSelectionActionPosition,
 	type RectLike, type SelectionActionPoint,
 } from "./selection-actions";
 import { isMobileSheetViewport } from "./use-narrow-viewport";
 
-/** One button on the toolbar. Cite is the first; side questions adds more. */
-export interface SelectionAction {
-	id: string;
-	label: string;
-	ariaLabel: string;
-	icon: LucideIcon;
-	/** A reason the action can't run for this selection (e.g. "Shorten
-	 *  selection"): shown instead of the label, button disabled. */
-	disabledLabel?: (capture: CapturedSelection) => string | null;
-	visible: (capture: CapturedSelection) => boolean;
-	/** Return true when handled: the selection clears and the toolbar closes. */
-	onSelect: (capture: CapturedSelection) => boolean;
+/** Resolve availability once per action per render. Native and plugin entries
+ * share rendering; their adapters own synchronous admission on a fresh capture. */
+export function resolveSelectionButtons(actions: readonly SelectionAction[], capture: CapturedSelection) {
+	return actions.flatMap(action => {
+		const state = action.availability(capture);
+		return state ? [{ action, ...state }] : [];
+	});
 }
 
-export function runSelectionAction(action: SelectionAction, capture: CapturedSelection): boolean {
-	if (action.disabledLabel?.(capture)) return false;
-	return action.onSelect(capture);
-}
+type SelectionButton = ReturnType<typeof resolveSelectionButtons>[number];
+type ActionTouchStart = { key: string; x: number; y: number };
 
-function SelectionToolbarButton({
-	action,
-	disabled,
-	onTouchStartRecord,
-	onTouchEndAction,
-	onTouchCancelRecord,
-	onClickAction,
-}: {
-	action: SelectionAction;
-	disabled: string | null;
-	onTouchStartRecord: (id: string, point: { x: number; y: number } | null) => void;
-	onTouchEndAction: (action: SelectionAction, disabled: string | null, event: React.TouchEvent<HTMLButtonElement>) => void;
-	onTouchCancelRecord: () => void;
-	onClickAction: (action: SelectionAction) => void;
+function SelectionToolbarButton({ button, recordTouchStart, onTouchEnd, onTouchCancel, onClick }: {
+	button: SelectionButton;
+	recordTouchStart: (start: ActionTouchStart | null) => void;
+	onTouchEnd: (button: SelectionButton, event: ReactTouchEvent<HTMLButtonElement>) => void;
+	onTouchCancel: () => void;
+	onClick: (action: SelectionAction) => void;
 }) {
+	const { action, disabledLabel, busy } = button;
+	const key = action.key;
 	const buttonRef = useRef<HTMLButtonElement>(null);
-	const onTouchStartRef = useRef(onTouchStartRecord);
-	onTouchStartRef.current = onTouchStartRecord;
+	const recordStartRef = useRef(recordTouchStart);
+	recordStartRef.current = recordTouchStart;
 
-	// React attaches JSX onTouchStart as passive, so preventDefault() there is
-	// ignored by browsers and logs a passive-listener error. Attach a non-passive
-	// native listener so mobile Safari/Chrome truly preserves the text selection.
+	// React's delegated touchstart is passive. The native non-passive
+	// listener keeps mobile Safari/Chrome from clearing the selection.
 	useEffect(() => {
-		const el = buttonRef.current;
-		if (!el) return;
+		const element = buttonRef.current;
+		if (!element) return;
 		const onNativeTouchStart = (event: TouchEvent) => {
 			if (event.cancelable) event.preventDefault();
 			const touch = event.touches?.[0];
-			onTouchStartRef.current(action.id, touch ? { x: touch.clientX, y: touch.clientY } : null);
+			recordStartRef.current(touch ? { key, x: touch.clientX, y: touch.clientY } : null);
 		};
-		el.addEventListener("touchstart", onNativeTouchStart, { passive: false });
-		return () => el.removeEventListener("touchstart", onNativeTouchStart);
-	}, [action.id]);
+		element.addEventListener("touchstart", onNativeTouchStart, { passive: false });
+		return () => element.removeEventListener("touchstart", onNativeTouchStart);
+	}, [key]);
 
-	const Icon = action.icon;
-	return (
-		<Button
-			ref={buttonRef}
-			type="button"
-			size="xs"
-			variant="outline"
-			disabled={disabled !== null}
-			aria-label={disabled ?? action.ariaLabel}
-			className="bg-popover shadow-md dark:bg-popover dark:hover:bg-row-hover max-md:h-8 max-md:px-2.5"
-			// Keep the learner's selection alive through pointer & touch taps.
-			onPointerDown={(event) => event.preventDefault()}
-			onTouchEnd={(event) => onTouchEndAction(action, disabled, event)}
-			onTouchCancel={onTouchCancelRecord}
-			onClick={() => onClickAction(action)}
-		>
-			<Icon aria-hidden="true" className="size-3.5" />
-			{disabled ?? action.label}
-		</Button>
-	);
+	const Icon = typeof action.icon === "string" ? PuzzleIcon : action.icon ?? PuzzleIcon;
+	return <Button ref={buttonRef} type="button" size="xs" variant="outline"
+		disabled={disabledLabel !== null || busy} aria-busy={busy || undefined}
+		aria-label={disabledLabel ?? action.ariaLabel ?? action.name}
+		title={disabledLabel ?? action.name}
+		className="min-w-0 max-w-full bg-popover shadow-md dark:bg-popover dark:hover:bg-row-hover max-md:h-8 max-md:px-2.5"
+		onPointerDown={event => event.preventDefault()}
+		onTouchEnd={event => onTouchEnd(button, event)}
+		onTouchCancel={onTouchCancel}
+		onClick={() => onClick(action)}>
+		{typeof action.icon === "string" && action.icon ? <span aria-hidden="true" data-slot="button-icon"
+			className="inline-flex size-3.5 shrink-0 items-center justify-center [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: action.icon }} />
+			: <Icon aria-hidden="true" className="size-3.5" />}
+		<span className="truncate">{disabledLabel ?? action.name}</span>
+	</Button>;
 }
 
-export function SelectionToolbarButtons({ capture, actions, onDone }: {
-	capture: CapturedSelection;
-	actions: readonly SelectionAction[];
-	onDone: () => void;
+export function SelectionToolbarButtons({ buttons, onInvoke }: {
+	buttons: ReturnType<typeof resolveSelectionButtons>;
+	onInvoke: (action: SelectionAction) => void;
 }) {
-	const touchStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
+	const touchStartRef = useRef<ActionTouchStart | null>(null);
 	const lastTouchHandledAtRef = useRef(0);
-	const execute = (action: SelectionAction) => {
-		if (runSelectionAction(action, capture)) onDone();
-	};
-	const handleTouchStartRecord = (id: string, point: { x: number; y: number } | null) => {
-		touchStartRef.current = point ? { id, x: point.x, y: point.y } : null;
-	};
-	const handleTouchEnd = (action: SelectionAction, disabled: string | null, event: React.TouchEvent<HTMLButtonElement>) => {
+	const handleTouchEnd = ({ action, disabledLabel, busy }: SelectionButton, event: ReactTouchEvent<HTMLButtonElement>) => {
 		const start = touchStartRef.current;
 		touchStartRef.current = null;
-		if (!start || start.id !== action.id || disabled !== null) return;
+		if (!start || start.key !== action.key || disabledLabel !== null || busy) return;
 		const touch = event.changedTouches?.[0];
 		if (touch && Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 16) return;
 		if (event.cancelable) event.preventDefault();
 		lastTouchHandledAtRef.current = Date.now();
-		execute(action);
+		onInvoke(action);
 	};
-	const handleTouchCancel = () => { touchStartRef.current = null; };
-	const handleClick = (action: SelectionAction) => {
-		if (Date.now() - lastTouchHandledAtRef.current < 450) return;
-		execute(action);
-	};
-	return (
-		<>
-			{actions.filter((action) => action.visible(capture)).map((action) => (
-				<SelectionToolbarButton
-					key={action.id}
-					action={action}
-					disabled={action.disabledLabel?.(capture) ?? null}
-					onTouchStartRecord={handleTouchStartRecord}
-					onTouchEndAction={handleTouchEnd}
-					onTouchCancelRecord={handleTouchCancel}
-					onClickAction={handleClick}
-				/>
-			))}
-		</>
-	);
+	return <>{buttons.map(button => <SelectionToolbarButton key={button.action.key} button={button}
+		recordTouchStart={start => { touchStartRef.current = start; }}
+		onTouchEnd={handleTouchEnd} onTouchCancel={() => { touchStartRef.current = null; }}
+		onClick={action => { if (Date.now() - lastTouchHandledAtRef.current >= 450) onInvoke(action); }} />)}</>;
 }
 
 /** Clip rects of every scrolling ancestor between a node and the viewport. */
 function clipsFor(node: Node, viewport: HTMLElement): RectLike[] {
 	const clips: RectLike[] = [viewport.getBoundingClientRect()];
 	for (let element = node.parentElement; element && element !== viewport; element = element.parentElement) {
-		const style = getComputedStyle(element);
+		const style = viewport.ownerDocument.defaultView!.getComputedStyle(element);
 		const clipX = style.overflowX !== "visible";
 		const clipY = style.overflowY !== "visible";
 		if (!clipX && !clipY) continue;
@@ -157,11 +119,13 @@ function clipsFor(node: Node, viewport: HTMLElement): RectLike[] {
 /** Is any selected line box actually on screen (e.g. not scrolled away
  *  inside a code block's hidden overflow)? */
 function selectionVisible(range: Range, viewport: HTMLElement): boolean {
-	const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
-	let node: Node | null = range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer : walker.nextNode();
+	const doc = viewport.ownerDocument;
+	const view = doc.defaultView!;
+	const walker = doc.createTreeWalker(range.commonAncestorContainer, view.NodeFilter.SHOW_TEXT);
+	let node: Node | null = range.commonAncestorContainer.nodeType === view.Node.TEXT_NODE ? range.commonAncestorContainer : walker.nextNode();
 	for (; node; node = walker.nextNode()) {
 		if (!range.intersectsNode(node)) continue;
-		const slice = document.createRange();
+		const slice = doc.createRange();
 		slice.selectNodeContents(node);
 		if (node === range.startContainer) slice.setStart(node, range.startOffset);
 		if (node === range.endContainer) slice.setEnd(node, range.endOffset);
@@ -173,148 +137,185 @@ function selectionVisible(range: Range, viewport: HTMLElement): boolean {
 }
 
 interface ToolbarState {
+	viewport: HTMLElement;
+	pageTarget: PluginSurfaceTarget;
 	capture: CapturedSelection;
 	position: SelectionActionPoint;
 	placement: "desktop" | "touch";
 	bounds: RectLike;
-	selectionRect: RectLike | null;
-	firstLineRect: RectLike | null;
+	selectionRect: RectLike;
+	firstLineRect: RectLike;
+}
+
+function selectionViewport(view: Window) {
+	const vv = view.visualViewport;
+	return { width: vv?.width ?? view.innerWidth, height: vv?.height ?? view.innerHeight, offsetTop: vv?.offsetTop ?? 0 };
+}
+
+/** A visible, current native page instance is required for all actions. */
+function activeTranscript(viewport: HTMLElement | null, pageTarget: PluginSurfaceTarget | undefined, controller: ReturnType<typeof useOptionalInteractionLayers>): viewport is HTMLElement {
+	const boundary = findSurfaceBoundary(pageTarget);
+	return !!boundary && isInteractionScopeEligible(viewport, controller) && !!viewport &&
+		boundary.body.contains(viewport) && findCurrentSurfaceBoundary(viewport.ownerDocument) === boundary;
+}
+
+function visibleCapture(viewport: HTMLElement): CapturedSelection | null {
+	const capture = captureSelection(viewport, viewport.ownerDocument.defaultView!.getSelection());
+	return capture && isSelectionRectVisible(capture.range.getBoundingClientRect(), [viewport.getBoundingClientRect()]) && selectionVisible(capture.range, viewport) ? capture : null;
+}
+
+/** Only the selected transcript (or neutral document focus) can enter the
+ * toolbar. Never intercept the companion's local Tab or another live field. */
+function selectionKeyOrigin(event: KeyboardEvent, viewport: HTMLElement, toolbar: HTMLElement) {
+	const doc = viewport.ownerDocument;
+	const target = event.target;
+	if (target === doc || target === doc.body || target === doc.documentElement) return true;
+	if (!(target instanceof doc.defaultView!.Element)) return false;
+	return toolbar.contains(target) || (viewport.contains(target) && !target.closest("button, input, textarea, select, [role=button], [contenteditable]"));
 }
 
 /** The floating toolbar over a tutor-text selection inside `viewport`. */
-export function SelectionToolbar({ viewport, actions }: { viewport: HTMLElement | null; actions: readonly SelectionAction[] }) {
+export function SelectionToolbar({ viewport, pageTarget, actions }: { viewport: HTMLElement | null; pageTarget: PluginSurfaceTarget | undefined; actions: readonly SelectionAction[] }) {
 	const controller = useOptionalInteractionLayers();
 	const [state, setState] = useState<ToolbarState | null>(null);
+	const stateRef = useRef<ToolbarState | null>(null);
 	const toolbarRef = useRef<HTMLDivElement>(null);
+	const openerRef = useRef<HTMLElement | null>(null);
 	const observerRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
 	const actionsRef = useRef(actions);
 	actionsRef.current = actions;
+	const replaceState = (next: ToolbarState | null) => { stateRef.current = next; setState(next); };
+	const current = state && state.viewport === viewport && state.pageTarget === pageTarget && activeTranscript(viewport, pageTarget, controller) ? state : null;
+	const buttons = current ? resolveSelectionButtons(actions, current.capture) : [];
 
-	// Clamp / position inside the window once the real size is known, before paint.
+	// Measure intrinsic width (independent of the provisional left offset),
+	// and re-clamp when a refresh changes the number or size of buttons.
 	useLayoutEffect(() => {
 		const toolbar = toolbarRef.current;
-		if (!toolbar || !state) return;
+		if (!toolbar || !current) return;
 		const rect = toolbar.getBoundingClientRect();
-		if (state.placement === "touch") {
-			const vv = window.visualViewport;
+		const view = toolbar.ownerDocument.defaultView!;
+		if (current.placement === "touch") {
 			const resolved = resolveSelectionActionPosition({
-				bounds: state.bounds,
-				selectionRect: state.selectionRect,
-				firstLineRect: state.firstLineRect,
-				pointer: null,
-				viewport: {
-					width: vv?.width ?? window.innerWidth,
-					height: vv?.height ?? window.innerHeight,
-					offsetTop: vv?.offsetTop ?? 0,
-				},
-				placement: "touch",
-				toolbarSize: { width: rect.width, height: rect.height },
+				bounds: current.bounds, selectionRect: current.selectionRect, firstLineRect: current.firstLineRect,
+				pointer: null, viewport: selectionViewport(view), placement: "touch", toolbarSize: { width: rect.width, height: rect.height },
 			});
 			toolbar.style.left = `${resolved.x}px`;
 			toolbar.style.top = `${resolved.y}px`;
 			return;
 		}
-		toolbar.style.left = `${Math.max(8, Math.min(state.position.x, window.innerWidth - rect.width - 8))}px`;
-		toolbar.style.top = `${Math.max(8, Math.min(state.position.y, window.innerHeight - rect.height - 8))}px`;
-	}, [state]);
+		toolbar.style.left = `${Math.max(8, Math.min(current.position.x, view.innerWidth - rect.width - 8))}px`;
+		toolbar.style.top = `${Math.max(8, Math.min(current.position.y, view.innerHeight - rect.height - 8))}px`;
+	});
 
 	useEffect(() => {
-		if (!viewport) return;
-		const clear = () => setState(null);
-		const eligible = () => isInteractionScopeEligible(viewport, controller);
-		const unsubscribe = controller?.subscribe(() => { if (!eligible()) clear(); });
+		if (!viewport || !pageTarget) return;
+		const boundary = findSurfaceBoundary(pageTarget);
+		if (!boundary) return;
+		const doc = viewport.ownerDocument, view = doc.defaultView!;
+		const clear = () => replaceState(null);
+		const eligible = () => activeTranscript(viewport, pageTarget, controller);
 		const update = (pointer: SelectionActionPoint | null) => {
 			if (!eligible()) { clear(); return; }
-			const capture = captureSelection(viewport, window.getSelection());
-			if (!capture || !actionsRef.current.some((action) => action.visible(capture))) { clear(); return; }
-			const viewportRect = viewport.getBoundingClientRect();
-			if (!isSelectionRectVisible(capture.range.getBoundingClientRect(), [viewportRect]) || !selectionVisible(capture.range, viewport)) { clear(); return; }
-			const lines = Array.from(capture.range.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
-			const isTouch = pointer === null && (isMobileSheetViewport(window) || Boolean(window.matchMedia?.("(pointer: coarse)")?.matches));
-			const placement: "desktop" | "touch" = isTouch ? "touch" : "desktop";
-			const lastLine = lines.at(-1) ?? capture.range.getBoundingClientRect();
-			const firstLine = lines[0] ?? capture.range.getBoundingClientRect();
-			const onText = pointer !== null && lines.some((line) =>
-				pointer.x >= line.left - 8 && pointer.x <= line.right + 8 && pointer.y >= line.top - 8 && pointer.y <= line.bottom + 8);
-			const vv = window.visualViewport;
-			setState({
-				capture,
-				placement,
-				bounds: viewportRect,
-				selectionRect: lastLine,
-				firstLineRect: firstLine,
+			const capture = visibleCapture(viewport);
+			if (!capture) { clear(); return; }
+			const bounds = viewport.getBoundingClientRect();
+			const lines = Array.from(capture.range.getClientRects()).filter(rect => rect.width > 0 || rect.height > 0);
+			const isTouch = pointer === null && (isMobileSheetViewport(view) || Boolean(view.matchMedia?.("(pointer: coarse)")?.matches));
+			const placement = isTouch ? "touch" : "desktop";
+			const selectionRect = lines.at(-1) ?? capture.range.getBoundingClientRect();
+			const firstLineRect = lines[0] ?? capture.range.getBoundingClientRect();
+			const onText = pointer !== null && lines.some(line => pointer.x >= line.left - 8 && pointer.x <= line.right + 8 && pointer.y >= line.top - 8 && pointer.y <= line.bottom + 8);
+			replaceState({ viewport, pageTarget, capture, placement, bounds, selectionRect, firstLineRect,
 				position: resolveSelectionActionPosition({
-					bounds: viewportRect,
-					selectionRect: lastLine,
-					firstLineRect: firstLine,
-					pointer: placement === "touch" ? null : (onText ? pointer : null),
-					viewport: {
-						width: vv?.width ?? window.innerWidth,
-						height: vv?.height ?? window.innerHeight,
-						offsetTop: vv?.offsetTop ?? 0,
-					},
-					placement,
+					bounds, selectionRect, firstLineRect, pointer: placement === "touch" ? null : onText ? pointer : null,
+					viewport: selectionViewport(view), placement,
 				}),
 			});
 		};
-		const observer = observeSelectionActions({
-			element: viewport,
-			getActionElement: () => toolbarRef.current,
-			restoreAfterScroll: true,
-			onSelection: update,
-			onDismiss: clear,
-		});
+		const observer = observeSelectionActions({ element: viewport, getActionElement: () => toolbarRef.current,
+			restoreAfterScroll: true, onSelection: update, onDismiss: clear });
 		observerRef.current = observer;
-		// Tab from the transcript reaches the toolbar first.
-		const focusToolbar = (event: KeyboardEvent) => {
+		const invalidate = () => { observer.cancel(); clear(); };
+		const unsubscribe = controller?.subscribe(() => { if (!eligible()) invalidate(); });
+		boundary.signal.addEventListener("abort", invalidate, { once: true });
+		// The toolbar is transient chrome, not a modal or a blocking menu: a
+		// popup layer would make Cite's destination field ineligible. Claim
+		// only its actual local keys and defer to every foreground owner.
+		const keys = (event: KeyboardEvent) => {
 			const toolbar = toolbarRef.current;
-			if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;
-			if (!toolbar || !eligible() || toolbar.contains(event.target as Node)) return;
+			if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
+			if (event.key === "Escape") {
+				// A focused toolbar gets its leaf handler. From selected text,
+				// the local binding claims Escape only if no foreground owns it.
+				if (toolbar?.contains(event.target as Node)) return;
+				observer.cancel(); // also cancel a not-yet-shown toolbar
+				const owns = toolbar && stateRef.current && eligible() && selectionKeyOrigin(event, viewport, toolbar) && !event.defaultPrevented;
+				clear();
+				if (!owns || controller?.getEventOwner(event)) return;
+				controller?.claimEscape(event);
+				event.preventDefault(); event.stopPropagation();
+				return;
+			}
+			// Provider capture always prevents native Tab. This is an explicit
+			// local binding, not native tab traversal.
+			if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !toolbar || !eligible() ||
+				toolbar.contains(event.target as Node) || !selectionKeyOrigin(event, viewport, toolbar)) return;
+			const fresh = visibleCapture(viewport);
+			if (!fresh || !stateRef.current || !sameSelection(stateRef.current.capture, fresh)) { invalidate(); return; }
 			const first = toolbar.querySelector<HTMLButtonElement>("button:not([disabled])");
 			if (!first) return;
-			event.preventDefault();
-			event.stopPropagation();
+			event.preventDefault(); event.stopPropagation();
+			openerRef.current = doc.activeElement instanceof view.HTMLElement ? doc.activeElement : null;
 			first.focus({ preventScroll: true });
 		};
-		document.addEventListener("keydown", focusToolbar, true);
-		document.addEventListener("selectionchange", observer.selectionChanged);
+		doc.addEventListener("keydown", keys, true);
+		doc.addEventListener("selectionchange", observer.selectionChanged);
 		return () => {
-			unsubscribe?.();
-			document.removeEventListener("keydown", focusToolbar, true);
-			document.removeEventListener("selectionchange", observer.selectionChanged);
-			observer.dispose();
-			observerRef.current = null;
+			unsubscribe?.(); boundary.signal.removeEventListener("abort", invalidate);
+			doc.removeEventListener("keydown", keys, true); doc.removeEventListener("selectionchange", observer.selectionChanged);
+			observer.dispose(); observerRef.current = null; stateRef.current = null; openerRef.current = null;
 		};
-	}, [viewport, controller]);
+	}, [viewport, pageTarget, controller]);
 
-	if (!state) return null;
-	const done = () => {
-		window.getSelection()?.removeAllRanges();
-		observerRef.current?.cancel();
-		setState(null);
+	if (!current || !buttons.length) return null;
+	const doc = current.viewport.ownerDocument;
+	const invoke = (displayed: SelectionAction) => {
+		const shown = stateRef.current;
+		const selected = shown === current && activeTranscript(viewport, pageTarget, controller) ? visibleCapture(viewport) : null;
+		const action = actionsRef.current.find(action => action.key === displayed.key);
+		if (!selected || !sameSelection(current.capture, selected)) {
+			observerRef.current?.cancel(); replaceState(null); return;
+		}
+		if (!action?.invoke(selected)) { replaceState({ ...current, capture: selected }); return; }
+		// Synchronous actions can focus another field/open a dialog, and async
+		// work may settle long after another selection. Clear only this quote.
+		const live = captureSelection(current.viewport, doc.defaultView!.getSelection());
+		if (live && sameSelection(selected, live)) doc.defaultView!.getSelection()?.removeAllRanges();
+		observerRef.current?.cancel(); replaceState(null);
 	};
-	return createPortal(
-		<div
-			ref={toolbarRef}
-			role="toolbar"
-			aria-label="Selection actions"
-			data-testid="selection-toolbar"
-			className="fixed z-50 flex max-w-[calc(100vw-1rem)] gap-1"
-			style={{ left: state.position.x, top: state.position.y }}
-			onKeyDown={(event) => {
-				event.stopPropagation();
-				if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-					event.preventDefault();
-					observerRef.current?.cancel();
-					setState(null);
-				}
-			}}
-		>
-			<SelectionToolbarButtons capture={state.capture} actions={actions.map(action => ({
-				...action,
-				onSelect: capture => isInteractionScopeEligible(viewport, controller) && action.onSelect(capture),
-			}))} onDone={done} />
-		</div>,
-		document.body,
-	);
+	return createPortal(<div ref={toolbarRef} role="toolbar" aria-label="Selection actions" data-testid="selection-toolbar"
+		className="fixed z-50 flex max-h-[calc(100vh-1rem)] w-max max-w-[calc(100vw-1rem)] flex-wrap gap-1 overflow-y-auto"
+		style={{ left: current.position.x, top: current.position.y }}
+		onKeyDown={event => {
+			if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
+			if (event.key === "Escape") {
+				if (event.defaultPrevented || controller?.getEventOwner(event) || !activeTranscript(viewport, pageTarget, controller)) return;
+				controller?.claimEscape(event);
+				event.preventDefault(); event.stopPropagation();
+				observerRef.current?.cancel(); replaceState(null);
+				if (event.currentTarget.contains(doc.activeElement) && isInteractionScopeEligible(openerRef.current, controller)) openerRef.current?.focus({ preventScroll: true });
+				return;
+			}
+			event.stopPropagation();
+			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			const enabled = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
+			const index = enabled.indexOf(doc.activeElement as HTMLButtonElement);
+			const next = event.key === "Home" ? enabled[0] : event.key === "End" ? enabled.at(-1)
+				: event.key === "ArrowRight" || event.key === "ArrowDown" ? enabled[(index + 1) % enabled.length]
+				: event.key === "ArrowLeft" || event.key === "ArrowUp" ? enabled[(index + enabled.length - 1) % enabled.length] : undefined;
+			if (next) { event.preventDefault(); next.focus({ preventScroll: true }); }
+		}}>
+		<SelectionToolbarButtons buttons={buttons} onInvoke={invoke} />
+	</div>, controller?.getPortalContainer(current.viewport) ?? doc.body);
 }

@@ -1,12 +1,13 @@
 /**
  * Punctuation glue (components/md-nobreak.ts): inline code/math and the
  * punctuation touching them render inside one span.lh-nobreak, which the
- * session page keeps on one line. Static render through MessageResponse.
+ * session page moves as one unit. Static render through MessageResponse.
  */
 import React from "react";
 (globalThis as Record<string, unknown>).React = React;
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
@@ -73,6 +74,49 @@ describe("punctuation glue", () => {
 		const mixed = groups("see [the `foo()` call](https://example.com/x), then").root;
 		assert.equal(mixed.querySelector('[data-streamdown="link"]')!.textContent, "the foo() call");
 		assert.equal(mixed.querySelector('.lh-nobreak [data-streamdown="link"]'), null);
+	});
+
+	it("keeps math breaks between bases without adding characters to copied text", () => {
+		const tex = String.raw`x_i^2 + y = z`;
+		const bare = groups(`Use $${tex}$ here`).root.querySelector(".katex")!;
+		const grouped = groups(`Use ($${tex}$ ↑), here`).root.querySelector(".lh-nobreak")!;
+		const math = grouped.querySelector(".katex")!;
+		assert.equal(math.getAttribute("data-tex"), tex);
+		assert.equal(math.textContent, bare.textContent);
+		assert.ok(math.querySelector(".msupsub"), "both scripts stay in the rendered expression");
+		assert.ok(grouped.textContent?.endsWith(" ↑),"));
+		assert.deepEqual([...math.querySelector(".katex-html")!.children].map(el => el.tagName),
+			["SPAN", "WBR", "SPAN", "WBR", "SPAN"]);
+		assert.equal(bare.querySelector("wbr"), null);
+		assert.equal(groups("Use ($x_i^2$), here").root.querySelector("wbr"), null);
+	});
+
+	it("only the outer formula box may scroll; no code, preview, or display math matches it", () => {
+		const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+		const selector = css.match(/\/\* Keep KaTeX bases[^]*?\*\/\s*([^{}]+)\{[^}]*overflow-x: auto;/)?.[1]?.trim();
+		assert.ok(selector);
+		const matched = (md: string, preview = false) => {
+			const { root } = groups(md);
+			root.setAttribute("data-session-surface", "");
+			if (preview) root.firstElementChild!.setAttribute("data-question-preview", "");
+			return [...root.querySelectorAll(selector)].map((el) => el.className);
+		};
+		assert.deepEqual(matched("Use $x$ here"), ["katex"]);
+		assert.deepEqual(matched("Use ($x$), here"), ["lh-nobreak"]);
+		assert.deepEqual(matched("Use (**$x$**), here"), ["lh-nobreak"]);
+		assert.deepEqual(matched("Use ($x + y = z$), here"), ["lh-nobreak"]);
+		assert.deepEqual(matched("Use $x$,`y` here"), ["lh-nobreak"]);
+		assert.deepEqual(matched("Use (`x`), here"), []);
+		assert.deepEqual(matched("$$\nx\n$$"), []);
+		assert.deepEqual(matched("Use ($x$), here", true), []);
+	});
+
+	it("preserves code text and keeps whole edge graphemes outside the wrapping middle", () => {
+		const { root, glued } = groups("Metrics (`👩‍🔬ab é`) ↑, next");
+		const code = root.querySelector("code")!;
+		assert.equal(code.querySelector(".lh-inline-code-middle")?.textContent, "ab ");
+		assert.equal(code.textContent, "👩‍🔬ab é");
+		assert.deepEqual(glued, [{ text: "(👩‍🔬ab é) ↑,", math: 0, code: 1 }]);
 	});
 
 	it("CJK punctuation glues like Latin", () => {

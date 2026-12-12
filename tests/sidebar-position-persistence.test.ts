@@ -6,15 +6,10 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { describe, it } from "node:test";
 import {
-	parseSideThreadMode,
 	readSavedSideThreadFrame,
-	readSavedSideThreadMode,
 	SIDE_THREAD_FRAME_KEY,
-	SIDE_THREAD_MODE_KEY,
 	writeSavedSideThreadFrame,
-	writeSavedSideThreadMode,
 } from "../components/side-thread-float.ts";
-import { sideThreadReducer } from "../components/use-side-thread.ts";
 import {
 	clampScrollTop,
 	parseSidebarScrollTop,
@@ -85,7 +80,7 @@ describe("electron desktop-port: stable origin preserves localStorage across res
 	});
 });
 
-describe("side-thread frame and docked/floating mode persistence", () => {
+describe("side-thread frame persistence", () => {
 	it("round-trips valid frames and rejects malformed storage values", () => {
 		const storage = memoryStorage();
 		assert.equal(readSavedSideThreadFrame(storage), null);
@@ -99,34 +94,6 @@ describe("side-thread frame and docked/floating mode persistence", () => {
 		assert.equal(readSavedSideThreadFrame(storage), null);
 		assert.equal(readSavedSideThreadFrame(null), null);
 		assert.equal(writeSavedSideThreadFrame(frame, null), false);
-	});
-
-	it("round-trips docked/floating mode and restores it on open via sideThreadReducer", () => {
-		const storage = memoryStorage();
-		assert.equal(parseSideThreadMode("invalid"), null);
-		assert.equal(readSavedSideThreadMode(storage), null);
-		assert.equal(writeSavedSideThreadMode("panel", storage), true);
-		assert.equal(storage.getItem(SIDE_THREAD_MODE_KEY), "panel");
-		assert.equal(readSavedSideThreadMode(storage), "panel");
-
-		const anchor = { kind: "composer" as const };
-		const reopened = sideThreadReducer(null, {
-			type: "open",
-			segmentId: "seg-1",
-			anchor,
-			preferredMode: readSavedSideThreadMode(storage) ?? undefined,
-		});
-		assert.equal(reopened?.mode, "panel");
-
-		// Explicit mode switch back to popover persists and wins on next cold open.
-		assert.equal(writeSavedSideThreadMode("popover", storage), true);
-		const floated = sideThreadReducer(null, {
-			type: "open",
-			segmentId: "seg-2",
-			anchor,
-			preferredMode: readSavedSideThreadMode(storage) ?? undefined,
-		});
-		assert.equal(floated?.mode, "popover");
 	});
 
 	it("persists side-thread drag/resize across pointerup, pointercancel, lostpointercapture, and pagehide/unmount", () => {

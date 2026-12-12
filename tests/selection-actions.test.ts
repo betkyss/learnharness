@@ -55,8 +55,13 @@ describe("observeSelectionActions touch lifecycle", () => {
 		t.mock.timers.enable({ apis: ["setTimeout"] });
 		const dom = parseHTML("<html><body><div id='vp'><p id='txt'>Hello tutor prose</p></div><div id='bar'><button id='ask'>Ask</button></div></body></html>");
 		const win = dom.window as unknown as Window & Record<string, unknown>;
-		win.requestAnimationFrame = (cb: FrameRequestCallback) => { cb(0); return 1; };
-		win.cancelAnimationFrame = () => {};
+		const frames = new Map<number, FrameRequestCallback>();
+		let frameNumber = 0;
+		win.requestAnimationFrame = cb => { frames.set(++frameNumber, cb); return frameNumber; };
+		win.cancelAnimationFrame = id => { frames.delete(id); };
+		const flushFrames = () => {
+			for (const [id, cb] of frames) { frames.delete(id); cb(0); }
+		};
 		const vp = dom.document.getElementById("vp") as HTMLElement;
 		const bar = dom.document.getElementById("bar") as HTMLElement;
 		const selections: Array<{ x: number; y: number } | null> = [];
@@ -68,11 +73,11 @@ describe("observeSelectionActions touch lifecycle", () => {
 			onSelection: (pointer) => selections.push(pointer),
 			onDismiss: (reason) => dismissals.push(reason),
 		});
-		return { dom, win, vp, bar, selections, dismissals, observer };
+		return { dom, win, vp, bar, selections, dismissals, observer, flushFrames };
 	}
 
 	it("clears pointerDown on pointercancel (iOS long-press selection) so selectionchange shows the toolbar", (t) => {
-		const { dom, win, vp, selections, observer } = setupObserver(t);
+		const { dom, win, vp, selections, observer, flushFrames } = setupObserver(t);
 		try {
 			const down = Object.assign(new dom.window.Event("pointerdown", { bubbles: true, cancelable: true }), { button: 0, pointerType: "touch" });
 			vp.querySelector("#txt")!.dispatchEvent(down);
@@ -80,6 +85,7 @@ describe("observeSelectionActions touch lifecycle", () => {
 			win.dispatchEvent(new dom.window.Event("pointercancel", { bubbles: true }));
 			observer.selectionChanged();
 			t.mock.timers.tick(300);
+			flushFrames();
 			assert.equal(selections.length, 1, "toolbar must appear after pointercancel + selectionchange");
 			assert.equal(selections[0], null, "touch selection positions from selection rect, not finger point");
 		} finally {
@@ -88,7 +94,7 @@ describe("observeSelectionActions touch lifecycle", () => {
 	});
 
 	it("clears pointerDown on pointerup/touchend without mouseup and recovers selectionchange that fired while finger was down", (t) => {
-		const { dom, vp, selections, observer } = setupObserver(t);
+		const { dom, vp, selections, observer, flushFrames } = setupObserver(t);
 		try {
 			const down = Object.assign(new dom.window.Event("pointerdown", { bubbles: true, cancelable: true }), { button: 0, pointerType: "touch" });
 			vp.querySelector("#txt")!.dispatchEvent(down);
@@ -99,6 +105,7 @@ describe("observeSelectionActions touch lifecycle", () => {
 			const up = Object.assign(new dom.window.Event("pointerup", { bubbles: true, cancelable: true }), { button: 0, pointerType: "touch" });
 			dom.document.dispatchEvent(up);
 			t.mock.timers.tick(300);
+			flushFrames();
 			assert.equal(selections.length, 1, "toolbar must appear after touch lifts");
 		} finally {
 			observer.dispose();
@@ -106,7 +113,7 @@ describe("observeSelectionActions touch lifecycle", () => {
 	});
 
 	it("debounces rapid touch selectionchange events while dragging handles", (t) => {
-		const { dom, vp, selections, observer } = setupObserver(t);
+		const { dom, vp, selections, observer, flushFrames } = setupObserver(t);
 		try {
 			const down = Object.assign(new dom.window.Event("pointerdown", { bubbles: true, cancelable: true }), { button: 0, pointerType: "touch" });
 			vp.querySelector("#txt")!.dispatchEvent(down);
@@ -119,6 +126,7 @@ describe("observeSelectionActions touch lifecycle", () => {
 			observer.selectionChanged();
 			assert.equal(selections.length, 0, "waits for handle drag to settle");
 			t.mock.timers.tick(300);
+			flushFrames();
 			assert.equal(selections.length, 1, "shows once after handles settle");
 		} finally {
 			observer.dispose();
@@ -126,13 +134,14 @@ describe("observeSelectionActions touch lifecycle", () => {
 	});
 
 	it("does not dismiss the toolbar when a touch tap on an action button triggers selectionchange before click", (t) => {
-		const { dom, bar, vp, selections, dismissals, observer } = setupObserver(t);
+		const { dom, bar, vp, selections, dismissals, observer, flushFrames } = setupObserver(t);
 		try {
 			const down = Object.assign(new dom.window.Event("pointerdown", { bubbles: true, cancelable: true }), { button: 0, pointerType: "touch" });
 			vp.querySelector("#txt")!.dispatchEvent(down);
 			dom.document.dispatchEvent(Object.assign(new dom.window.Event("pointercancel", { bubbles: true }), { pointerType: "touch" }));
 			observer.selectionChanged();
 			t.mock.timers.tick(300);
+			flushFrames();
 			assert.equal(selections.length, 1);
 
 			// User taps the Ask button inside toolbar: touchstart/pointerdown hits action bar.
@@ -148,7 +157,7 @@ describe("observeSelectionActions touch lifecycle", () => {
 	});
 
 	it("preserves scheduled toolbar when selectionchange fires before a bubbling pointercancel on touch", (t) => {
-		const { dom, vp, selections, dismissals, observer } = setupObserver(t);
+		const { dom, vp, selections, dismissals, observer, flushFrames } = setupObserver(t);
 		try {
 			const txt = vp.querySelector("#txt")!;
 			const down = Object.assign(new dom.window.Event("pointerdown", { bubbles: true, cancelable: true }), { button: 0, pointerType: "touch" });
@@ -157,12 +166,35 @@ describe("observeSelectionActions touch lifecycle", () => {
 			observer.selectionChanged();
 			txt.dispatchEvent(Object.assign(new dom.window.Event("pointercancel", { bubbles: true }), { pointerType: "touch" }));
 			t.mock.timers.tick(300);
+			flushFrames();
 			assert.equal(dismissals.length, 0, "bubbling pointercancel must not cancel its own scheduled settle timer");
 			assert.equal(selections.length, 1, "toolbar must appear once touch selection settles");
 		} finally {
 			observer.dispose();
 		}
 	});
+	it("stays dismissed if cancellation beats a pending scroll restore", (t) => {
+		const { dom, vp, selections, observer, flushFrames } = setupObserver(t);
+		try {
+			observer.selectionChanged();
+			t.mock.timers.tick(100);
+			flushFrames();
+			assert.equal(selections.length, 1);
+			vp.dispatchEvent(new dom.window.Event("scroll"));
+			t.mock.timers.tick(100);
+			vp.dispatchEvent(new dom.window.Event("scroll"));
+			t.mock.timers.tick(60);
+			flushFrames();
+			assert.equal(selections.length, 1, "restore waits for the last scroll event");
+			observer.cancel();
+			t.mock.timers.tick(300);
+			flushFrames();
+			assert.equal(selections.length, 1, "Escape/coverage cannot revive a toolbar from pre-dismissal scroll work");
+		} finally {
+			observer.dispose();
+		}
+	});
+
 });
 
 describe("isSelectionRectVisible", () => {

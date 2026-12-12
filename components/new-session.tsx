@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
-import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
+import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
+import { ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
 import { joinDictation, useDictation } from "@/components/dictation";
 import type { DraftModelSelection } from "./model-picker";
@@ -127,7 +128,9 @@ export function DraftShell({
 	const controller = useOptionalInteractionLayers();
 	const pathname = usePathname();
 	const bodyRef = useRef<HTMLDivElement>(null);
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/chat/new", viewKey: "/chat/new", bodyRef });
+	const frameRef = useRef<HTMLDivElement>(null);
+	const panelRef = useRef<HTMLElement>(null);
+	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/chat/new", viewKey: `/chat/new:${mode === "practice" ? "practice" : "teach"}`, bodyRef, frameRef, panelRef, panelView: ["draft", mode === "practice" ? "practice" : "teaching"] });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
 	// draft text (via the parent's onChange — the truth lives there); the
@@ -178,16 +181,16 @@ export function DraftShell({
 		 * (the only pointer-events-auto spot), the empty state carrying the
 		 * orientation. The chain picker then owns the column top exactly
 		 * like the graph view's — no stacked bars. */
-		<div className="relative flex h-[var(--vvh,var(--lh-app-height,100dvh))]">
+		<div ref={frameRef} data-page-frame="" className="flex h-[var(--vvh,var(--lh-app-height,100dvh))] min-w-0">
+			<div className="relative flex min-w-0 flex-1">
 			{/* Window-drag strip — deliberately FIRST in the DOM (the mask
 			    law: no-drag subtraction resolves by DOM order, so every
 			    carved control later in the tree subtracts correctly). */}
 			<div className="lh-drag absolute inset-x-0 top-0 h-13" aria-hidden="true" />
 			<div className="flex min-w-0 flex-1 flex-col">
-				<div ref={bodyRef} className="relative flex min-h-0 flex-1">
-					{/* The pointer-events pattern (953b22b): the sticky wrapper is
-					    pointer-events-none so nothing here blocks the empty-state
-					    area; the composer re-enables it for its controls. */}
+				<div ref={bodyRef} data-page-main-body="" className="relative flex min-h-0 flex-1">
+					{/* Keep the draft and controls scrollable when the keyboard
+					    shortens the viewport; the page cover is a sibling. */}
 					<div className="my-auto max-h-full w-full overflow-y-auto py-16">
 						<div className="draft-invitation mx-auto max-w-(--lh-chat-max-width) px-4 pb-6">
 								<ConversationEmptyState
@@ -236,9 +239,7 @@ export function DraftShell({
 							</div>
 						</div>
 					</div>
-					<SurfaceRegion target={surfaceTarget}>
-						<div className="contents pointer-events-auto">{overlay}</div>
-					</SurfaceRegion>
+					<SurfaceRegion target={surfaceTarget}>{overlay}</SurfaceRegion>
 				</div>
 			</div>
 			{/* The floating reopen toggle — pointer-events-none except the
@@ -248,7 +249,10 @@ export function DraftShell({
 				<div className="pointer-events-auto">
 					<SidebarToggle />
 				</div>
+				<RightPanelRevealButton target={surfaceTarget} floating />
 			</header>
+			</div>
+			<RightPanelRegion regionRef={panelRef} />
 		</div>
 	);
 }
