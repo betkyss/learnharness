@@ -6,32 +6,46 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { Quote } from "lucide-react";
-import { SelectionToolbarButtons, runSelectionAction, type SelectionAction } from "../components/selection-toolbar.tsx";
+import { SelectionToolbarButtons, resolveSelectionButtons } from "../components/selection-toolbar.tsx";
+import { nativeSelectionAction, type SelectionAction } from "../components/selection-action-registry.ts";
 import type { CapturedSelection } from "../components/selection-text.ts";
 
 const capture = { messageId: "m", range: {} as Range, selector: { text: "x", start: 0, end: 1, prefix: "", suffix: "" } } satisfies CapturedSelection;
-const action = (over: Partial<SelectionAction>): SelectionAction => ({
-	id: "a", label: "A", ariaLabel: "Do A", icon: Quote, visible: () => true, onSelect: () => true, ...over,
+const action = (over: Partial<Parameters<typeof nativeSelectionAction>[0]> = {}) => nativeSelectionAction({
+	id: "a", name: "A", ariaLabel: "Do A", icon: Quote, visible: () => true, onSelect: () => true, ...over,
 });
-const documentFor = (node: React.ReactNode) => parseHTML(`<html><body>${renderToStaticMarkup(node)}</body></html>`).document;
+const documentFor = (actions: SelectionAction[]) => parseHTML(`<html><body>${renderToStaticMarkup(<SelectionToolbarButtons buttons={resolveSelectionButtons(actions, capture)} onInvoke={() => {}} />)}</body></html>`).document;
 
 describe("SelectionToolbarButtons", () => {
-	it("shows one button per visible action", () => {
-		const document = documentFor(<SelectionToolbarButtons capture={capture} actions={[action({}), action({ id: "b", label: "B", visible: () => false })]} onDone={() => {}} />);
+	it("shows one button per visible action and resolves each predicate once", () => {
+		let checks = 0;
+		const document = documentFor([action({ disabledLabel: () => { checks++; return null; } }), action({ id: "b", name: "B", visible: () => false })]);
 		assert.deepEqual([...document.querySelectorAll("button")].map((b) => b.textContent), ["A"]);
+		assert.equal(checks, 1);
 	});
 
-	it("renders a disabled action with its replacement label", () => {
-		const document = documentFor(<SelectionToolbarButtons capture={capture} actions={[action({ disabledLabel: () => "Shorten selection" })]} onDone={() => {}} />);
+	it("renders a disabled action with its replacement label and accessible name", () => {
+		const document = documentFor([action({ disabledLabel: () => "Shorten selection" })]);
 		const button = document.querySelector("button")!;
 		assert.equal(button.textContent, "Shorten selection");
+		assert.equal(button.getAttribute("aria-label"), "Shorten selection");
 		assert.ok(button.hasAttribute("disabled"));
 	});
-});
 
-describe("toolbar button surface", () => {
+	it("renders trusted plugin SVG and busy state, with a fallback icon and name", () => {
+		const document = documentFor([
+			{ ...action(), key: "plugin/a/read/1", name: "Read aloud", ariaLabel: undefined, icon: '<svg data-read-icon="true" />', availability: () => ({ disabledLabel: null, busy: true }) },
+			{ ...action(), key: "plugin/b/read/2", icon: undefined },
+		]);
+		const [busy, fallback] = [...document.querySelectorAll("button")];
+		assert.equal(busy!.getAttribute("aria-label"), "Read aloud");
+		assert.equal(busy!.getAttribute("aria-busy"), "true");
+		assert.ok(busy!.hasAttribute("disabled") && busy!.querySelector("[data-read-icon]"));
+		assert.ok(fallback!.querySelector("svg.lucide-puzzle"));
+	});
+
 	it("is opaque in dark mode too (the outline variant's dark fill is translucent)", () => {
-		const document = documentFor(<SelectionToolbarButtons capture={capture} actions={[action({})]} onDone={() => {}} />);
+		const document = documentFor([action()]);
 		const classes = document.querySelector("button")!.getAttribute("class")!.split(/\s+/);
 		assert.ok(classes.includes("dark:bg-popover"), classes.join(" "));
 		assert.ok(!classes.includes("dark:bg-input/30"));
@@ -39,16 +53,17 @@ describe("toolbar button surface", () => {
 	});
 });
 
-describe("runSelectionAction", () => {
-	it("reports done only when the action handled the selection", () => {
-		assert.equal(runSelectionAction(action({ onSelect: () => true }), capture), true);
-		assert.equal(runSelectionAction(action({ onSelect: () => false }), capture), false);
-		assert.equal(runSelectionAction(action({ disabledLabel: () => "no", onSelect: () => assert.fail("disabled") }), capture), false);
+describe("native selection adapter", () => {
+	it("reports done only when handled, and rechecks availability on admission", () => {
+		assert.equal(action().invoke(capture), true);
+		assert.equal(action({ onSelect: () => false }).invoke(capture), false);
+		assert.equal(action({ disabledLabel: () => "no", onSelect: () => assert.fail("disabled") }).invoke(capture), false);
+		assert.equal(action({ visible: () => false, onSelect: () => assert.fail("hidden") }).invoke(capture), false);
 	});
 });
 
 describe("mobile touch tap reliability on SelectionToolbarButtons", () => {
-	it("prevents selection loss on touchstart, fires action once on touchend, and deduplicates trailing click", async () => {
+	it("prevents selection loss, ignores drags/cancels, and fires a tap only once", async () => {
 		const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 		const globals = {
 			React, window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
@@ -58,35 +73,38 @@ describe("mobile touch tap reliability on SelectionToolbarButtons", () => {
 		Object.assign(globalThis, globals);
 		const root = createRoot(dom.document.getElementById("root")!);
 		let calls = 0;
-		let done = 0;
 		try {
 			await act(async () => {
 				root.render(
 					<SelectionToolbarButtons
-						capture={capture}
-						actions={[action({ id: "cite", label: "Cite", onSelect: () => { calls++; return true; } })]}
-						onDone={() => { done++; }}
+						buttons={resolveSelectionButtons([action({ id: "cite", name: "Cite", onSelect: () => { calls++; return true; } })], capture)}
+						onInvoke={entry => { entry.invoke(capture); }}
 					/>,
 				);
 			});
 			const btn = dom.document.querySelector("button")!;
-			const start = Object.assign(new dom.window.Event("touchstart", { bubbles: true, cancelable: true }), {
-				touches: [{ clientX: 100, clientY: 200 }],
-				changedTouches: [{ clientX: 100, clientY: 200 }],
-			});
-			const end = Object.assign(new dom.window.Event("touchend", { bubbles: true, cancelable: true }), {
-				touches: [],
-				changedTouches: [{ clientX: 102, clientY: 201 }],
-			});
+			const touch = (type: string, x: number, y: number) => {
+				const point = { clientX: x, clientY: y };
+				const event = Object.assign(new dom.window.Event(type, { bubbles: true, cancelable: true }), {
+					touches: type === "touchstart" ? [point] : [], changedTouches: [point],
+				});
+				btn.dispatchEvent(event);
+				return event;
+			};
 			await act(async () => {
-				btn.dispatchEvent(start);
-				btn.dispatchEvent(end);
-				// Trailing synthetic click must not double-invoke the action.
+				touch("touchstart", 100, 200);
+				touch("touchend", 130, 200);
+				touch("touchstart", 100, 200);
+				touch("touchcancel", 100, 200);
+				touch("touchend", 100, 200);
+				assert.equal(calls, 0, "neither a drag nor a cancelled tap invokes the action");
+				const start = touch("touchstart", 100, 200);
+				assert.equal(start.defaultPrevented, true, "non-passive touchstart prevents mobile selection loss");
+				touch("touchend", 102, 201);
+				assert.equal(calls, 1, "action fires from touchend itself");
 				btn.dispatchEvent(new dom.window.Event("click", { bubbles: true, cancelable: true }));
 			});
-			assert.equal(start.defaultPrevented, true, "touchstart prevents iOS from clearing selection before tap completes");
-			assert.equal(calls, 1, "action fires exactly once on touch tap");
-			assert.equal(done, 1, "onDone fires once");
+			assert.equal(calls, 1, "trailing click never invokes the action a second time");
 		} finally {
 			await act(async () => root.unmount());
 			for (const [k, d] of saved) {

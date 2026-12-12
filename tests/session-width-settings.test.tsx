@@ -77,16 +77,16 @@ it("the transcript column inherits chat width unless overridden", () => {
 	assert.match(chat, /const DOCK = "mx-auto w-full max-w-\(--lh-chat-max-width\) px-4";/);
 });
 
-it("inline code and session math stay whole and scroll when wider than their column", () => {
+it("inline code wraps within a bounded box instead of scrolling", () => {
 	const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-	const rule = /^\[data-streamdown="inline-code"\],\s*\[data-session-surface\] :not\(\.katex-display\) > \.katex \{([^}]*)\}/m.exec(css)?.[1] ?? "";
-	for (const decl of ["white-space: nowrap", "display: inline-block", "max-width: 100%", "overflow-x: auto", "baseline-source: first"]) {
-		assert.ok(rule.includes(decl), decl);
-	}
-	// Display math keeps its own sideways scroller; only inline math is scoped.
+	const inline = /\[data-streamdown="inline-code"\]:not\(:where\(\[data-question-preview\] \*\)\) \{([^}]*)\}/.exec(css)?.[1] ?? "";
+	assert.match(css, /display: inline-block;\s*max-width: 100%;\s*vertical-align: baseline;\s*baseline-source: first;/);
+	assert.match(inline, /white-space: pre-wrap;\s*overflow-wrap: anywhere;/);
+	assert.match(inline, /font-size: 0\.875em;/);
+	assert.doesNotMatch(inline, /overflow-[xy]:/);
 	assert.match(css, /\.katex-display \{\s*overflow-x: auto;/);
 	const chat = readFileSync(new URL("../components/chat.tsx", import.meta.url), "utf8");
-	assert.match(chat, /<div data-session-surface="" className="flex h-dvh">/);
+	assert.match(chat, /<div\b[^>]*data-session-surface=""[^>]*className="[^"\n]*\bh-dvh\b[^"\n]*">/);
 });
 
 it("labels: px at 16px per rem, or the shared chat width", () => {

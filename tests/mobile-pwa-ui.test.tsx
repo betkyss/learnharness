@@ -524,17 +524,12 @@ describe("R2 P1-5 & P2-4: Show earlier scroll anchor, unified group counter, and
 });
 
 describe("BUG-1: inline KaTeX option labels avoid right-edge clipping and vertical misalignment", () => {
-	it("preserves glyph-room max-width calc(100% + 0.4em) and baseline alignment without overriding [data-session-surface] or .lh-nobreak", () => {
+	it("keeps glyph room inside the label and aligns the first math line with prose", () => {
 		const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-		assert.ok(
-			!css.includes(".lh-prose .katex:not(.katex-display .katex)"),
-			"legacy high-specificity .lh-prose .katex rule must not override [data-session-surface] max-width: calc(100% + 0.4em) or vertical-align: baseline",
-		);
-		assert.match(
-			css,
-			/\.lh-prose\s+:not\(\.katex-display,\s*\.lh-nobreak\)\s*>\s*\.katex\s*\{[\s\S]*max-width:\s*calc\(100%\s*\+\s*0\.4em\);[\s\S]*vertical-align:\s*baseline;/,
-			"inline KaTeX rule must keep calc(100% + 0.4em) room and baseline alignment",
-		);
+		assert.ok(!css.includes(".lh-prose .katex:not(.katex-display .katex)"));
+		assert.match(css, /display: inline-block;\s*max-width: 100%;\s*vertical-align: baseline;\s*baseline-source: first;/);
+		assert.match(css, /\.lh-nobreak:has\(\.katex\)\s*\n\):not\(:where\(\[data-question-preview\] \*\)\) \{[^}]*padding: 0\.5em 0\.2em;\s*margin-block: -0\.5em;\s*max-width: 100%;/);
+
 		const sharedSrc = readFileSync(new URL("../components/question-option-presentation.tsx", import.meta.url), "utf8");
 		assert.ok(sharedSrc.includes('QC_OPTION_LABEL = "min-w-0 flex-1"'), "Shared option labels must expand across the row so inline KaTeX never clips in shrink-to-fit");
 		assert.ok(sharedSrc.includes('<span className={QC_OPTION_LABEL}>'), "Live option rows must apply the shared wrapping class");

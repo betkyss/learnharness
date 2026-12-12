@@ -3,8 +3,8 @@
  * T3 Code's selection actions, MIT). A pointer gesture reports after the
  * mouse is released — 500 ms later for double/triple clicks, so the
  * selection can finish growing — and a frame after that, once layout has
- * settled. Keyboard selection reports on selectionchange. Escape, blur,
- * resize, a new press and scrolling dismiss; with restoreAfterScroll the
+ * settled. Keyboard selection reports on selectionchange. The caller owns
+ * Escape; blur, resize, a new press and scrolling dismiss. With restoreAfterScroll the
  * toolbar comes back once scrolling settles.
  */
 
@@ -140,8 +140,14 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 			});
 		}, delay);
 	};
+	const clearScroll = () => {
+		if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
+		scrollTimer = undefined;
+	};
+	const pendingOrShown = () => shown || timer !== undefined || frame !== undefined || scrollTimer !== undefined;
 	const dismiss = (reason: SelectionDismissReason) => {
 		clearPending();
+		clearScroll();
 		shown = false;
 		onDismiss(reason);
 	};
@@ -154,10 +160,11 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		if (onAction(event.target)) {
 			armActionTapGuard();
 			clearPending();
+			clearScroll();
 			return;
 		}
 		clearActionTapGuard();
-		if (shown || timer !== undefined) dismiss("interaction");
+		if (pendingOrShown()) dismiss("interaction");
 		pointerDown = true;
 		selectionDirtyDuringPointer = false;
 		lastTouch = event.pointerType === "touch" || event.pointerType === "pen";
@@ -192,7 +199,7 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		pointerDown = false;
 		gesture = false;
 		selectionDirtyDuringPointer = false;
-		if (shown || timer !== undefined) dismiss("cancel");
+		if (pendingOrShown()) dismiss("cancel");
 		if (hadSelectionChange) schedule(TOUCH_SELECTION_SETTLE_MS, null);
 	};
 	const touchStartCapture = (event: TouchEvent) => {
@@ -200,6 +207,7 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		if (onAction(event.target)) {
 			armActionTapGuard();
 			clearPending();
+			clearScroll();
 		}
 	};
 	const touchEndOrCancelCapture = (event: TouchEvent) => {
@@ -213,15 +221,13 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		gesture = false;
 		schedule(event.detail >= 2 ? MULTI_CLICK_SETTLE_MS : 0, { x: event.clientX, y: event.clientY });
 	};
-	const keyDown = (event: KeyboardEvent) => {
-		if (event.key === "Escape") { if (shown || timer !== undefined) dismiss("cancel"); return; }
-		pointerDown = false;
-	};
+	// The toolbar must get a chance to claim Escape from a captured owner.
+	const keyDown = () => { pointerDown = false; };
 	const cancel = () => {
 		pointerDown = false;
 		gesture = false;
 		selectionDirtyDuringPointer = false;
-		if (shown || timer !== undefined) dismiss("cancel");
+		if (pendingOrShown()) dismiss("cancel");
 	};
 	const contextMenu = () => dismiss("interaction");
 	const focusIn = (event: FocusEvent) => {
@@ -230,10 +236,9 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 	};
 	const scroll = () => {
 		if (pointerDown) return; // autoscroll while dragging keeps the gesture
-		const wasShown = shown;
-		if (shown || timer !== undefined) dismiss("cancel");
+		const wasShown = shown || scrollTimer !== undefined;
+		if (pendingOrShown()) dismiss("cancel");
 		if (!restoreAfterScroll || !wasShown) return;
-		if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
 		scrollTimer = view.setTimeout(() => { scrollTimer = undefined; schedule(0, null); }, SCROLL_SETTLE_MS);
 	};
 
@@ -268,6 +273,7 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		},
 		cancel() {
 			clearPending();
+			clearScroll();
 			clearActionTapGuard();
 			pointerDown = false;
 			gesture = false;
@@ -276,8 +282,8 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		},
 		dispose() {
 			clearPending();
+			clearScroll();
 			clearActionTapGuard();
-			if (scrollTimer !== undefined) view.clearTimeout(scrollTimer);
 			document.removeEventListener("pointerdown", pointerDownCapture, true);
 			document.removeEventListener("pointerup", pointerUpCapture, true);
 			view.removeEventListener("pointercancel", pointerCancelCapture, true);

@@ -87,7 +87,8 @@ describe("chat-open-transition: zero-blink session open gating", () => {
 		assert.doesNotMatch(reporterBlock, /setInterval/);
 		assert.match(chatSrc, /suppressScrollButton=\{!chatReady\}/);
 		assert.match(chatSrc, /data-chat-ready=\{chatReady \? "true" : "false"\}/);
-		assert.match(chatSrc, /<div data-session-surface="" className="flex h-dvh">/);
+		assert.match(chatSrc, /<div ref=\{pageFrameRef\} data-page-frame="" data-session-surface="" className="flex h-dvh min-w-0">/);
+		assert.match(chatSrc, /data-page-main-body=""\s+data-chat-id=\{chatId\}\s+data-chat-ready=/);
 
 		assert.match(sidebarSrc, /isRouteContentReadyForReveal/);
 		assert.match(sidebarSrc, /preloadCachedTranscript/);

@@ -11,7 +11,7 @@ import type { SideThreadState } from "../components/use-side-thread.ts";
 let dispose: (() => Promise<void>) | undefined;
 afterEach(async () => { await dispose?.(); dispose = undefined; });
 
-async function fixture(recording: boolean, mode: "popover" | "panel" = "popover") {
+async function fixture(recording: boolean, mode: "popover" | "panel" = "popover", restored = false) {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	// Linkedom has no native oninput property; advertise modern input
 	// support so React does not select its legacy IE value-change polyfill.
@@ -22,18 +22,24 @@ async function fixture(recording: boolean, mode: "popover" | "panel" = "popover"
 		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
 		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 	}
+	const focusPrototype = dom.window.HTMLElement.prototype;
+	const focusDescriptor = Object.getOwnPropertyDescriptor(focusPrototype, "focus");
+	const originalFocus = focusPrototype.focus;
+	const focused: HTMLElement[] = [];
+	focusPrototype.focus = function () { focused.push(this); originalFocus.call(this); };
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(document.getElementById("root")!);
 	const sent: string[] = [];
 	let saved = ""; let toggles = 0; let finishes = 0; let mainSubmits = 0;
 	const levelRef = { current: 0 };
-	const state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", messages: [], answering: false,
-		streamText: "", mode, anchor: { kind: "composer" } };
+	let state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", messages: [], answering: false,
+		streamText: "", mode, anchor: { kind: "composer" }, restored };
+	let passageFocusReady = true;
 	function Harness() {
 		useEnterSubmits(() => { mainSubmits++; });
 		const [draft, setDraft] = useState(saved);
 		const [active, setActive] = useState(recording);
-		return <SideThreadBody state={state} draft={draft} readDraft={() => saved}
+		return <SideThreadBody key={state.threadId} state={state} draft={draft} readDraft={() => saved} passageFocusReady={passageFocusReady}
 			onDraftChange={(text) => { saved = text; }}
 			dictation={{ active, phase: active ? "recording" : "idle", blocked: false, error: null, levelRef,
 				toggle: () => { toggles++; }, finish: async () => {
@@ -43,13 +49,17 @@ async function fixture(recording: boolean, mode: "popover" | "panel" = "popover"
 	}
 	dispose = async () => {
 		await act(async () => root.unmount());
+		if (focusDescriptor) Object.defineProperty(focusPrototype, "focus", focusDescriptor);
+		else Reflect.deleteProperty(focusPrototype, "focus");
 		for (const [key, descriptor] of previous) {
 			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 			else Reflect.deleteProperty(globalThis, key);
 		}
 	};
 	await act(async () => root.render(<Harness />));
-	return { dom, sent, saved: () => saved, finishes: () => finishes, toggles: () => toggles, levelRef, mainSubmits: () => mainSubmits };
+	return { dom, sent, saved: () => saved, finishes: () => finishes, toggles: () => toggles, levelRef, mainSubmits: () => mainSubmits, focused,
+		setPassageFocusReady: async (ready: boolean) => { passageFocusReady = ready; await act(async () => root.render(<Harness />)); },
+		changeThread: async (change: Partial<SideThreadState>) => { state = { ...state, ...change }; await act(async () => root.render(<Harness />)); } };
 }
 
 test("side Send finishes speech before reading the authoritative draft, even before React commits", async () => {
@@ -84,6 +94,48 @@ test("docked side-control Enter stays native and cannot submit the main question
 	assert.equal(enter.defaultPrevented, false, "the browser still owns native button activation");
 	await act(async () => button.click());
 	assert.equal(f.toggles(), 1);
+});
+
+test("restored side dock never autofocuses until an explicit open or presentation change", async () => {
+	const f = await fixture(false, "panel", true);
+	assert.deepEqual(f.focused, []);
+	await f.changeThread({ answering: true, streamText: "Live answer" });
+	assert.deepEqual(f.focused, [], "stream updates must not claim focus");
+	await f.changeThread({ restored: undefined });
+	assert.equal(f.focused.at(-1), document.querySelector("textarea"));
+	await f.changeThread({ mode: "popover" });
+	assert.equal(f.focused.length, 2, "explicit floating still requests focus");
+	await f.changeThread({ mode: "panel" });
+	assert.equal(f.focused.length, 3, "explicit docking still requests focus");
+	await f.changeThread({ threadId: "side_next", segmentId: "next" });
+	assert.equal(f.focused.length, 4, "explicit conversation switch still requests focus");
+	assert.equal(f.focused.at(-1), document.querySelector("textarea"));
+});
+
+test("a repeated selection Ask focuses the editor without reacting to quote clearance or a covered scope", async () => {
+	const f = await fixture(false, "panel");
+	const input = document.querySelector("textarea")!;
+	const passage = { text: "Selected tutor wording", sourceMessageId: "lesson" };
+	await f.changeThread({ pendingPassage: passage });
+	assert.equal(f.focused.length, 2);
+	assert.equal(f.focused.at(-1), input);
+	await f.changeThread({ pendingPassage: undefined });
+	assert.equal(f.focused.length, 2, "accepting a question must not request focus again");
+	document.getElementById("root")!.setAttribute("inert", "");
+	await f.changeThread({ pendingPassage: { ...passage } });
+	assert.equal(f.focused.length, 2, "covered editors cannot take focus");
+});
+
+test("a docked selection Ask waits for reveal and does not refocus on later tab switches", async () => {
+	const f = await fixture(false, "panel", true);
+	await f.setPassageFocusReady(false);
+	await f.changeThread({ pendingPassage: { text: "Selected tutor wording", sourceMessageId: "lesson" } });
+	assert.deepEqual(f.focused, []);
+	await f.setPassageFocusReady(true);
+	assert.deepEqual(f.focused, [document.querySelector("textarea")]);
+	await f.setPassageFocusReady(false);
+	await f.setPassageFocusReady(true);
+	assert.equal(f.focused.length, 1);
 });
 
 test("side input waveform follows actual microphone level via InlineDictationIndicator, not a decorative animation", async (t) => {

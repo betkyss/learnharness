@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { serializeCitation, withCitationComment } from "@/src/core";
-import { MenuShell } from "./menu-shell";
+import { AnchoredPopover } from "./anchored-popover";
 import { useInteractionLayers, type CloseOutcome } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { CitationCommentEditor, commentDismissalOutcome, type CommentDismissal } from "./citation-comment-editor";
@@ -23,19 +23,25 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 	/** Save-and-send: the composer's own send, run after the link updates. */
 	onSend: () => void;
 }) {
-	const rootRef = useRef<HTMLDivElement>(null);
-	const anchorRef = useRef<HTMLElement | null>(null);
 	const controller = useInteractionLayers();
+	const anchorRef = useRef<HTMLElement | null>(null);
 	const draftRef = useRef<string | null>(null);
 	const { citation } = target;
 
 	const sourceRange = () => (transcript ? resolveCitationRange(transcript, citation.messageId, citation) : null);
-	const chipHost = () => target.host?.isConnected ? target.host
-		: Array.from(composer()?.querySelectorAll<HTMLElement>(`[${PATH_SOURCE_ATTRIBUTE}]`) ?? []).find((host) => host.getAttribute(PATH_SOURCE_ATTRIBUTE) === target.link) ?? null;
-	anchorRef.current = chipHost() ?? composer();
+	// A fresh or edited chip belongs to one exact field, even when the caller's
+	// default composer changes while the editor is open.
+	const input = () => target.input ?? composer();
+	const chipHost = () => {
+		const root = input();
+		if (target.host?.isConnected && root?.contains(target.host)) return target.host;
+		return Array.from(root?.querySelectorAll<HTMLElement>(`[${PATH_SOURCE_ATTRIBUTE}]`) ?? [])
+			.find(host => host.getAttribute(PATH_SOURCE_ATTRIBUTE) === target.link) ?? null;
+	};
+	anchorRef.current = chipHost() ?? input();
 
-	const update = (source: string | null, root = composer(), restoreCaret = false) => {
-		if (!root) return;
+	const update = (source: string | null, root = input(), restoreCaret = false) => {
+		if (!root?.isConnected) return;
 		const detail: UpdateCitationDetail = {
 			start: target.start,
 			end: target.start + target.link.length,
@@ -48,9 +54,9 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 		root.dispatchEvent(new (View?.CustomEvent ?? CustomEvent)(UPDATE_CITATION_EVENT, { detail }));
 	};
 	const save = (comment: string, andSend: boolean, explicit = true) => {
+		const root = input();
 		const next = serializeCitation(withCitationComment(citation, comment));
 		if (explicit && !andSend) {
-			const root = composer();
 			// Retire the popup's focus ownership and focus-out listener before
 			// restoring the caret. Native typing can then continue immediately.
 			flushSync(onClose);
@@ -58,9 +64,13 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 			if (next !== target.link || restoreCaret) update(next, root, restoreCaret);
 			return;
 		}
-		if (next !== target.link) update(next);
-		onClose();
-		if (andSend) onSend();
+		if (next !== target.link) update(next, root);
+		if (andSend) {
+			// The composer's send also checks scope. It must see the saved link
+			// after this popup has released ownership, without returning focus.
+			flushSync(onClose);
+			if (isInteractionScopeEligible(root, controller)) onSend();
+		} else onClose();
 	};
 	const cancel = () => {
 		if (target.fresh) update(null); // a just-cited chip leaves with its spaces
@@ -74,28 +84,11 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 		else onClose();
 		return "closed";
 	};
-	const dismissRef = useRef(dismiss);
-	dismissRef.current = dismiss;
-
 	// The cited words stay highlighted while the comment is being written.
 	useEffect(() => {
 		const range = sourceRange();
 		return range ? highlightRange("lh-citation-comment", range) : undefined;
 	}, [transcript, target]);
-
-	useEffect(() => {
-		const inside = (node: EventTarget | null) => node instanceof Node && !!rootRef.current?.contains(node);
-		const eligible = () => isInteractionScopeEligible(rootRef.current, controller);
-		const onPointerDown = (event: PointerEvent) => { if (eligible() && !inside(event.target)) dismissRef.current("outside"); };
-		const onFocusOut = (event: FocusEvent) => { if (eligible() && event.relatedTarget && !inside(event.relatedTarget)) dismissRef.current("focus-out"); };
-		const root = rootRef.current;
-		document.addEventListener("pointerdown", onPointerDown);
-		root?.addEventListener("focusout", onFocusOut);
-		return () => {
-			document.removeEventListener("pointerdown", onPointerDown);
-			root?.removeEventListener("focusout", onFocusOut);
-		};
-	}, [controller]);
 
 	const getAnchorRect = () => {
 		const lines = sourceRange()?.getClientRects();
@@ -104,16 +97,15 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 	};
 
 	return (
-		<MenuShell highlightOptions={false} testid="citation-comment-popover" anchorRef={anchorRef} getAnchorRect={getAnchorRect} preferredSide="down" align="right" menuClass="w-80 rounded-xl border lh-menu-surface p-2 text-sm shadow-xl"
-			onClose={(reason) => dismissRef.current(reason === "escape" ? "escape" : "outside")}>
-			<div ref={rootRef} role="dialog" aria-label="Edit citation comment">
-				<CitationCommentEditor
-					initial={citation.comment}
-					onDraftChange={(draft) => { draftRef.current = draft; }}
-					onSave={save}
-					onCancel={cancel}
-				/>
-			</div>
-		</MenuShell>
+		<AnchoredPopover testid="citation-comment-popover" title="Edit citation comment" anchorRef={anchorRef}
+			getAnchorRect={getAnchorRect} legacyPlacement outsideAnchor className="w-80 rounded-xl border lh-menu-surface p-2 text-sm shadow-xl"
+			onFocusOut={() => dismiss("focus-out")} onClose={reason => dismiss(reason === "escape" ? "escape" : "outside")}>
+			<CitationCommentEditor
+				initial={citation.comment}
+				onDraftChange={(draft) => { draftRef.current = draft; }}
+				onSave={save}
+				onCancel={cancel}
+			/>
+		</AnchoredPopover>
 	);
 }

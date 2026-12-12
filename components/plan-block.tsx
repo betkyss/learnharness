@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
+import { MaximizeIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fitGraphView, fitZoomFor, pinchedGraphView, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
 import {
@@ -21,7 +21,8 @@ import type { PlanBlockData, PlanNodeStatus, PlanTree, SerializedPlanStatuses } 
 import { derivedNodeStatus, derivePlanStatuses, mergePlanStatuses } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
 import { useAppearance } from "@/components/settings/appearance";
-import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
+import { InteractionLayerOwner } from "./interaction-layers";
+import { PageSurfaceFrame, usePageSurfaceLayer } from "./page-surface-frame";
 
 /**
  * PLAN BLOCKS — the plan lives in the chat (wave 4): persisted
@@ -587,8 +588,8 @@ const POPUP_PAD = GLOW_REACH;
  * ABSOLUTE inside the chat page's session-area div (chat.tsx) — below the
  * 60px drag bar, right of the sidebar — instead of a fixed inset-0 overlay.
  * The top bar stays sharp and draggable, and the X can never land in drag
- * territory. Surface 80% + blur (owner decision): the transcript ghosts
- * through while the focus owns the session area.
+ * territory. The opaque cover keeps the transcript from competing with
+ * the plan while it owns the session area.
  */
 export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses, onClose }: {
 	messages: readonly PopupMessage[];
@@ -603,12 +604,15 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 	const statusOf = (id: string): PlanNodeStatus => (statuses ? derivedNodeStatus(statuses, id) : "upcoming");
 
 	const rootRef = useRef<HTMLDivElement>(null);
-	const layer = useInteractionLayer({
-		kind: "view", enabled: true, rootRef,
+	const layer = usePageSurfaceLayer({
+		enabled: true, rootRef,
 		onClose: () => { onClose(); return "closed"; },
 	});
 
 	// ── pan/zoom viewport (harvested semantics: fit floor = the default) ──
+	// The stage receives gestures over both canvas and controls, but the
+	// viewport measures only the canvas so fit cannot hide ink under chrome.
+	const stageRef = useRef<HTMLDivElement>(null);
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState({ w: 0, h: 0 });
 	useEffect(() => {
@@ -655,13 +659,14 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 	}, [fitZoom, size, box]);
 
 	useEffect(() => {
-		const el = viewportRef.current;
-		if (!el) return;
+		const el = stageRef.current;
+		const viewport = viewportRef.current;
+		if (!el || !viewport) return;
 		const onWheel = (e: WheelEvent) => {
 			e.preventDefault();
 			const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
 			const factor = Math.exp(-dy * 0.0015);
-			const rect = el.getBoundingClientRect();
+			const rect = viewport.getBoundingClientRect();
 			setView((v) =>
 				zoomedGraphView(v, factor, fitZoom, { x: e.clientX - rect.left, y: e.clientY - rect.top }, box, size),
 			);
@@ -722,41 +727,18 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 
 	return (
 		<InteractionLayerOwner.Provider value={layer.id}>
-		<div
-			ref={rootRef}
-			data-testid="plan-popup"
-			data-sidebar-swipe-ignore=""
-			// SESSION-SCOPED (absolute, not fixed): the chat page mounts this
-			// INSIDE the session-area div — below the drag bar, right of the
-			// sidebar. 80% + blur: the transcript ghosts through.
-			className="pointer-events-auto absolute inset-0 z-40 flex flex-col bg-background p-4"
-			// Ranked inside the session's bounded view stack, below app modals.
-			style={{ zIndex: 100 + layer.order }}
-			role="region"
-			aria-label="The full plan"
-			onClick={(e) => {
-				if (e.target === e.currentTarget) onClose();
-			}}
-		>
-			<div className="mb-2 flex flex-wrap items-center gap-2">
-				<span className="text-sm font-medium">The plan</span>
-				<span className="order-last w-full text-xs text-muted-foreground sm:order-none sm:w-auto">Current: yellow halo · Visited: white outline · Upcoming: gray outline</span>
-				<Hint label="Close" binding="escape" side="left">
-<button
-					type="button"
-					onClick={onClose}
-					aria-label="Close"
-					data-testid="plan-popup-close"
-					className="ml-auto rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-				>
-					<XIcon className="size-4" />
-				</button>
-</Hint>
+		<PageSurfaceFrame ref={rootRef} data-testid="plan-popup" data-sidebar-swipe-ignore="" background="opaque" className="p-2" zIndex={layer.zIndex}
+			role="region" aria-label="The full plan" closeOnBackdrop
+			cornerClose={{ onClose, testId: "plan-popup-close", wrap: button => <Hint label="Close" binding="escape" side="left">{button}</Hint> }}>
+			{/* The legend leaves a slot for the corner close without using any of
+			    the measured canvas. Its blank space does not dismiss the Plan. */}
+			<div className="flex min-h-7 shrink-0 items-center pr-8 pb-1 text-xs text-muted-foreground">
+				Current: yellow halo · Visited: white outline · Upcoming: gray outline
 			</div>
 			<div
-				ref={viewportRef}
+				ref={stageRef}
 				className={cn(
-					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border select-none",
+					"flex min-h-0 flex-1 flex-col touch-none select-none",
 					atFloor ? "cursor-default" : panning ? "cursor-grabbing" : "cursor-grab",
 				)}
 				onPointerDown={startDrag}
@@ -765,41 +747,50 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 				onPointerCancel={endDrag}
 				onLostPointerCapture={endDrag}
 			>
-				{tree ? (
-					<>
-						<div
-							className="absolute top-0 left-0 origin-top-left"
-							style={{
-								transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
-								// Hidden until the first fit has APPLIED — the fit runs in an
-								// effect (after paint), so an opacity-gated chart can never flash
-								// at the initial top-left zoom:1 state (same fix as the mermaid
-								// overlay; transition-gating alone didn't hide the fly-in the
-								// owner kept seeing in rounds 4–7).
-								opacity: settled ? 1 : 0,
-								transition:
-									panning || !settled
-										? "none"
-										: "transform 180ms ease-out, opacity 160ms ease-out",
-							}}
-						>
-							<PlanDiagram
-								layout={plan.layout}
-								nodes={tree.nodes}
-								edges={tree.edges}
-								statusOf={statusOf}
-								glowId={statuses?.current ?? null}
-								markerId={markerId}
-								pad={POPUP_PAD}
-								naturalSize
-							/>
+				<div ref={viewportRef} data-plan-viewport="" className="relative min-h-0 flex-1 overflow-hidden">
+					{tree ? (
+						<>
+							<div
+								className="absolute top-0 left-0 origin-top-left"
+								style={{
+									transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+									// Hidden until the first fit has APPLIED — the fit runs in an
+									// effect (after paint), so an opacity-gated chart can never flash
+									// at the initial top-left zoom:1 state (same fix as the mermaid
+									// overlay; transition-gating alone didn't hide the fly-in the
+									// owner kept seeing in rounds 4–7).
+									opacity: settled ? 1 : 0,
+									transition:
+										panning || !settled
+											? "none"
+											: "transform 180ms ease-out, opacity 160ms ease-out",
+								}}
+							>
+								<PlanDiagram
+									layout={plan.layout}
+									nodes={tree.nodes}
+									edges={tree.edges}
+									statusOf={statusOf}
+									glowId={statuses?.current ?? null}
+									markerId={markerId}
+									pad={POPUP_PAD}
+									naturalSize
+								/>
+							</div>
+							<PlanLayoutProbe probe={plan.probe} />
+						</>
+					) : (
+						<div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+							No plan in this session yet.
 						</div>
-						<PlanLayoutProbe probe={plan.probe} />
-						<div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-2">
-							<span className="text-xs text-muted-foreground/60">Drag to pan · <span className="md:hidden">pinch</span><span className="hidden md:inline">scroll</span> to zoom</span>
-							<div className="flex gap-1">
-								<Hint label="Zoom out" side="bottom">
-<button
+					)}
+				</div>
+				{tree && (
+					<div className="pointer-events-none flex shrink-0 flex-wrap items-end justify-between gap-2">
+						<span className="min-w-0 text-xs text-muted-foreground/60">Drag to pan · <span className="md:hidden">pinch</span><span className="hidden md:inline">scroll</span> to zoom</span>
+						<div className="ml-auto flex max-w-full flex-wrap justify-end gap-1">
+							<Hint label="Zoom out" side="bottom">
+								<button
 									type="button"
 									aria-label="Zoom out"
 									onClick={() => stepZoom(1 / 1.25)}
@@ -807,9 +798,9 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 								>
 									<MinusIcon className="size-3.5" />
 								</button>
-</Hint>
-								<Hint label="Fit plan to screen" side="bottom">
-<button
+							</Hint>
+							<Hint label="Fit plan to screen" side="bottom">
+								<button
 									type="button"
 									aria-label="Fit plan to screen"
 									onClick={fitView}
@@ -818,9 +809,9 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 								>
 									<MaximizeIcon className="size-3.5" />
 								</button>
-</Hint>
-								<Hint label="Zoom in" side="bottom">
-<button
+							</Hint>
+							<Hint label="Zoom in" side="bottom">
+								<button
 									type="button"
 									aria-label="Zoom in"
 									onClick={() => stepZoom(1.25)}
@@ -828,17 +819,12 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 								>
 									<PlusIcon className="size-3.5" />
 								</button>
-</Hint>
-							</div>
+							</Hint>
 						</div>
-					</>
-				) : (
-					<div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-						No plan in this session yet.
 					</div>
 				)}
 			</div>
-		</div>
+		</PageSurfaceFrame>
 		</InteractionLayerOwner.Provider>
 	);
 }

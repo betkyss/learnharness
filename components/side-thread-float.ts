@@ -92,7 +92,6 @@ export function placeSideThread({ kind, rect, viewport, contentHeight }: {
 export const SIDE_THREAD_MIN_HEIGHT = 160;
 
 export type SideThreadFrame = { x: number; y: number; width: number; height: number };
-export type SideThreadMode = "popover" | "panel";
 export type SideThreadFrameSnapshot = { profile: string; frame: SideThreadFrame | null };
 export type SideThreadFrameBridge = {
 	get: (legacy: SideThreadFrame | null) => Promise<SideThreadFrameSnapshot | null>;
@@ -100,7 +99,6 @@ export type SideThreadFrameBridge = {
 	onProfile: (listener: (snapshot: SideThreadFrameSnapshot) => void) => () => void;
 };
 export const SIDE_THREAD_FRAME_KEY = "lh:side-thread-frame";
-export const SIDE_THREAD_MODE_KEY = "lh:side-thread-mode";
 
 export function parseSideThreadFrame(value: string | null): SideThreadFrame | null {
 	try {
@@ -110,10 +108,6 @@ export function parseSideThreadFrame(value: string | null): SideThreadFrame | nu
 			![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
 		return { x, y, width, height };
 	} catch { return null; }
-}
-
-export function parseSideThreadMode(value: string | null): SideThreadMode | null {
-	return value === "popover" || value === "panel" ? value : null;
 }
 
 function defaultStorage(): Storage | null {
@@ -129,17 +123,6 @@ export function readSavedSideThreadFrame(storage: Pick<Storage, "getItem"> | nul
 export function writeSavedSideThreadFrame(frame: SideThreadFrame | null, storage: Pick<Storage, "setItem"> | null = defaultStorage()): boolean {
 	if (!frame || !storage) return false;
 	try { storage.setItem(SIDE_THREAD_FRAME_KEY, JSON.stringify(frame)); return true; }
-	catch { return false; }
-}
-
-export function readSavedSideThreadMode(storage: Pick<Storage, "getItem"> | null = defaultStorage()): SideThreadMode | null {
-	try { return storage ? parseSideThreadMode(storage.getItem(SIDE_THREAD_MODE_KEY)) : null; }
-	catch { return null; }
-}
-
-export function writeSavedSideThreadMode(mode: SideThreadMode, storage: Pick<Storage, "setItem"> | null = defaultStorage()): boolean {
-	if (!storage) return false;
-	try { storage.setItem(SIDE_THREAD_MODE_KEY, mode); return true; }
 	catch { return false; }
 }
 
