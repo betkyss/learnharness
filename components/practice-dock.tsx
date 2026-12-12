@@ -16,6 +16,8 @@ import { PathInput } from "@/components/path-input";
 import { clearTextDraft, readTextDraft, writeTextDraft } from "./text-draft-storage";
 import { teaserText } from "@/components/question-dock";
 import type { PrepareThinkingSubmission } from "./plugin-submission-adapters";
+import type { ClipboardImageDraft } from "./clipboard-images";
+import { LearnerImageStrip, useLearnerImageClipboard } from "./learner-image-clipboard";
 import { cn } from "@/lib/utils";
 
 /**
@@ -43,6 +45,7 @@ export interface PracticeDockProps {
 	/** The active problem's tool-call id (submissions target it). */
 	problemCallId: string;
 	draftKey?: string;
+	imageDraft?: ClipboardImageDraft;
 	/** The pose's arguments — only the statement is the learner's (the
 	 *  mode badge would edge toward announcing the target; dropped). */
 	input: { statement: string };
@@ -75,8 +78,9 @@ export interface PracticeDockProps {
 	compactionRunning?: boolean;
 }
 
-export function PracticeDock({ viewReader, problemCallId, draftKey, input, expanded, onExpand, onCollapse, dictation, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
+export function PracticeDock({ viewReader, problemCallId, draftKey, imageDraft, input, expanded, onExpand, onCollapse, dictation, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
+	const clipboard = useLearnerImageClipboard(Boolean(expanded && onPrepareSubmission && !customInput), imageDraft);
 	const rootRef = useRef<HTMLElement>(null);
 	const [nativeThinking, setNativeThinking] = useState("");
 	const custom = useRef(customInput); custom.current = customInput;
@@ -122,7 +126,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 		if (compactionRunning || preparing) return;
 		const prepare = customInput?.prepare ?? onPrepareSubmission;
 		if (prepare) {
-			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput)) return;
+			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput && !clipboard.images.length)) return;
 			let capturedRevision = editRevision.current;
 			let capturedText = "";
 			prepare(() => {
@@ -133,7 +137,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 				if ((customInput ? capturedText : capturedText.trim()) !== captured) return;
 				if (draftKey) clearTextDraft(draftKey, capturedText);
 				if (editRevision.current === capturedRevision) { thinkingRef.current = ""; setThinking("", false); }
-			});
+			}, customInput ? undefined : clipboard.capture);
 			return;
 		}
 		const text = thinkingRef.current.trim();
@@ -199,7 +203,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 			{/* The learner's half: Enter SENDS (owner round 2, 2026-10-05);
 			    Shift+Enter makes a newline — less to decide about. */}
 			{(() => {
-				const canSubmitPractice = !(customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput)) && !compactionRunning && !preparing;
+				const canSubmitPractice = !(customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput && !clipboard.images.length)) && !compactionRunning && !preparing;
 				const dictationActive = Boolean(dictation?.active);
 				return (
 					<div
@@ -211,6 +215,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 						<div className="sr-only">
 							YOUR THINKING
 						</div>
+						{!customInput && <LearnerImageStrip clipboard={clipboard} />}
 						{dictation && <MobileDictationError dictation={dictation} />}
 						<DockFieldRow value={thinking} recording={dictationActive}>
 							{dictationActive && dictation && (
@@ -219,6 +224,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, input, expan
 								</div>
 							)}
 							<PathInput
+								onPasteImages={clipboard.onPasteImages}
 								value={thinking}
 								onValueChange={(value) => {
 									thinkingRef.current = value; editRevision.current++;

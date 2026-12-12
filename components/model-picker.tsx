@@ -380,13 +380,6 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 							selected: followsStrong, onPick: () => closeAfterSave(pickStrong()),
 						} : undefined}
 						reasoning={{ effectiveLevel, onPick: (model, level) => closeAfterSave(apply(model.provider, model.id, level)) }}
-						footer={
-							catalog && catalog.models.length === 0
-								? "No models — add a provider key in Providers"
-								: chatId
-									? "This session's model"
-									: "Strong tier — the default for new sessions"
-						}
 					/>
 				</MenuShell>
 			)}
@@ -406,7 +399,6 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						loading={!catalog}
 						onPick={(level) => closeAfterSave(apply(effectiveProvider ?? "", effectiveId ?? "", level))}
 						empty={effectiveId ? `${prettyModel(effectiveId)} has no thinking levels.` : "Pick a model first."}
-						footer="Levels this model actually supports"
 					/>
 					{error && <div className="mt-1 text-destructive">{error}</div>}
 				</MenuShell>

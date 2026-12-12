@@ -5,13 +5,15 @@ import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
-import { submissionImages, type BuiltinSubmissionCapture, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
+import { builtinClipboardSubmission, submissionImages, type BuiltinSubmissionCapture, type CaptureClipboardSubmission, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
+import type { ClipboardImageDraft } from "./clipboard-images";
+import { useLearnerImageClipboard } from "./learner-image-clipboard";
 import { SessionImageChatId } from "./artifacts/use-image-snapshot";
 import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
-import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { activeProblemOccurrenceOf, nativeSubmissionDraftKey, buildAnswer, toClientQuestion, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers, type SessionRecordSnapshot } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -50,7 +52,7 @@ import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type Qu
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
 import { finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
-import { clearOpeningImages, preparePendingImages, readOpeningImages, type PendingImage } from "@/components/mobile-image-attachments";
+import { clearOpeningImages, readOpeningImages } from "@/components/mobile-image-attachments";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -627,6 +629,8 @@ export function Chat({
 		dismissQuestion,
 		dismissProblem,
 		questionDraft,
+		questionImageDraft,
+		practiceImageDraft,
 		saveQuestionDraft,
 		status,
 		evaluating,
@@ -671,7 +675,7 @@ export function Chat({
 	}));
 	const submissionLive = useRef({ nativeMessages, surfaceTarget, ready: true });
 	submissionLive.current = { nativeMessages, surfaceTarget, ready: true };
-	const runSubmission = async (target: PluginSubmissionTarget, capture: () => PluginSubmission | Promise<PluginSubmission>, current: () => boolean, deliver: (prepared: PluginSubmission, attempt: SubmissionAttempt) => Promise<boolean>): Promise<boolean> => {
+	const runSubmission = async (target: PluginSubmissionTarget, capture: (signal: AbortSignal) => PluginSubmission | Promise<PluginSubmission>, current: () => boolean, deliver: (prepared: PluginSubmission, attempt: SubmissionAttempt) => Promise<boolean>): Promise<boolean> => {
 		const modelRevision = submissionModel.capture();
 		const attempt = submissionRunner.begin(target, pluginManager?.captureSubmissionInterceptors() ?? [], () => submissionMounted.current && submissionModel.isCurrent(modelRevision) && submissionLive.current.surfaceTarget === target.surfaceTarget && !!findSurfaceBoundary(target.surfaceTarget) && current());
 		if (!attempt) return false;
@@ -684,7 +688,7 @@ export function Chat({
 				attempt.cancel(); attempt.refused();
 				return false;
 			}
-			const input = await attempt.finalize(capture);
+			const input = await attempt.finalize(() => capture(attempt.signal));
 			const prepared = await attempt.prepare(input, submissionLive.current.nativeMessages);
 			if (!prepared) return false;
 			attempt.check();
@@ -1103,6 +1107,7 @@ export function Chat({
 	// the gate the tools themselves read), not the projected view.
 	const activeProblem = activeProblemOf(nativeMessages);
 	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
+	const activeProblemDraftKey = activeProblemOccurrence ? nativeSubmissionDraftKey(nativeMessages, activeProblemOccurrence) : undefined;
 	const activeProblemRef = useRef(activeProblem);
 	activeProblemRef.current = activeProblem;
 
@@ -1254,6 +1259,10 @@ export function Chat({
 	 *  opens recovery with no replay. */
 	const draftRef = useRef<string | null>(null);
 	const openingDraftRef = useRef<string | null>(null);
+	// Keep native composer attachments with its in-memory draft, even when
+	// a question temporarily replaces the composer. Only the in-session
+	// editor claims image paste; the opening handoff can restore picked photos.
+	const composerClipboard = useLearnerImageClipboard(openingDraftRef.current === null);
 	const [openingError, setOpeningError] = useState(false);
 	const openingMountedRef = useRef(false);
 	useEffect(() => {
@@ -1268,17 +1277,16 @@ export function Chat({
 			question: { ...toClientQuestion(question), occurrence: { messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool }, ...(question.questionType ? { questionType: question.questionType } : {}) },
 		};
 	};
-	const prepareBuiltin: PrepareBuiltinSubmission = ({ question, capture, isCurrent }: BuiltinSubmissionCapture) => {
+	const prepareBuiltin: PrepareBuiltinSubmission = ({ question, capture, isCurrent, captureImages }: BuiltinSubmissionCapture) => {
 		const target = builtinTarget(question), original = pending;
 		if (!target || !original || busyRef.current || compacting) return;
-		void runSubmission(target, () => {
+		let clipboard: ReturnType<CaptureClipboardSubmission> | undefined;
+		void runSubmission(target, signal => {
 			const raw = capture();
-			saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current });
-			return { type: "answer", answer: {
-				...(raw.dontKnow !== undefined ? { dontKnow: raw.dontKnow } : {}), ...(raw.values !== undefined ? { values: raw.values } : {}),
-				...(raw.other !== undefined ? { other: raw.other } : {}), ...(raw.text !== undefined ? { text: raw.text } : {}),
-				...(raw.confidence !== undefined ? { confidence: raw.confidence } : {}), images: [],
-			}, thinking: { text: raw.thinking ?? "", images: [] }, readingThinking: { text: requiresReveal ? readingThinkingRef.current : "", images: [] } };
+			const reading = readingThinkingRef.current;
+			clipboard = captureImages?.();
+			saveQuestionDraft(original.key, { readingThinking: reading });
+			return builtinClipboardSubmission(question, raw, requiresReveal ? reading : undefined, clipboard, signal);
 		}, () => {
 			const now = pendingQuestionOf(submissionLive.current.nativeMessages);
 			return isCurrent() && !busyRef.current && now?.messageId === original.messageId && now.contentIndex === original.contentIndex && now.toolCallId === original.toolCallId && now.tool === original.tool;
@@ -1289,8 +1297,9 @@ export function Chat({
 			const images = submissionImages(prepared, target.channels);
 			// Save newer native edits without changing the prepared payload.
 			capture(); saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current });
+			const input = { type: "answer" as const, toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } };
 			attempt.deliver();
-			const sending = send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, attempt.accepted, original.key, attempt.refused);
+			const sending = send(input, () => { clipboard?.accepted(); attempt.accepted(); }, original.key, attempt.refused);
 			if (requiresReveal && original.tool === "quiz" && window.innerWidth < 768) {
 				void scrollContextRef.current?.scrollToBottom("instant");
 			}
@@ -1302,15 +1311,21 @@ export function Chat({
 		if (!surfaceTarget || !activeProblem || activeProblem.pluginProblem || !occurrence) return;
 		return { type: "thinking", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"], problem: { occurrence, statement: (activeProblem.input as { statement: string }).statement } };
 	};
-	const prepareThinking: PrepareThinkingSubmission = (capture, clear) => {
+	const prepareThinking: PrepareThinkingSubmission = (capture, clear, captureImages) => {
 		const target = thinkingTarget();
 		if (!target || busyRef.current || compacting) return;
 		let captured = "";
-		void runSubmission(target, () => ({ type: "thinking", content: { text: captured = capture(), images: [] } }), () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
+		let clipboard: ReturnType<CaptureClipboardSubmission> | undefined;
+		void runSubmission(target, async signal => {
+			captured = capture();
+			clipboard = captureImages?.();
+			return { type: "thinking", content: { text: captured, images: await clipboard?.encode(signal) ?? [] } };
+		}, () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
 			if (prepared.type !== "thinking") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Thinking text or images are required. Your input has been kept.");
+			const input = { type: "thinking" as const, problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) };
 			attempt.deliver();
-			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, () => { clear(captured); attempt.accepted(); }, undefined, attempt.refused);
+			return send(input, () => { clear(captured); clipboard?.accepted(); attempt.accepted(); }, undefined, attempt.refused);
 		});
 	};
 	const pluginProblemTarget = (): Extract<PluginSubmissionTarget, { type: "plugin-problem-submission" }> | undefined => {
@@ -1366,81 +1381,47 @@ export function Chat({
 			}, undefined, attempt.refused);
 		});
 	};
-	const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
-	const pendingImagesRef = useRef<PendingImage[]>([]);
-	pendingImagesRef.current = pendingImages;
-	const [imageError, setImageError] = useState<string | null>(null);
-	const handleAttachImages = useCallback((files: FileList) => {
-		setImageError(null);
-		void preparePendingImages(files, pendingImagesRef.current.length).then(({ added, error: attachErr }) => {
-			if (added.length > 0) {
-				setPendingImages((prev) => {
-					const next = [...prev, ...added];
-					pendingImagesRef.current = next;
-					return next;
-				});
-			}
-			if (attachErr) setImageError(attachErr);
-		});
-	}, []);
-	const handleRemoveImage = useCallback((id: string) => {
-		setImageError(null);
-		setPendingImages((prev) => {
-			const next = prev.filter((item) => item.id !== id);
-			pendingImagesRef.current = next;
-			return next;
-		});
-	}, []);
 	const prepareText = (
 		supplied?: string,
 		openingAccepted?: () => void,
 		beforePost?: (captured: string) => boolean,
-		suppliedImages?: readonly { type: "image"; data: string; mimeType: string }[],
 	) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
 		if (!busyRef.current && selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
 		let captured = "", capturedText = "", capturedRevision = 0;
-		const capturedLocalImages = suppliedImages ? [...suppliedImages] : pendingImagesRef.current.map((item) => item.image);
-		const capturedLocalImageIds = suppliedImages ? [] : pendingImagesRef.current.map((item) => item.id);
-		return runSubmission(target, () => {
+		let clipboard: ReturnType<CaptureClipboardSubmission> | undefined;
+		return runSubmission(target, async signal => {
 			capturedRevision = composerEditRevision.current;
 			capturedText = textRef.current;
 			captured = supplied ?? capturedText.trim();
-			return { type: "text", content: { text: captured, images: capturedLocalImages.map((img) => ({ ...img })) } };
+			clipboard = composerClipboard.capture();
+			return { type: "text", content: { text: captured, images: await clipboard.encode(signal) } };
 		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
+			const input = { type: "text" as const, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) };
 			draftRef.current = captured;
 			const accepted = () => {
 				if (capturedText.trim() === captured) {
 					clearTextDraft(messageDraftKey, capturedText);
 					if (composerEditRevision.current === capturedRevision) setComposerText("");
 				}
-				if (capturedLocalImageIds.length > 0) {
-					const sent = new Set(capturedLocalImageIds);
-					setPendingImages((prev) => {
-						const next = prev.filter((item) => !sent.has(item.id));
-						pendingImagesRef.current = next;
-						return next;
-					});
-					setImageError(null);
-				}
+				clipboard?.accepted();
 				openingAccepted?.();
 				attempt.accepted();
 			};
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
-			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, attempt.refused);
+			return send(input, accepted, undefined, attempt.refused);
 		});
 	};
 
 	const deliverOpeningPrompt = (prompt: string, captureNative = false) => {
 		let submitted = prompt;
 		openingDraftRef.current = prompt;
-		const stashedImages = readOpeningImages(chatId);
 		// Persist uncertainty BEFORE the POST: another mount must restore,
 		// not race the still-arriving request. No storage means no auto-send.
 		if (!stashOpeningPrompt(chatId, prompt, true)) {
@@ -1460,20 +1441,8 @@ export function Chat({
 			const saved = stashOpeningPrompt(chatId, captured, true);
 			if (!saved) setOpeningError(true);
 			return saved;
-		}, stashedImages.length > 0 ? stashedImages : undefined).then(accepted => {
-			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) {
-				applyText(prompt);
-				if (stashedImages.length > 0 && pendingImagesRef.current.length === 0) {
-					clearOpeningImages(chatId);
-					const restored: PendingImage[] = stashedImages.map((image, i) => ({
-						id: `restored_${i}_${Date.now()}`,
-						name: `image-${i + 1}`,
-						image,
-					}));
-					pendingImagesRef.current = restored;
-					setPendingImages(restored);
-				}
-			}
+		}).then(accepted => {
+			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) applyText(prompt);
 		});
 	};
 
@@ -1491,6 +1460,7 @@ export function Chat({
 					return;
 				}
 				openingDraftRef.current = prompt!;
+				composerClipboard.restoreOpening(readOpeningImages(chatId));
 				if (entry?.attempted || initiallyInFlight) {
 					applyText(prompt!); // Interrupted start: the learner explicitly resends.
 					return;
@@ -1861,9 +1831,10 @@ export function Chat({
 		);
 	const sendNext = useCallback(() => {
 		if (!nextReady || submissionRunner.occupied) return;
+		if (openingDraftRef.current === null && composerClipboard.images.length) { void prepareText(); return; }
 		if (pendingTextInput) { void prepareText(); return; }
 		void send({ type: "next" });
-	}, [nextReady, send, submissionRunner, pendingTextInput]);
+	}, [nextReady, send, submissionRunner, pendingTextInput, composerClipboard]);
 
 	/* ENTER FROM ANYWHERE (owner round 16 refinement, 2026-10-06 —
 	 * keyboard-first): the move-on must not require composer focus. The
@@ -2654,6 +2625,7 @@ export function Chat({
 					questionSideAction={renderSideEntry(dockSideSource)}
 					questionDraftRevision={Number(draftsReady)}
 					onPrepareBuiltin={prepareBuiltin}
+					answerImageDraft={pending ? questionImageDraft(pending) : undefined}
 					onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
 					onPrepareThinking={prepareThinking}
 					pendingThinkingInput={pendingThinkingInput}
@@ -2678,6 +2650,8 @@ export function Chat({
 					workingRef={workingRef}
 					practice={activeProblem && {
 						...activeProblem,
+						occurrenceKey: activeProblemDraftKey,
+						imageDraft: activeProblemDraftKey && !activeProblem.pluginProblem ? practiceImageDraft(activeProblemDraftKey) : undefined,
 						draftKey: activeProblemOccurrence ? chatTextDraftKey(chatId, "practice", pluginQuestionOccurrenceKey(activeProblemOccurrence)) : undefined,
 					}}
 					pluginPractice={activeProblem?.pluginProblem && activeProblemOccurrence ? {
@@ -2735,6 +2709,7 @@ export function Chat({
 							busy={busy}
 							value={textRef.current}
 							pendingInput={pendingTextInput}
+							clipboard={composerClipboard}
 							revision={composerDraftRevision}
 							onChange={recordComposerText}
 							inputRef={composerInputRef}
@@ -2752,10 +2727,6 @@ export function Chat({
 							onNext={sendNext}
 							placeholder={nextReady ? "Ask anything, or press Enter for the next one." : undefined}
 							mobilePlaceholder={nextReady ? "Ask or tap Next…" : "Ask anything…"}
-							pendingImages={pendingImages}
-							onAttachImages={handleAttachImages}
-							onRemoveImage={handleRemoveImage}
-							imageError={imageError}
 							mobileSessionControl={<DockInputSettings />}
 						/>
 					}
@@ -3059,6 +3030,7 @@ export function DockOverlay({
 	pending, questionSideAction,
 	questionDraftRevision,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
+	answerImageDraft,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
 	initialQuestionDraft,
 	onSaveQuestionDraft,
@@ -3100,6 +3072,7 @@ export function DockOverlay({
 	questionSideAction?: React.ReactNode;
 	questionDraftRevision: number;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
+	answerImageDraft?: ClipboardImageDraft;
 	onBuiltinPendingInput: (question: QuestionData) => boolean;
 	onPrepareThinking: PrepareThinkingSubmission;
 	pendingThinkingInput: boolean;
@@ -3126,7 +3099,7 @@ export function DockOverlay({
 	/** The ACTIVE practice problem (practice sessions, 2026-10-04):
 	 *  {toolCallId, input} — dock ownership exactly like a pending
 	 *  question (the composer is replaced); null in teaching sessions. */
-	practice: { toolCallId: string; input: unknown; draftKey?: string } | null;
+	practice: { toolCallId: string; input: unknown; occurrenceKey?: string; draftKey?: string; imageDraft?: ClipboardImageDraft } | null;
 	pluginPractice?: Omit<PluginProblemDockProps, "expanded" | "onExpand">;
 	/** (commit, text) — the practice dock's two submit lanes. */
 	onSubmitThinking: (text: string) => void;
@@ -3269,7 +3242,7 @@ export function DockOverlay({
 	const mode = pluginQuestion ? `plugin-question:${pendingId}` : unreadablePlugin ? "unreadable-plugin-question" : pending
 		? `question:${pending.key}`
 		: practice
-			? `practice:${pluginPractice?.snapshot.problemId ?? practice.toolCallId}`
+			? `practice:${pluginPractice?.snapshot.problemId ?? practice.occurrenceKey ?? practice.toolCallId}`
 			: "chat";
 
 	useLayoutEffect(() => {
@@ -3920,6 +3893,7 @@ export function DockOverlay({
 					    (the dock reclaims then). Rides the check answer on submit. */}
 					{hasReadingField && (
 						<ReadingThinkingField
+							imageDraft={pending && !pluginQuestion ? answerImageDraft : undefined}
 							sessionControl={!expanded && <DockInputSettings />}
 							inputRef={readingInputRef}
 							value={readingThinking}
@@ -3973,6 +3947,7 @@ export function DockOverlay({
 									dictation={questionDictation}
 									onSubmit={onSubmitAnswer}
 									onPrepareSubmission={onPrepareBuiltin}
+									imageDraft={answerImageDraft}
 									hasPendingInput={onBuiltinPendingInput}
 									preparing={preparing}
 									initialDraft={initialQuestionDraft}
@@ -3992,6 +3967,7 @@ export function DockOverlay({
 									problemCallId={practice.toolCallId}
 									input={practice.input as { statement: string }}
 									draftKey={practice.draftKey}
+									imageDraft={practice.imageDraft}
 									expanded={expanded}
 									onExpand={() => {
 										manualCollapsedRef.current = false;

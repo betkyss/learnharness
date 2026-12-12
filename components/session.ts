@@ -156,6 +156,8 @@ export function useChatSession({
 		[model],
 	);
 	const questionDraft = useCallback((questionKey: string) => draftsReady ? model.questionDraft(questionKey) : undefined, [model, draftsReady]);
+	const questionImageDraft = useCallback((question: Parameters<SessionModel["questionImageDraft"]>[0]) => model.questionImageDraft(question), [model]);
+	const practiceImageDraft = useCallback((key: string) => model.practiceImageDraft(key), [model]);
 	const saveQuestionDraft = useCallback((questionKey: string, draft: Parameters<SessionModel["saveQuestionDraft"]>[1]) => { if (draftsReady) model.saveQuestionDraft(questionKey, draft); }, [model, draftsReady]);
 	const setMessages = useCallback((record: LhMessage[], turnError?: string, availability?: Parameters<SessionModel["setMessages"]>[2], problemAvailability?: Parameters<SessionModel["setMessages"]>[3]) => model.setMessages(record, turnError, availability, problemAvailability), [model]);
 	const reconcile = useCallback(() => model.reconcile(), [model]);
@@ -211,6 +213,8 @@ export function useChatSession({
 		dismissQuestion,
 		dismissProblem,
 		questionDraft,
+		questionImageDraft,
+		practiceImageDraft,
 		saveQuestionDraft,
 		setMessages,
 		adoptRecord,

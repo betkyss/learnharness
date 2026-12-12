@@ -20,6 +20,7 @@ import {
 	needsContinuation,
 	activeProblemOf,
 	activeProblemOccurrenceOf,
+	nativeSubmissionDraftKey,
 	pendingQuestionOf,
 	failedResponseAtEnd,
 	measuredContextTokens,
@@ -53,6 +54,8 @@ import { copyImmutableData, pendingPluginQuestionOf, pluginQuestionCallsOf } fro
 import { pluginQuestionOccurrenceKey, samePluginQuestionOccurrence, type PluginQuestionAnswerState, type PluginQuestionSnapshot, type PluginQuestionOccurrence } from "../src/core/index.ts";
 
 import type { PluginProblemSnapshot, PluginProblemSubmissionState } from "../src/core/index.ts";
+import { ClipboardImageDraft } from "./clipboard-images";
+import { assertNativeImageSubmissionFits } from "./plugin-submission-adapters";
 
 export interface PluginProblemAvailability { problemId: string; status: "available" | "unavailable" }
 export interface PluginProblemDraft { submission: PluginProblemSubmissionState; thinking: string }
@@ -405,6 +408,8 @@ export class SessionModel {
 	private lastStreamActivityAtValue = 0;
 	private lastReconciledRecord: SessionRecordSnapshot | null = null;
 	private questionDrafts = new Map<string, QuestionDraft>();
+	private questionImageDrafts = new Map<string, ClipboardImageDraft>();
+	private practiceImageDrafts = new Map<string, ClipboardImageDraft>();
 	private pluginQuestionDrafts = new Map<string, PluginQuestionDraft>();
 	private pluginProblemDrafts = new Map<string, PluginProblemDraft>();
 	private pluginProblemAvailability?: PluginProblemAvailability;
@@ -832,6 +837,8 @@ export class SessionModel {
 	 *  never an automatic second grading attempt. */
 	async postInputEvent(input: ChatInput, signal?: AbortSignal, onPostPending?: (pending: boolean) => void): Promise<Response> {
 		const body = JSON.stringify({ chatId: this.chatId, input });
+		if (input.type === "text" || input.type === "thinking") assertNativeImageSubmissionFits(body, input.images?.length ?? 0);
+		else if (input.type === "answer") assertNativeImageSubmissionFits(body, Object.values(input.answer.images ?? {}).reduce((count, images) => count + (images?.length ?? 0), 0));
 		const init: RequestInit = {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -1455,10 +1462,12 @@ export class SessionModel {
 			this.onChange?.();
 		};
 		try {
+			const body = JSON.stringify({ input: { type: "steer", id, text: t, ...(images?.length ? { images } : {}) } });
+			assertNativeImageSubmissionFits(body, images?.length ?? 0);
 			const res = await this.fetch(`/api/chats/${this.chatId}/steer`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ input: { type: "steer", id, text: t, ...(images?.length ? { images } : {}) } }),
+				body,
 			});
 			if (res.ok) { this.invalidateCanonicalReads(); onAccepted?.(); settleDelivery(); await res.text().catch(() => {}); return true; } // parked or delivered — the stream lands the card
 			if (res.status === 409) {
@@ -1570,11 +1579,59 @@ export class SessionModel {
 		writeQuestionDraft(this.chatId, questionKey, merged);
 	}
 
-	private forgetResolvedDrafts(record: readonly LhMessage[]): void {
-		const pendingKey = pendingQuestionOf(record)?.key;
+	/** Transient image queues are separate from persisted form/reading text.
+	 * Keep them through optimistic swaps until canonical history resolves them. */
+	questionImageDraft(question: PendingQuestion): ClipboardImageDraft {
+		return this.imageDraft(this.questionImageDrafts, pluginQuestionOccurrenceKey(questionOccurrence(question)));
+	}
+
+	practiceImageDraft(problemKey: string): ClipboardImageDraft {
+		return this.imageDraft(this.practiceImageDrafts, problemKey);
+	}
+
+	private imageDraft(drafts: Map<string, ClipboardImageDraft>, key: string): ClipboardImageDraft {
+		let draft = drafts.get(key);
+		if (!draft) { draft = new ClipboardImageDraft(); drafts.set(key, draft); }
+		return draft;
+	}
+
+	private handoffQuestionImageDraft(record: readonly LhMessage[]): void {
+		if (!this.questionImageDrafts.size) return;
+		const old = pendingQuestionOf(this.nativeHistory()), saved = pendingQuestionOf(record);
+		if (!old?.messageId.startsWith("c_") || !saved) return;
+		const oldOccurrence = questionOccurrence(old), savedOccurrence = questionOccurrence(saved);
+		const source = this.tail.find(message => message.id === old.messageId) ?? this.base.find(message => message.id === old.messageId);
+		const savedId = source && savedQuestionSourceId(source, record);
+		if (!savedId || !samePluginQuestionOccurrence({ ...oldOccurrence, messageId: savedId }, savedOccurrence)) return;
+		const draft = this.questionImageDrafts.get(pluginQuestionOccurrenceKey(oldOccurrence));
+		const savedKey = pluginQuestionOccurrenceKey(savedOccurrence);
+		if (draft && !this.questionImageDrafts.has(savedKey)) this.questionImageDrafts.set(savedKey, draft);
+	}
+
+	private forgetResolvedDrafts(record: readonly LhMessage[], live?: readonly LhMessage[]): void {
+		const pending = pendingQuestionOf(record);
+		const pendingKey = pending?.key;
 		retainQuestionDraft(this.chatId, pendingKey);
 		for (const key of this.questionDrafts.keys()) {
 			if (key !== pendingKey) this.questionDrafts.delete(key);
+		}
+		if (this.questionImageDrafts.size) {
+			const livePending = live && pendingQuestionOf(live);
+			const savedImageKey = pending && pluginQuestionOccurrenceKey(questionOccurrence(pending));
+			const liveImageKey = livePending && pluginQuestionOccurrenceKey(questionOccurrence(livePending));
+			for (const key of this.questionImageDrafts.keys()) {
+				if (key !== savedImageKey && key !== liveImageKey) this.questionImageDrafts.delete(key);
+			}
+		}
+		if (this.practiceImageDrafts.size) {
+			const problemKey = (messages: readonly LhMessage[]) => {
+				const occurrence = activeProblemOccurrenceOf(messages);
+				return occurrence && nativeSubmissionDraftKey(messages, occurrence);
+			};
+			const canonicalProblem = problemKey(record), liveProblem = live && problemKey(live);
+			for (const key of this.practiceImageDrafts.keys()) {
+				if (key !== canonicalProblem && key !== liveProblem) this.practiceImageDrafts.delete(key);
+			}
 		}
 		for (const [id, key] of this.unconfirmedAnswers) {
 			if (key !== pendingKey) this.unconfirmedAnswers.delete(id);
@@ -1599,6 +1656,7 @@ export class SessionModel {
 		if (this.imagePostOwner) return;
 		record = copyImmutableData(record);
 		this.mutate(() => {
+			this.handoffQuestionImageDraft(record);
 			this.base = record;
 			this.totalMessageCountValue = Math.max(record.length, totalMessages ?? record.length);
 			this.omittedViewGroupsValue = truncated ? Math.max(0, omittedViewGroups ?? this.omittedViewGroupsValue) : 0;
@@ -1671,16 +1729,18 @@ export class SessionModel {
 		}
 		const mergedIds = new Set(nextBase.map((m) => (m as { id?: string }).id));
 		this.mutate(() => {
+			this.handoffQuestionImageDraft(nextBase);
 			this.base = nextBase;
 			this.totalMessageCountValue = Math.max(nextBase.length, totalMessages ?? nextBase.length);
 			if (!truncated) this.omittedViewGroupsValue = 0;
 			else if (!preservedHead && omittedViewGroups !== undefined) this.omittedViewGroupsValue = Math.max(0, omittedViewGroups);
 			if (updateAvailability) { this.pluginQuestionAvailability = availability; this.pluginProblemAvailability = problemAvailability; }
-			this.forgetResolvedDrafts(nextBase);
 			// Retire a finished replay once its saved copy is present. Otherwise
 			// the tail shadows the saved occurrence in both native scans and view.
 			this.tail = this.tail.filter(m => !mergedIds.has(m.id) && !absorbed(m, nextBase) &&
 				(this.incompleteUsageIds.has(m.id) || !savedQuestionSourceId(m, nextBase)));
+			// Append-only refreshes can precede a live question’s durable pose.
+			this.forgetResolvedDrafts(nextBase, this.nativeHistory());
 		});
 		return true;
 	}
