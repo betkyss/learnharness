@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { StringEnum, Type } from "@earendil-works/pi-ai";
 import { COMMAND_OUTCOMES, TICKET_PRIORITIES, TICKET_STATUSES, formatGateAnswers, formatGateQuestions, type Ticket } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
+import { git, worktreeStatus } from "../../../src/factory/worktree.ts";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { IMAGE_FILE, imagesDir, saveUpload } from "../../../src/images/index.ts";
 import { duplicateProofWarning } from "./screenshot.ts";
@@ -50,6 +51,7 @@ const ACTIONS = [
   "get",
   "create",
   "update",
+  "complete_research",
   "set_plan",
   "toggle_subtask",
   "add_note",
@@ -100,7 +102,7 @@ export function ticketsTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "kanban_tickets",
     description:
-      "Manage tickets on the Kanban board: list, get, create, update fields/status, set_plan (subtask checklist), toggle_subtask, add_note, attach_proof, delete_proof, clear_proofs (remove every proof on the ticket), or delete. Note: human gate answers (Approve / Needs work) are engineer-only.",
+      "Manage tickets on the Kanban board: list, get, create, update fields/status, complete_research (verified research only, no repository changes or approvals required), set_plan (subtask checklist), toggle_subtask, add_note, attach_proof, delete_proof, clear_proofs (remove every proof on the ticket), or delete. Note: human gate answers (Approve / Needs work) are engineer-only.",
     parameters: Type.Object({
       action: StringEnum(ACTIONS, { description: "Operation to perform." }),
       id: Type.Optional(Type.String({ description: "Ticket id (kebab-case)." })),
@@ -120,7 +122,7 @@ export function ticketsTool(deps: FactoryDeps) {
       ),
       subtask_id: Type.Optional(Type.String({ description: "toggle_subtask: subtask id." })),
       done: Type.Optional(Type.Boolean({ description: "toggle_subtask: checked state (default toggles)." })),
-      note: Type.Optional(Type.String({ description: "add_note: progress or verification summary." })),
+      note: Type.Optional(Type.String({ description: "add_note: progress or verification summary. complete_research: required final findings and verification." })),
       file: Type.Optional(Type.String({ description: "attach_proof: image name in .data/images/, or a png/jpg/webp/gif path under /tmp or .worktrees/<ticket-id>/ (copied into .data/images/)." })),
       caption: Type.Optional(Type.String({ description: "attach_proof: short caption describing the screenshot." })),
       proof_id: Type.Optional(Type.String({ description: "delete_proof: proof id to remove." })),
@@ -164,6 +166,24 @@ export function ticketsTool(deps: FactoryDeps) {
         }
         if (!args.id) return toolError(`${args.action} needs id.`);
 
+        if (args.action === "complete_research") {
+          const ticket = deps.tickets.get(args.id);
+          if (!ticket) return toolError(`No ticket "${args.id}".`);
+          if (!args.note?.trim()) return toolError("Provide the research findings and verification in note.");
+          const root = deps.config.paths.rootDir;
+          const base = deps.settings.get().kanban.baseBranch;
+          const wt = await worktreeStatus(root, ticket.id);
+          if (!wt.exists || ticket.worktree !== wt.path || ticket.branch !== wt.branch ||
+              await git(wt.path, ["branch", "--show-current"]) !== wt.branch) {
+            return toolError("Create or restore the ticket worktree and its branch before completing research.");
+          }
+          if (!wt.clean || await git(wt.path, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]) ||
+              await git(wt.path, ["rev-list", "--count", `${base}..HEAD`]) !== "0") {
+            return toolError("Research requires a clean worktree and no ticket commits. Keep changes for normal review.");
+          }
+          deps.tickets.completeResearch(ticket.id, ticket.updatedAt, args.note);
+          return toolText(`Completed research on ${ticket.id} (done).`);
+        }
         if (args.action === "update") {
           if (args.status === "done" || args.status === "pending_deploy") {
             return toolError(

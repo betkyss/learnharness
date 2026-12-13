@@ -357,6 +357,24 @@ export class TicketStore {
     return this.changed(id);
   }
 
+  completeResearch(id: string, checkedAt: number, note: string): Ticket {
+    // Re-read after the asynchronous Git checks and save the result and status together.
+    const cur = this.get(id);
+    if (!cur || cur.updatedAt !== checkedAt) throw new TicketError("Ticket changed during verification. Read it again.");
+    if (cur.status !== "in_progress" || id.startsWith("upstream-sync-") || cur.localCommit ||
+        cur.mergedCommit || cur.deployedCommit || cur.deployError || (cur.gate && cur.gateStatus !== "answered")) {
+      throw new TicketError("Only active research without an unresolved decision, approval or deployment can be completed.");
+    }
+    if (!cur.planTotal || cur.planDone !== cur.planTotal || !note.trim()) {
+      throw new TicketError("Finish every research subtask and provide a final note.");
+    }
+    const now = Date.now();
+    const notes = [...cur.notes, { id: SHORT_ID(), at: now, by: "agent", text: note.trim().slice(0, 8000) }].slice(-100);
+    this.db.prepare("UPDATE tickets SET status = 'done', notes = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(notes), now, id);
+    return this.changed(id);
+  }
+
   addNote(id: string, text: string, by: TicketNote["by"]): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);

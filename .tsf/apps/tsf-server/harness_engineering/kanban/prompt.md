@@ -18,6 +18,7 @@ If a regular or upstream merge pauses for local changes, the factory asks the en
    - Move the ticket to `in_progress`.
    - **All file edits (`write`, `edit`) and mutating `bash` commands must stay inside `.worktrees/<ticket-id>`.** The guard hook blocks mutations in the main checkout, `.tsf/`, `.env`, `chatgpt-credentials.json`, and `git push`.
    - Check off subtasks with `kanban_tickets` (`action: "toggle_subtask"`) and record progress notes (`action: "add_note"`) as you go so the ticket stands on its own without reading chat history.
+   - **Research only** (including after applying answers): verify the requested report or comparison and any proofs, then check off the plan. If no human decision is needed, call `kanban_tickets` with `action: "complete_research"`, `id` and a final `note` summarizing findings, verification and where to see the result. This ends the workflow in Done. Keep the ticket worktree clean with no ticket commits. Never discard changes to qualify. If a decision remains, ask it explicitly. Never use this action for implementation or upstream sync.
 4. **Verify before Waiting for Human**:
    - Always run inside `.worktrees/<ticket-id>`:
      - `npm run typecheck`
@@ -36,7 +37,7 @@ If a regular or upstream merge pauses for local changes, the factory asks the en
    - **Approved**: call `kanban_merge_deploy` for that ticket immediately. It verifies the branch `HEAD` still matches the approved commit, merges into `main-fork`, pushes to `origin/main-fork`, builds `LearnHarness.app`, and deploys to MacBook over SSH.
      - If MacBook is online: the ticket (plus any earlier `pending_deploy` tickets) moves to `done`.
      - If MacBook is offline: merge, push, and build stay intact and the ticket moves to `pending_deploy`.
-   - **Answers (`answered`)**: the card returned to `queue` with the human's answers attached. Move it to `plan` or `in_progress`, apply every answer in `.worktrees/<ticket-id>`, verify, and either call `kanban_upstream_auto_deploy` (verified `upstream-sync-*` tickets) or `kanban_ask_approval` (regular tickets) / `kanban_ask_questions` if follow-up choices remain.
+   - **Answers (`answered`)**: the card returned to `queue` with the human's answers attached. Move it to `plan` or `in_progress`, apply every answer in `.worktrees/<ticket-id>`, verify, finish research as in step 3 if applicable, otherwise call `kanban_upstream_auto_deploy` (verified `upstream-sync-*` tickets) or `kanban_ask_approval` (regular tickets) / `kanban_ask_questions` if follow-up choices remain.
    - **Needs work**: the card returned to `queue`. Move it to `in_progress`, address every point inside `.worktrees/<ticket-id>`, re-run checks (and updated screenshot if UI changed), commit, and call `kanban_ask_approval` again on the new commit.
 7. **Auto-deploy pending tickets**:
    - When the `deploy-pending` job fires (only when `pending_deploy` tickets exist and MacBook is online), call `kanban_deploy_pending` once to ship the latest `LearnHarness.app` to MacBook and mark all waiting tickets `done`.

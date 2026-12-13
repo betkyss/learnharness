@@ -16,6 +16,7 @@ import {
   type TracesPage,
 } from "@tsf/shared";
 import { checkKanbanGuard } from "../harness_engineering/kanban/guard.ts";
+import { ticketsTool } from "../harness_engineering/kanban/tools/tickets.ts";
 import type { DeployExecutor } from "../src/factory/deploy.ts";
 import { TicketError } from "../src/factory/tickets.ts";
 import { createWorktree, git, mergePinnedCommit } from "../src/factory/worktree.ts";
@@ -275,4 +276,51 @@ test("mergePinnedCommit allows live unstaged edits in .tsf/settings.json while b
   assert.match(res.mergedCommit, /^[0-9a-f]{40}$/);
   assert.equal(readFileSync(join(repo, "app.ts"), "utf8"), "export const v = 2;\n");
   assert.equal(readFileSync(join(repo, ".tsf", "settings.json"), "utf8"), '{"name":"Test","model":"S+"}\n');
+});
+
+test("complete_research closes verified work only and preserves human gates", async () => {
+  const rootDir = tempDir("tsf-research-");
+  await git(rootDir, ["init", "-b", "main-fork"]);
+  await git(rootDir, ["config", "user.email", "test@example.com"]);
+  await git(rootDir, ["config", "user.name", "Test"]);
+  await git(rootDir, ["commit", "--allow-empty", "-m", "base"]);
+  const f = await boot(undefined, { provider: "faux", rootDir });
+  try {
+    const store = f.factory.tickets;
+    const tool = ticketsTool(f.factory);
+    const complete = (id: string, note = "Verified the comparison on the report page.") =>
+      tool.execute({ action: "complete_research", id, note }, {} as never, f.factory.durable.ctx);
+    const prepare = async (id: string) => {
+      const wt = await createWorktree(rootDir, "main-fork", id);
+      store.create({ id, title: "Compare", status: "in_progress" });
+      store.update(id, { worktree: wt.path, branch: wt.branch, plan: [{ text: "Compare", done: true }] });
+      return wt.path;
+    };
+    const id = "comparison";
+    const path = await prepare(id);
+    assert.ok((await complete(id, " ")).isError);
+    store.update(id, { plan: [] });
+    assert.ok((await complete(id)).isError);
+    store.update(id, { plan: [{ text: "Compare" }] });
+    assert.ok((await complete(id)).isError);
+    store.update(id, { plan: [{ text: "Compare", done: true }] });
+    writeFileSync(join(path, "change"), "test");
+    assert.ok((await complete(id)).isError);
+    await git(path, ["add", "change"]);
+    await git(path, ["commit", "-m", "implementation"]);
+    assert.ok((await complete(id)).isError);
+    assert.equal(store.get(id)?.status, "in_progress");
+    assert.equal(store.get(id)?.notes.length, 0);
+    await prepare("waiting");
+    store.askGate("waiting", { question: "Approve?", commit: "aaaa11112222" });
+    assert.ok((await complete("waiting")).isError);
+    assert.equal(store.get("waiting")?.gateStatus, "pending");
+    await prepare("ready");
+    assert.ok(!(await complete("ready", "Report checked")).isError);
+    assert.equal(store.get("ready")?.status, "done");
+    assert.equal(store.get("ready")?.notes.at(-1)?.text, "Report checked");
+    assert.ok((await complete("ready")).isError);
+  } finally {
+    await f.close();
+  }
 });
