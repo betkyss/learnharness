@@ -1,0 +1,71 @@
+.friction {
+  max-width: 860px;
+  margin: auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.48;
+}
+.friction h1 { max-width: 38ch; margin: 14px 0 10px; text-wrap: balance; line-height: 1.14 }
+.friction h2 { font-size: 1.16em; margin: 0 }
+.friction p { margin: 0 0 10px }
+.friction summary, .friction label { cursor: pointer }
+.friction summary { font-weight: 600; padding-block: 10px }
+.friction summary:hover, .friction label:hover { color: var(--accent) }
+.friction summary:focus-visible, .friction label:has(:focus-visible) {
+  outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--radius)
+}
+.friction .spread { gap: 6px }
+.friction .lead { max-width: 72ch }
+.friction .result, .friction .episode-title { display: grid; align-items: center; gap: 12px }
+.friction .result { grid-template-columns: minmax(0, 40%) 1fr 3ch; min-height: 36px; padding: 4px 0 }
+.friction .bar { background: color-mix(in srgb, var(--text) 9%, transparent) }
+.friction .result .bar { height: 11px }
+.friction .result .bar span, .friction .dot { background: var(--tone) }
+.friction .filters { margin: 24px 0 20px }
+.friction .filters h2 { padding: 3px 108px 0 0; min-height: 34px }
+.friction .filters .spread { margin: 4px 0 8px }
+.friction .filters label { position: relative; border-radius: var(--radius) }
+.friction .filters label:has(:checked) { font-weight: 600; color: var(--text) }
+.friction .filters label:has(:checked) .amount, .friction .all:has(:checked) {
+  text-decoration: underline; text-underline-offset: 4px
+}
+.friction .result:has(:checked) { background: color-mix(in srgb, var(--tone) 9%, transparent) }
+.friction .amount { text-align: center }
+.friction .sr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap }
+.friction .episodes .spread { margin-bottom: 8px }
+.friction .episode { border-top: 1px solid var(--line); scroll-margin-top: 12px }
+.friction .episode-title { grid-template-columns: 10px minmax(0, 1fr) 18% 3ch; padding: 12px 0; list-style: none }
+.friction .episode-title::-webkit-details-marker { display: none }
+.friction .episode-title::before {
+  content: ""; width: 7px; height: 7px; margin-left: 1px;
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg)
+}
+.friction .episode[open] > summary::before { transform: rotate(45deg) }
+.friction .episode-title .bar span { background: var(--muted) }
+.friction .outcome { display: flex; align-items: center; gap: 7px; margin-top: 3px; font-weight: 400 }
+.friction .dot { flex: none; width: 7px; height: 7px; border-radius: 50% }
+.friction .reading { padding: 0 0 16px 22px; max-width: 76ch }
+.friction .reading h3 { padding-right: 108px; min-height: 36px; margin: 0 0 10px; padding-top: 7px }
+.friction .reading p > b { display: block; margin-bottom: 3px }
+.friction .reading .tsf-rate, .friction .filters .tsf-rate { top: 0; right: 0 }
+.friction .reading details { border-left: 2px solid var(--line); padding-left: 14px }
+.friction figure { margin: 6px 0 20px }
+.friction blockquote { margin: 5px 0; white-space: pre-wrap; color: var(--text); border-color: var(--accent) }
+.friction .coverage { padding: 12px 0; border-top: 1px solid var(--line) }
+.friction footer { margin-top: 24px }
+.friction footer > details { border-top: 1px solid var(--line); padding: 3px 0 }
+.friction footer > details > summary { font-size: 1.04em }
+.friction .scroll { overflow-x: auto; margin: 12px 0 }
+.friction table { min-width: 380px }
+.friction .list li { padding: 8px 0 }
+.friction .kv { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); margin: 12px 0 16px }
+@media (max-width: 560px) {
+  body { padding: 20px 16px }
+  .friction h1 { font-size: 1.5em }
+  .friction .result, .friction .episode-title { font-size: .94em; gap: 7px }
+  .friction .result { grid-template-columns: minmax(0, 54%) 1fr 3ch; min-height: 40px }
+  .friction .episode-title { grid-template-columns: 9px minmax(0, 1fr) 14% 3ch }
+  .friction .reading { padding-left: 0 }
+  .friction .reading details { padding-left: 9px }
+  .friction .filters .spread { font-size: .82em }
+}
