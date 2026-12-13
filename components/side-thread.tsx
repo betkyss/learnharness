@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, ArrowUpIcon, GripVertical, MessageCircleQuestion, Pin, PinOff, SquareIcon, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { actionForBinding, collectCitations, eventBinding, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, ANTIGRAVITY_PROVIDER, isAntigravitySideContinuationUnavailable, collectCitations, eventBinding, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
 import { InlineDictationIndicator, MobileDictationButton, MobileDictationError, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
 import { Message, MessageContent, MessageResponse } from "./ai-elements/message";
@@ -251,6 +251,8 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	};
 	const last = state.messages.at(-1);
 	const canSend = Boolean(question.trim() || dictationActive);
+	const latestAssistant = state.messages.findLast(message => message.role === "assistant");
+	const continuationUnavailable = latestAssistant?.model?.startsWith(`${ANTIGRAVITY_PROVIDER}:`) && isAntigravitySideContinuationUnavailable(latestAssistant.error);
 	return (
 		<div
 			className={cn(
@@ -371,7 +373,9 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					</div>
 				)}
 				{state.error && <p role="alert" className="text-xs text-destructive">{state.error}</p>}
-				{!state.answering && (last?.role === "user" || (last?.role === "assistant" && last.error !== undefined)) && (
+				{!state.answering && continuationUnavailable ? (
+					<p className="font-ui text-xs text-muted-foreground">Refresh the model catalog and reload this side conversation, or switch to another model.</p>
+				) : !state.answering && (last?.role === "user" || (last?.role === "assistant" && last.error !== undefined)) && (
 					<button type="button" className="self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={() => void onAsk("", true)}>Retry answer</button>
 				)}
 			</div>

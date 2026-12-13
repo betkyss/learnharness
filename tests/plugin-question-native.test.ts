@@ -17,7 +17,7 @@ const { preparePluginQuestionType, readPluginQuestionSnapshot } = await import("
 const { createProberAgent } = await import("../src/agent/teacher-agent.ts");
 const { runPiTurn } = await import("../src/server/pi/ui-stream.ts");
 const { newUserMessage, pendingPluginQuestionOf, toLlmMessages } = await import("../src/core/native-messages.ts");
-const { preparePluginQuestionAnswer, preparePluginQuestionDismissal, pluginQuestionCompatibilityAppends, pluginQuestionAvailabilityOf } = await import("../src/server/plugin-questions.ts");
+const { preparePluginQuestionAnswer, preparePluginQuestionDismissal, pluginQuestionCompatibilityAppends, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility } = await import("../src/server/plugin-questions.ts");
 const { assertPluginQuestionInputAllowed } = await import("../src/core/input-events.ts");
 const { projectView } = await import("../src/core/view.ts");
 const { SubscriptionRequestCycle } = await import("../src/agent/subscription-request-cycle.ts");
@@ -200,6 +200,37 @@ test("saved required refinement absence remains unavailable; GET readiness uses 
 	assert.equal(pluginQuestionAvailabilityOf({ messages: changed }, available)?.status, "unavailable");
 	assert.equal(pluginQuestionAvailabilityOf({ messages: canonical })?.status, "unavailable");
 	assert.throws(() => preparePluginQuestionAnswer({ id: "fixture", messages: changed }, { type: "plugin-question-answer", questionId: old.questionId, occurrence: old.occurrence, answer: "" }, available), /unavailable/);
+});
+
+test("compatibility uses the supplied record, but checks projected native authority again after startup", async () => {
+	const { canonical } = await nativePose();
+	const { stores } = await import("../src/server/stores.ts");
+	const initial = { ...stores.chatStore.createChat("Compatibility projection"), messages: canonical };
+	const blocked = { ...initial, messages: canonical.map((message): LhMessage => message.role === "assistant"
+		? { ...message, provider: "antigravity" }
+		: message) };
+	assert(pendingPluginQuestionOf(blocked.messages), "the saved pose alone looks answerable");
+	let record = initial, reads = 0;
+	const store = {
+		...stores.chatStore,
+		getChat() { reads++; return record; },
+		saveMessages() { assert.fail("a read projection must not write a cancellation or a synthetic error"); },
+	};
+	const global = globalThis as typeof globalThis & { __lhPlugins?: unknown };
+	const previous = global.__lhPlugins;
+	let started!: () => void;
+	const ready = new Promise<void>(resolve => { started = resolve; });
+	global.__lhPlugins = { host: { resolveQuestionType() { assert.fail("a masked pose must not reach the resolver"); } }, ready: Promise.resolve() };
+	try {
+		assert.equal(await reconcilePluginQuestionCompatibility(store, initial.id, blocked), blocked);
+		assert.equal(reads, 0, "an already-read masked record needs no extra store lookup");
+		global.__lhPlugins = { host: { resolveQuestionType() { assert.fail("a pose masked during startup must not reach the resolver"); } }, ready };
+		const reconciling = reconcilePluginQuestionCompatibility(store, initial.id, initial);
+		record = blocked;
+		started();
+		assert.equal(await reconciling, blocked, "return the unchanged canonical record, not its read projection");
+		assert.equal(reads, 1, "recheck the saved record after startup before considering a write");
+	} finally { global.__lhPlugins = previous; }
 });
 
 test("chat-handler saves the genuine native answer before teacher construction, rejects duplicate input, and manual dismissal starts no turn", async () => {

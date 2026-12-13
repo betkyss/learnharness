@@ -16,8 +16,8 @@ export async function register() {
 		const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
 		initializeModelCatalog();
 		// Warm the opted-in catalog without making HTTP startup depend on the CLI.
-		const { refreshAntigravityConnection } = await import("./src/server/antigravity-connection.ts");
-		void refreshAntigravityConnection().catch(() => console.error("[antigravity] Could not initialize the connection."));
+		const { refreshAntigravityCatalog } = await import("./src/server/antigravity-config.ts");
+		void refreshAntigravityCatalog().catch(() => console.error("[antigravity] Could not initialize the connection."));
 		const { initializePlugins } = await import("./src/server/plugins.ts");
 		try { await initializePlugins(); }
 		catch (error) { console.error("[plugins] Initialization failed; plugin management will report the error:", error); }

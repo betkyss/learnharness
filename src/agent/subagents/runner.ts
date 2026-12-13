@@ -21,7 +21,7 @@ import {
 	type VisualResult,
 	type VisualToolInput,
 } from "../../core/contracts.ts";
-import { registerJobAbort, unregisterJobAbort } from "./aborts.ts";
+import { isJobLive, registerJobAbort, unregisterJobAbort } from "./aborts.ts";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -84,6 +84,8 @@ export interface JobRunnerDeps {
 	 *  EMPTY → undefined; runJob then refuses the spawn honestly instead
 	 *  of guessing a model. */
 	engineFor?: (role: ModelRole) => PiEngine | undefined;
+	/** Optional native catalog refresh before resolving a saved model pin. */
+	prepareEngine?: (role: ModelRole) => Promise<void> | undefined;
 	/** The search seam (search port wave, 2026-09-20): resolves the LIVE
 	 *  provider fresh per job — server/search.ts composition injected by
 	 *  the wiring; null = honestly unavailable (the researcher's web_search
@@ -245,11 +247,20 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 		};
 		let engine: PiEngine | undefined;
 		try {
+			if (isJobLive(jobId)) return;
+			const preparation = deps.prepareEngine?.(KIND_ROLE[job.kind]);
+			if (preparation) {
+				// Catalog preparation can await; claim liveness so recovery does
+				// not respawn beside it, and abort cannot admit the eventual job.
+				const controller = new AbortController();
+				registerJobAbort(jobId, controller);
+				try { await preparation; }
+				finally { unregisterJobAbort(jobId); }
+				if (controller.signal.aborted || !stillRunning(jobId)) return;
+			}
 			engine = pickEngine(job.kind);
 		} catch (error) {
-			// Saved jobs can outlive a CLI connection or its account catalog.
-			// Complete the worker's durable failure and delivery obligation.
-			await refuse(error instanceof Error ? error.message : "The selected worker model is unavailable.");
+			await refuse(error instanceof Error ? error.message : "Model preparation failed");
 			return;
 		}
 		if (!engine) {

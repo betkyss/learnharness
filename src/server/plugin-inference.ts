@@ -1,4 +1,3 @@
-import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -6,12 +5,13 @@ import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, ty
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { PiEngine } from "../agent/models.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
+import { ANTIGRAVITY_PROVIDER } from "../agent/antigravity/constants.ts";
+import { rejectAntigravityStream } from "../agent/antigravity/provider.ts";
 import { markUnadmittedUsage, usageWasAdmitted, type SubscriptionDispatchLifecycle } from "../agent/subscription-request-cycle.ts";
-import { forwardWorkerContinuation } from "../agent/worker-request-admission.ts";
 import type { PluginCallPurpose, PluginModelSpec } from "../core/plugin-agents.ts";
 import type { PluginInference, PluginInferenceOptions, PluginInferenceRequest } from "../core/plugins.ts";
 import type { ModelCatalogResponse } from "../core/contracts/models.ts";
-import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
+import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { providerKeyMissing } from "../core/settings.ts";
 import { validatePluginInferenceOptions as optionsFor } from "../core/plugin-validation.ts";
 
@@ -19,6 +19,7 @@ import { validatePluginInferenceOptions as optionsFor } from "../core/plugin-val
  * so supplying it never initializes host stores, accounts, or model collections. */
 export interface PluginInferenceDeps {
 	catalog(): ModelCatalogResponse | Promise<ModelCatalogResponse>;
+	prepareModel?(provider: string): Promise<void> | undefined;
 	providerKeyPresent(provider: string): boolean | Promise<boolean>;
 	engineForSpec(model: PluginModelSpec, background: boolean, lifecycle?: SubscriptionDispatchLifecycle): PiEngine | Promise<PiEngine>;
 }
@@ -28,6 +29,7 @@ export interface PluginInferenceAdapter {
 	onUsage(model: PluginModelSpec, usage: Usage): void;
 }
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const subscription = (provider: string) => provider === "chatgpt" || NATIVE_SUBSCRIPTIONS.some((p) => p.logicalId === provider);
 function abortError(): Error { return new DOMException("Plugin inference cancelled or disabled", "AbortError"); }
 function check(signal: AbortSignal): void { if (signal.aborted) throw abortError(); }
 /** Cancel the wait, not just the eventual transport. Removes listeners on every path. */
@@ -87,6 +89,7 @@ export function createPluginInference(
 		if (injected) return Promise.resolve(injected);
 		return defaults ??= Promise.all([import("./model-catalog.ts"), import("../agent/models.ts"), import("./keys.ts")]).then(([catalog, models, keys]) => ({
 			catalog: catalog.modelCatalog, providerKeyPresent: keys.providerKeyPresent, engineForSpec: models.piEngineForSpec,
+			prepareModel: (provider) => provider === ANTIGRAVITY_PROVIDER ? catalog.refreshConnectionCatalog(provider) : undefined,
 		}));
 	};
 	const catalog = async (caller = signal) => {
@@ -95,6 +98,8 @@ export function createPluginInference(
 	};
 	const available = async (spec: PluginModelSpec, caller: AbortSignal) => {
 		const deps = await bounded(dependencies(), caller);
+		const preparation = deps.prepareModel?.(spec.provider);
+		if (preparation) await bounded(preparation, caller);
 		const listing = await bounded(deps.catalog(), caller);
 		if (!listing.providers.some((p) => p.id === spec.provider)) throw new Error(`Unknown model provider: ${spec.provider}`);
 		if (!await bounded(deps.providerKeyPresent(spec.provider), caller)) {
@@ -125,19 +130,24 @@ export function createPluginInference(
 		const base = await bounded(deps.engineForSpec(spec, classified === "background"), signal);
 		if (base.model.provider !== spec.provider || base.model.id !== spec.id) throw new Error("Inference engine did not honor the explicitly selected model");
 		if (boundOptions.reasoning !== undefined && boundOptions.reasoning !== base.level) throw new Error("Set model.thinkingLevel instead of overriding engine reasoning");
+		// Native ACP owns generation controls. A managed task may select its
+		// model/thinking level, but unsupported raw transport controls must
+		// not silently appear to work or reopen a generic inference route.
+		if (spec.provider === ANTIGRAVITY_PROVIDER) {
+			if (Object.keys(boundOptions).some(key => key !== "reasoning")) throw new Error("Antigravity managed tasks support model selection and thinking level, not raw inference options.");
+			return { model: base.model, level: base.level, streamFn: rejectAntigravityStream };
+		}
 		return { model: base.model, level: base.level, streamFn: (_model, context, runtime) => {
 			const controller = new AbortController();
 			const combined = AbortSignal.any([signal, controller.signal, ...(runtime?.signal ? [runtime.signal] : [])]);
 			return new PluginStream(async function* (finish) {
-				const managedAcp = spec.provider === ANTIGRAVITY_PROVIDER && !!runtime?.sessionId && !runtime.disableContinuation;
-				const handoff = managedAcp ? forwardWorkerContinuation(runtime?.signal, combined, signal) : undefined;
 				let source: AssistantMessageEventStream | undefined;
 				let iterator: AsyncIterator<AssistantMessageEvent> | undefined;
 				let partial: AssistantMessage | undefined;
 				let terminal = false;
 				let finalMessage: AssistantMessage | undefined;
 				const stopSource = () => { source?.end(finalMessage ?? failure(base, partial, true)); };
-				let admitted = !isSubscriptionProvider(spec.provider);
+				let admitted = !subscription(spec.provider);
 				const lifecycle: SubscriptionDispatchLifecycle = {
 					captured: () => { check(combined); },
 					beforeDispatch: () => { check(combined); admitted = true; },
@@ -145,7 +155,6 @@ export function createPluginInference(
 				};
 				const finalize = (message: AssistantMessage) => {
 					if (!admitted) markUnadmittedUsage(message.usage);
-					handoff?.();
 					terminal = true; finalMessage = message; finish(message);
 				};
 				try {
@@ -162,7 +171,6 @@ export function createPluginInference(
 					const engine = await bounded(current.engineForSpec(spec, classified === "background", lifecycle), combined);
 					if (engine.model.provider !== spec.provider || engine.model.id !== spec.id) throw new Error("Inference engine changed the explicitly selected model");
 					const providerOptions: SimpleStreamOptions = { ...safe, signal: combined, reasoning: engine.level === "off" ? undefined : engine.level, ...(typeof sessionId === "string" && sessionId.length > 0 ? { sessionId } : {}) };
-					if (spec.provider === ANTIGRAVITY_PROVIDER && !managedAcp) providerOptions.disableContinuation = true;
 					source = engine.streamFn(engine.model, context, providerOptions);
 					combined.addEventListener("abort", stopSource, { once: true });
 					if (combined.aborted) stopSource();
@@ -186,10 +194,7 @@ export function createPluginInference(
 						yield { type: "error", reason: message.stopReason as "error" | "aborted", error: message };
 					}
 				} finally {
-					if (!terminal) handoff?.();
-					// The managed Agent still owes the live MCP client its tool result.
-					// The activation and run signals continue to cancel that client.
-					if (!(managedAcp && finalMessage?.stopReason === "toolUse")) controller.abort();
+					controller.abort();
 					// Resolve a pending SDK next()/result() before returning the iterator.
 					// Native producers ignore pushes after end, so an early-detached view
 					// cannot leave an accumulating queue or a stranded iterator wait.
@@ -205,12 +210,15 @@ export function createPluginInference(
 		const combined = request.signal ? AbortSignal.any([signal, request.signal]) : signal;
 		check(combined);
 		const options = optionsFor(request.options), model = modelSpec(request.model), purpose = purposeOf(request.purpose);
+		// ACP is a native agent connection, not a raw model backend. Refuse
+		// before catalog discovery or engine construction can touch the CLI.
+		if (model.provider === ANTIGRAVITY_PROVIDER) throw new Error("Antigravity (ACP) is not available for raw plugin inference (stream/complete).");
 		const engine = await bounded(engineFor(model, purpose), combined);
 		if (options.reasoning !== undefined && options.reasoning !== engine.level) throw new Error("Set model.thinkingLevel instead of overriding engine reasoning");
 		// One-shot calls have no saved conversation. Own one routing identity per
 		// invocation (also stable across transport retries), never a plugin option.
 		// Claude Code must not retain/reuse a live process for a one-shot request.
-		const sessionId = model.provider === CLAUDE_CODE_PROVIDER || model.provider === ANTIGRAVITY_PROVIDER ? undefined : randomUUID();
+		const sessionId = model.provider === CLAUDE_CODE_PROVIDER ? undefined : randomUUID();
 		const source = engine.streamFn(engine.model, normalizeContext(request.context), { ...options, signal: combined, ...(sessionId ? { sessionId } : {}) });
 		for await (const event of source) {
 			if (event.type === "done" || event.type === "error") {

@@ -10,10 +10,10 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 import { AgentSection } from "../components/settings/agent-section.tsx";
 import { SettingsDialogBody } from "../components/settings/settings-dialog.tsx";
 import { providerKeyLabel, classifyKeys } from "../components/settings/keys-section.tsx";
-import { useModelCatalog } from "../components/model-catalog.ts";
+import { refreshRemoteModelCatalog, useModelCatalog } from "../components/model-catalog.ts";
 import { _resetSwrCacheForTests } from "../components/client-swr.ts";
 import { notifySettingsSaved } from "../components/settings-signal.ts";
-import { useModelSetup, savedSlotsConfigured, selectedModelUnavailable, openModelPicker } from "../components/setup-cta.tsx";
+import { useModelSetup, savedSlotsConfigured, selectedModelUnavailable, strongKeyless, openModelPicker } from "../components/setup-cta.tsx";
 import { StatsBar } from "../components/stats-bar.tsx";
 import type { ModelCatalogEntry, ModelCatalogHttpResponse, ModelsSettings } from "../src/core/index.ts";
 
@@ -29,6 +29,7 @@ const originalFetch = globalThis.fetch;
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 let requests: ReturnType<typeof deferred<Response>>[] = [];
+let antigravityRequests: ReturnType<typeof deferred<Response>>[] = [];
 let writes: ModelsSettings[] = [];
 let snapshot: ReturnType<typeof useModelCatalog>;
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { resolve, promise }; }
@@ -43,13 +44,21 @@ function catalog(connected = true): ModelCatalogHttpResponse {
 		providers: [{ ...provider, keyPresent: connected }],
 	};
 }
+function antigravityCatalog(body: ModelCatalogHttpResponse): ModelCatalogHttpResponse {
+	return {
+		...body,
+		models: [...body.models, { ...a, id: "native-fixture", provider: "antigravity", cost: null }],
+		providers: [...body.providers, { id: "antigravity", envVar: "", keyPresent: true }],
+	};
+}
 function Reader() { snapshot = useModelCatalog(); return null; }
 function setup(onClose = () => {}, onDone = (_models: ModelsSettings) => {}) { return <SetupDialog open onClose={onClose} onDone={onDone} />; }
 function installFetch() {
-	requests = []; writes = [];
+	requests = []; antigravityRequests = []; writes = [];
 	globalThis.fetch = async (input, init) => {
 		const path = String(input);
 		if (path === "/api/models") { const request = deferred<Response>(); requests.push(request); return request.promise; }
+		if (path === "/api/antigravity?refresh=cached") { const request = deferred<Response>(); antigravityRequests.push(request); return request.promise; }
 		if (path === "/api/settings/models") { writes.push(JSON.parse(String(init?.body))); return Response.json({ settings: { models: writes.at(-1) } }); }
 		if (path === "/api/keys") return Response.json({ providers: [provider], keys: [] });
 		if (path === "/api/settings/prompts") return Response.json({ prober: [], teacher: [], practice: [] });
@@ -140,6 +149,63 @@ test("a temporary model choice in setup never erases the learner's reasoning pre
 	assert.equal(element("thinking-option-high").getAttribute("aria-pressed"), "true");
 	await click("setup-save");
 	assert.equal(writes[0]?.strong?.thinkingLevel, "high");
+});
+
+test("cold Antigravity discovery hydrates independently, coalesces cold catalog reads, and refreshes the shared picker once", async () => {
+	installFetch(); await render(<Reader />);
+	const cold = { ...catalog(), antigravityDiscoveryNeeded: true as const };
+	await answer(0, cold);
+	assert.deepEqual(snapshot.catalog?.models, cold.models, "other providers remain usable while native discovery is pending");
+	assert.equal(antigravityRequests.length, 1);
+	const pinned = { ...cold, slots: { ...cold.slots, strong: { model: { provider: "antigravity", id: "native-fixture" } } } };
+	assert.equal(selectedModelUnavailable(pinned, "antigravity:native-fixture"), false, "pending metadata is not a disconnected saved model");
+	assert.equal(strongKeyless(pinned), false);
+	assert.equal(selectedModelUnavailable(pinned, "other:missing"), true);
+	await act(async () => snapshot.refresh());
+	await answer(1, cold);
+	assert.equal(antigravityRequests.length, 1, "concurrent cold responses share one probe");
+	await act(async () => antigravityRequests[0]!.resolve(Response.json({ state: "connected", enabled: true, modelCount: 1 })));
+	assert.equal(requests.length, 3);
+	const next = antigravityCatalog(cold);
+	await answer(2, next);
+	assert.ok(snapshot.catalog?.models.some(model => model.provider === "antigravity"));
+	assert.equal(snapshot.catalog?.antigravityDiscoveryNeeded, undefined);
+	assert.equal(antigravityRequests.length, 1, "the hydration follow-up cannot initiate another probe even if the server still needs discovery");
+});
+
+test("explicit remote refresh publishes a cold catalog and hydrates Antigravity without waiting", async () => {
+	installFetch(); await warm();
+	const cold = { ...catalog(), antigravityDiscoveryNeeded: true as const };
+	const priorFetch = globalThis.fetch;
+	globalThis.fetch = async (input, init) => String(input) === "/api/models" && init?.method === "POST"
+		? Response.json({ outcome: "no-providers", catalog: cold }) : priorFetch(input, init);
+	await act(async () => { assert.equal(await refreshRemoteModelCatalog(), "no-providers"); });
+	assert.equal(snapshot.catalog?.antigravityDiscoveryNeeded, true);
+	assert.deepEqual(snapshot.catalog?.models, cold.models, "other providers remain available");
+	assert.equal(requests.length, 1, "the shared picker does not re-read until native status settles");
+	assert.equal(antigravityRequests.length, 1, "the accepted POST starts native hydration");
+	await act(async () => antigravityRequests[0]!.resolve(Response.json({ state: "connected", enabled: true, modelCount: 1 })));
+	assert.equal(requests.length, 2);
+	await answer(1, antigravityCatalog(cold));
+	assert.ok(snapshot.catalog?.models.some(model => model.provider === "antigravity"));
+	assert.equal(snapshot.catalog?.antigravityDiscoveryNeeded, undefined);
+	assert.equal(antigravityRequests.length, 1, "the follow-up cannot start a second probe");
+});
+
+test("an External CLI connection change invalidates pending Antigravity discovery without reviving stale models", async () => {
+	installFetch(); await render(<Reader />);
+	const cold = { ...catalog(), antigravityDiscoveryNeeded: true as const };
+	await answer(0, cold);
+	assert.equal(antigravityRequests.length, 1);
+	await act(async () => snapshot.refresh()); // A catalog request from before the disconnect.
+	await act(async () => notifySettingsSaved("antigravity"));
+	const disconnected = snapshot.catalog;
+	assert.equal(disconnected, undefined, "connected model choices clear immediately");
+	await answer(2, catalog());
+	await answer(1, antigravityCatalog(cold)); // A stale catalog with a newly discovered model.
+	await act(async () => antigravityRequests[0]!.resolve(Response.json({ state: "connected", enabled: true, modelCount: 1 })));
+	assert.deepEqual(snapshot.catalog?.models, catalog().models);
+	assert.equal(requests.length, 3, "an obsolete discovery need does not schedule another reread");
 });
 
 test("a connected ChatGPT account can report a discovery error and recover on Retry", async () => {

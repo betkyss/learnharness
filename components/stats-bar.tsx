@@ -15,6 +15,11 @@ export function formatContextMeasurement(tokens: number | null, limit: number | 
 	return limit === null ? numerator : `${numerator} / ${formatTokens(limit)}`;
 }
 
+function cliModelName(model: string | undefined): string | undefined {
+	if (model?.startsWith(`${CLAUDE_CODE_PROVIDER}:`)) return "Claude Code";
+	if (model?.startsWith(`${ANTIGRAVITY_PROVIDER}:`)) return "Antigravity";
+}
+
 /** CLI aliases have no global catalog limit: only this session's matching
  * response can supply a denominator. Antigravity prefers a matching session
  * report and falls back to its discovered ACP catalog window. Other providers
@@ -105,6 +110,8 @@ export function StatsBar({
 	const limits = useMemo(() => (catalog ? catalogLimits(catalog) : undefined), [catalog]);
 	const limit = contextLimitForModel(selectedModel, limits, cliContextWindow);
 	const contextLabel = formatContextMeasurement(contextTokens, limit);
+	const cliName = cliModelName(selectedModel);
+	const hasReportedWindow = cliContextWindow !== null && cliContextWindow.model === selectedModel;
 	const hasFreshTurns = turns.length > 0 && (pricing?.turnCount === undefined || turns.length === pricing.turnCount);
 	const turnCount = hasFreshTurns ? turns.length : (pricing?.turnCount ?? turns.length);
 	const cacheHitRate = useMemo(
@@ -117,7 +124,7 @@ export function StatsBar({
 	const pricedCount = Math.max(0, turnCount - unpriced - subscription);
 	const providers = pricing?.subscriptionProviders ?? subscriptionLabels(turns.map((turn) => turn.model));
 	const cliBilled = hasFreshTurns
-		? turns.some((turn) => turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`))
+		? turns.some((turn) => cliModelName(turn.model) && !subscriptionLabel(turn.model))
 		: Boolean(pricing?.cliBilled);
 	const costLabel = planCostLabel(pricedCount > 0 ? cost : null, cliBilled ? [...providers, "CLI"] : providers);
 
@@ -187,11 +194,12 @@ export function StatsBar({
 									{contextLabel}
 								</span>
 							</div>
-							{selectedModel?.startsWith(`${CLAUDE_CODE_PROVIDER}:`) && (
-								<p>Window reported by Claude Code; may be lower for auto-compaction.</p>
+							{cliName && hasReportedWindow && (
+								<p>Window reported by {cliName}{cliName === "Claude Code" ? "; may be lower for auto-compaction." : "."}</p>
 							)}
+							{cliName === "Antigravity" && !hasReportedWindow && limit !== null && <p>Window from the Antigravity model catalog.</p>}
 							<div className="flex justify-between gap-2">
-								<span>{subscription ? "Usage" : "Total cost"}</span>
+								<span>{subscription || providers.length > 0 || cliBilled ? "Usage" : "Total cost"}</span>
 								<span className="tabular-nums text-card-foreground">{costLabel}</span>
 							</div>
 							{cacheHitRate !== null && (
@@ -223,7 +231,7 @@ export function StatsBar({
 												</span>
 												<span className="flex shrink-0 items-center gap-2 tabular-nums text-card-foreground">
 													<span className="text-muted-foreground">{turn.steps.length} steps</span>
-													<span>{turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) ? "CLI" : subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c))}</span>
+													<span>{subscriptionLabel(turn.model) ?? (cliModelName(turn.model) ? "CLI" : c === null ? "—" : formatUsd(c))}</span>
 												</span>
 											</li>
 										);

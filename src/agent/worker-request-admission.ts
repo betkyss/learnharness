@@ -50,6 +50,27 @@ function acquire(state: Pool, grant: Waiter["grant"]): () => void {
 	};
 }
 
+/** Native ACP owns its internal model requests. Its adapter uses the same
+ * FIFO pool for each observable active span, releasing it while host tools
+ * run and before settling a prompt. Never reserve a second logical lane. */
+export function acquireNativeWorkerRequest(signal: AbortSignal): Promise<() => void> {
+	return new Promise((resolve, reject) => {
+		const cancelled = () => new DOMException("Worker model request cancelled", "AbortError");
+		if (signal.aborted) { reject(cancelled()); return; }
+		let cancelAdmission: () => void;
+		const release = () => {
+			signal.removeEventListener("abort", abort);
+			cancelAdmission();
+		};
+		const abort = () => { release(); reject(cancelled()); };
+		cancelAdmission = acquire(pool(), () => {
+			if (signal.aborted) { abort(); return; }
+			resolve(release);
+		});
+		signal.addEventListener("abort", abort, { once: true });
+	});
+}
+
 /** Inject settings without importing stores/server code. Invalid getters leave the previous configuration intact. */
 export function configureWorkerRequestAdmission(getLimit: () => number): void {
 	const limit = validLimit(getLimit());
@@ -73,30 +94,12 @@ const CONTINUATIONS_KEY = Symbol.for("lh.worker-request-admission.continuations.
 const continuationGlobal = globalThis as typeof globalThis & { [CONTINUATIONS_KEY]?: WeakMap<AbortSignal, { offer?: Continuation }> };
 const continuations = continuationGlobal[CONTINUATIONS_KEY] ??= new WeakMap();
 
-/** A CLI adapter offers a real, parked tool continuation. Key it
+/** The native Claude adapter offers a real, parked tool continuation. Key it
  * by the internal request signal so it survives Pi's lazy stream forwarding;
  * no provider ID, stop reason alone, or transcript field grants a handoff. */
 export function offerWorkerContinuation(signal: AbortSignal | undefined, offer: Continuation): void {
 	const request = signal && continuations.get(signal);
 	if (request) request.offer = offer;
-}
-
-/** A managed plugin composes the worker's signal with its activation lifetime.
- * Forward a transport's actual parked call before exposing the terminal result
- * to the worker. Plugin deactivation must still retire the transferred child. */
-export function forwardWorkerContinuation(requestSignal: AbortSignal | undefined, transportSignal: AbortSignal, activation: AbortSignal): () => void {
-	const request = requestSignal && continuations.get(requestSignal);
-	if (!request) return () => {};
-	const transport: { offer?: Continuation } = {};
-	continuations.set(transportSignal, transport);
-	return () => {
-		continuations.delete(transportSignal);
-		const offer = transport.offer;
-		if (offer) request.offer = {
-			message: offer.message,
-			handoff: owner => offer.handoff(AbortSignal.any([owner, activation])),
-		};
-	};
 }
 
 /** One pull-through consumer, no copied event queue. Native producers retain

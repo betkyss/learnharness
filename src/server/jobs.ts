@@ -71,8 +71,6 @@ import type { TurnInput, UserSteerInput } from "../core/input-events.ts";
 import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, probeHandoffOwed, type LhMessage } from "../core/native-messages.ts";
 import { prepareSubmissionImages, submissionImagePolicyKey } from "./submission-images.ts";
 import { fireJobAbort, isJobLive } from "../agent/subagents/aborts.ts";
-import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
-import { initialAntigravityDiscovery } from "./antigravity-connection.ts";
 import { stores, effectiveSettings } from "./stores.ts";
 import { resolveConversationSpec } from "../core/settings-resolution.ts";
 import { connectionBackgroundAllowed, isSubscriptionProvider, onSubscriptionChange } from "../agent/subscription-connections.ts";
@@ -819,14 +817,6 @@ export function recoverStaleJobs(): void {
 	}
 }
 
-function maybeRecoverStaleJobs(): void {
-	if (process.env.NODE_ENV !== "test") {
-		const initialCatalog = initialAntigravityDiscovery();
-		if (initialCatalog) void initialCatalog.then(recoverStaleJobs, recoverStaleJobs);
-		else recoverStaleJobs();
-	}
-}
-
 /** The handoff has no job record. A restart between the prober's durable
  * stop and its wake loses only the in-memory queue, not the obligation.
  * Recover on mount or when a genuine delivery already owes a wake. The
@@ -843,38 +833,22 @@ function restoreProbeHandoff(chatId: string, messages: LhMessage[], ignoreFailed
 	return entry;
 }
 
-function maybeRestoreProbeHandoff(chatId: string): void {
-	const restore = () => {
+/** The /api/jobs entry: job list for the client poll (+ lazy recovery). */
+export function listJobs(chatId: string): JobRecord[] {
+	if (!isTurnRunning(chatId) && !state().failedHandoffs.has(chatId)) {
 		const record = stores.chatStore.getChat(chatId);
 		if (record && restoreProbeHandoff(chatId, record.messages)) {
 			restorePendingDeliveries(chatId);
 			void pump(chatId);
 		}
-	};
-	const initialCatalog = initialAntigravityDiscovery();
-	if (initialCatalog) {
-		const record = stores.chatStore.getChat(chatId);
-		const provider = record ? resolveConversationSpec(record.settings, effectiveSettings().models.strong)?.provider : undefined;
-		if (provider === ANTIGRAVITY_PROVIDER) {
-			void initialCatalog.then(restore, restore);
-			return;
-		}
 	}
-	restore();
-}
-
-/** The /api/jobs entry: job list for the client poll (+ lazy recovery). */
-export function listJobs(chatId: string): JobRecord[] {
-	if (!isTurnRunning(chatId) && !state().failedHandoffs.has(chatId)) {
-		maybeRestoreProbeHandoff(chatId);
-	}
-	maybeRecoverStaleJobs();
+	if (process.env.NODE_ENV !== "test") recoverStaleJobs();
 	return stores.jobStore.listJobs(chatId);
 }
 
 /** Single-pass running jobs across all chats (+ lazy recovery) for /api/activity. */
 export function listRunningJobs(chatIds?: ReadonlySet<string>): JobRecord[] {
-	maybeRecoverStaleJobs();
+	if (process.env.NODE_ENV !== "test") recoverStaleJobs();
 	if (stores.jobStore.listAllJobs) {
 		return stores.jobStore
 			.listAllJobs()

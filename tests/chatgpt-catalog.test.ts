@@ -138,10 +138,11 @@ test("PERF-4: refreshConnectionCatalog serves fresh TTL hits without IPC, revali
  assert.equal(pending.length, disconnectedBefore + 1, "disconnected desktop state must stay cached within TTL");
 });
 
-test("bundled GPT-6.2 Sol and Astra are selectable only when the ChatGPT account offers them", async () => {
+test("bundled GPT-6.2 Sol/Astra and GPT-6.3 Astra are selectable only when the ChatGPT account offers them", async () => {
  const offers = [
   { id: "gpt-6.2-sol", name: "GPT-6.2 Sol (account)" },
   { id: "gpt-6.2-astra", name: "GPT-6.2 Astra (account)" },
+  { id: "gpt-6.3-astra", name: "GPT-6.3 Astra (account)" },
  ];
  const unknown = { id: "gpt-6.2-unknown", name: "Unknown GPT-6.2 offer" };
  const builtin = getBuiltinModels("openai");

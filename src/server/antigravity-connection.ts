@@ -1,168 +1,111 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
-import type { AntigravityCommand, AntigravitySettings, AntigravityStatus } from "../core/contracts/antigravity.ts";
-import { CURRENT_SETTINGS_VERSION } from "../core/settings.ts";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import packageMetadata from "../../package.json" with { type: "json" };
+import { AcpClient } from "../agent/antigravity/acp-client.ts";
+import { getAntigravityBinary } from "../agent/antigravity/binary.ts";
+import { assertAntigravityRuntime } from "../agent/antigravity/installation.ts";
+import { externalCliEnv } from "../core/auth-env.ts";
+import type { AntigravityCommand, AntigravityStatus } from "../core/contracts/antigravity.ts";
 import { emit } from "../core/events.ts";
-import { notifyAntigravityConnectionChange } from "../agent/antigravity-admission.ts";
-import { antigravityErrorCode } from "../agent/antigravity/errors.ts";
-import { settingsStore } from "../store/settings.ts";
+import type { UserSettings } from "../core/settings.ts";
+import { writeSettings } from "../store/settings.ts";
+import { antigravityCatalogError, antigravityDiscoveryNeeded, antigravityEnabled, refreshAntigravityCatalog } from "./antigravity-config.ts";
+import { antigravityInstallationResponse } from "./antigravity.ts";
 import { apiRequestRefusal, subscriptionRequestOrigin } from "./desktop-access.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 
 const HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
-const CATALOG_TTL_MS = 60_000;
-type ConnectionState = AntigravityStatus["state"];
 
-// Next route bundles share the connection and any in-flight ACP operation.
-const key = Symbol.for("lh.antigravity.connection");
-interface Connection {
-	state: ConnectionState;
-	models: Model<Api>[];
-	checkedAt: number;
-	refresh?: { controller: AbortController; task: Promise<void> };
-	login?: AbortController;
-	pendingConsentReset?: boolean;
+// Next route bundles share the one sign-in for this server's native CLI.
+const key = Symbol.for("lh.antigravity.login");
+interface Login {
+	pending?: AbortController;
+	snapshot?: AntigravityStatus;
+	failed?: boolean;
 }
-const root = globalThis as typeof globalThis & { [key]?: Connection };
-const connection: Connection = root[key] ??= { state: "disabled", models: [], checkedAt: 0 };
+const root = globalThis as typeof globalThis & { [key]?: Login };
+const login: Login = root[key] ??= {};
 
-function preferences(): AntigravitySettings {
-	return settingsStore.readSettings()?.antigravity ?? {};
+function cancel(): void {
+	login.pending?.abort();
+	login.pending = undefined;
+	login.snapshot = undefined;
+	login.failed = false;
 }
 
-function save(preferences: AntigravitySettings): void {
-	const record = settingsStore.readSettings() ?? { version: CURRENT_SETTINGS_VERSION };
-	settingsStore.writeSettings({ ...record, antigravity: preferences });
+/** The section PUT is a fresh app-wide opt-in. Unlike a raw disk record,
+ * its input is the already migrated settings plus one validated section. */
+export function writeSettingsRecord(record: UserSettings): UserSettings {
+	const wasEnabled = antigravityEnabled();
+	const stored = writeSettings(record.antigravity?.enabled === true
+		? { ...record, antigravitySettingsVersion: 2 } : record);
+	const enabled = stored.antigravity?.enabled === true;
+	if (wasEnabled !== enabled) {
+		cancel();
+		if (!enabled) void refreshAntigravityCatalog(); // abort discovery and clear cached offers
+		emit("subscriptions-changed", {});
+	}
+	return stored;
 }
 
-function changed(replaced = false): void {
-	notifyAntigravityConnectionChange(replaced);
-	emit("subscriptions-changed", {});
+/** Keep GET compatible with upstream installation and cold catalog checks.
+ * Neither a check nor enabling the provider ever starts authentication. */
+async function antigravityConnectionStatus(force = true): Promise<AntigravityStatus> {
+	// A five-minute OAuth attempt outlives the short failed-discovery TTL.
+	// Poll the attempt, not a series of competing native ACP sessions.
+	const status = login.snapshot ?? await refreshAntigravityCatalog({ force });
+	if (login.pending) return { ...status, login: "signing_in" };
+	if (login.failed && status.catalogError) return { ...status, login: "failed" };
+	return status;
 }
 
-function reset(state: ConnectionState, replaced = true): void {
-	connection.refresh?.controller.abort();
-	connection.refresh = undefined;
-	connection.login?.abort();
-	connection.login = undefined;
-	connection.checkedAt = 0;
-	connection.models = [];
-	connection.state = state;
-	connection.pendingConsentReset = false;
-	changed(replaced);
-}
-
-export function antigravityModels(): Model<Api>[] {
-	return preferences().enabled === true ? connection.models : [];
-}
-
-export function antigravityConnected(): boolean {
-	return connection.state === "connected" && preferences().enabled === true;
-}
-
-export function antigravityBackgroundAllowed(): boolean {
-	const prefs = preferences();
-	return connection.state === "connected" && prefs.enabled === true && prefs.allowBackgroundUse === true;
-}
-
-function status(): AntigravityStatus {
-	const prefs = preferences();
-	const enabled = prefs.enabled === true;
-	return {
-		enabled, state: enabled ? connection.state : "disabled",
-		modelCount: enabled ? connection.models.length : 0,
-		allowBackgroundUse: enabled && !connection.pendingConsentReset && prefs.allowBackgroundUse === true,
-	};
-}
-
-function failureState(error: unknown): ConnectionState {
-	const code = antigravityErrorCode(error);
-	return code && code !== "aborted" ? code : "unavailable";
-}
-
-function clearBackgroundConsent(prefs: AntigravitySettings): boolean {
-	if (connection.pendingConsentReset || prefs.allowBackgroundUse) {
-		connection.pendingConsentReset = true;
-		try {
-			if (prefs.allowBackgroundUse) save({ enabled: true, allowBackgroundUse: false });
-			connection.pendingConsentReset = false;
-		} catch {
-			return false;
+/** Only native personal OAuth, with no tools, session, prompts, account data,
+ * credentials, or authorization URLs exchanged with the browser. */
+async function authenticate(binary: string, signal: AbortSignal): Promise<void> {
+	const cwd = await mkdtemp(join(tmpdir(), "lh-agy-login-"));
+	let client: AcpClient | undefined;
+	try {
+		signal.throwIfAborted();
+		if (!antigravityEnabled() || getAntigravityBinary() !== binary) throw new Error("Installation changed");
+		const child = spawn(binary, ["acp", "--stdio", "--include-default-customizations=false", "--sandbox"], {
+			cwd, env: { ...externalCliEnv(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+			detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+		});
+		client = new AcpClient(child, () => false, true);
+		const initialized = await client.request<{ authMethods?: { id?: string }[] }>("initialize", {
+			protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: packageMetadata.name, version: packageMetadata.version },
+		}, { signal, timeoutMs: 90_000 });
+		assertAntigravityRuntime(initialized);
+		if (!Array.isArray(initialized.authMethods) || !initialized.authMethods.some(method => method?.id === "oauth-personal")) {
+			throw new Error("Personal sign-in unavailable");
 		}
+		if (!antigravityEnabled()) throw new Error("Disabled");
+		await client.request("authenticate", { methodId: "oauth-personal" }, { signal, timeoutMs: 5 * 60_000 });
+	} finally {
+		if (client && !await client.closeAndWait()) throw new Error("Could not confirm Antigravity stopped");
+		await rm(cwd, { recursive: true, force: true }).catch(() => {});
 	}
-	return true;
 }
 
-export function antigravityAuthRequired(): void {
-	connection.refresh?.controller.abort();
-	connection.refresh = undefined;
-	connection.models = [];
-	connection.checkedAt = Date.now();
-	connection.state = clearBackgroundConsent(preferences()) ? "auth_required" : "unavailable";
-	changed(true);
-}
-
-async function discover(signal: AbortSignal): Promise<void> {
-	let models: Model<Api>[] = [];
-	let next: ConnectionState;
+async function signIn(binary: string, controller: AbortController): Promise<void> {
 	try {
-		const { discoverAntigravity } = await import("../agent/antigravity/index.ts");
-		models = await discoverAntigravity(signal);
-		next = models.length ? "connected" : "incompatible";
-	} catch (error) {
-		next = failureState(error);
-	}
-	const prefs = preferences();
-	if (signal.aborted || !prefs.enabled) return;
-	const authLost = next === "auth_required" && connection.state !== "auth_required" && !connection.pendingConsentReset;
-	// A later personal login must not inherit the previous session's grant.
-	// Keep this connection unavailable until the revocation reaches disk.
-	if ((next === "auth_required" || connection.pendingConsentReset) && !clearBackgroundConsent(prefs)) {
-		next = "unavailable";
-		models = [];
-	}
-	const different = next !== connection.state || JSON.stringify(models) !== JSON.stringify(connection.models);
-	connection.models = models;
-	connection.state = next;
-	connection.checkedAt = Date.now();
-	if (different || authLost) changed(authLost);
-}
-
-export async function refreshAntigravityConnection(force = false): Promise<void> {
-	if (preferences().enabled !== true) {
-		if (connection.state !== "disabled") reset("disabled");
-		return;
-	}
-	if (connection.state === "signing_in") return;
-	if (connection.refresh) return connection.refresh.task;
-	if (!force && Date.now() - connection.checkedAt < CATALOG_TTL_MS) return;
-	const controller = new AbortController();
-	const task = discover(controller.signal).finally(() => {
-		if (connection.refresh?.controller === controller) connection.refresh = undefined;
-	});
-	connection.refresh = { controller, task };
-	return task;
-}
-
-export function initialAntigravityDiscovery(): Promise<void> | undefined {
-	if (connection.checkedAt === 0) return connection.refresh?.task;
-}
-
-async function signIn(controller: AbortController): Promise<void> {
-	try {
-		const { authenticateAntigravity } = await import("../agent/antigravity/index.ts");
-		await authenticateAntigravity(controller.signal);
-		if (controller.signal.aborted || !preferences().enabled) return;
-		connection.login = undefined;
-		connection.state = "checking";
-		connection.checkedAt = 0;
-		changed(true);
-		await refreshAntigravityConnection(true);
-	} catch (error) {
-		if (controller.signal.aborted || !preferences().enabled) return;
-		connection.login = undefined;
-		connection.state = failureState(error);
-		connection.checkedAt = Date.now();
-		changed();
+		const status = await refreshAntigravityCatalog();
+		if (controller.signal.aborted || status.state !== "meets-minimum" || !status.catalogError) return;
+		login.snapshot = status;
+		await authenticate(binary, controller.signal);
+		if (controller.signal.aborted || !antigravityEnabled()) return;
+		const refreshed = await refreshAntigravityCatalog({ force: true });
+		if (!controller.signal.aborted) login.failed = !refreshed.modelCount;
+	} catch {
+		if (!controller.signal.aborted) login.failed = true;
+	} finally {
+		if (login.pending === controller) {
+			login.pending = undefined;
+			login.snapshot = undefined;
+			emit("subscriptions-changed", {});
+		}
 	}
 }
 
@@ -171,87 +114,41 @@ function failure(message: string, status: number): Response {
 }
 
 function parseCommand(value: unknown): AntigravityCommand | undefined {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return;
-	const fields = value as Record<string, unknown>;
-	const count = Object.keys(fields).length;
-	if (fields.op === "consent") {
-		if (count === 2 && typeof fields.enabled === "boolean") return { op: "consent", enabled: fields.enabled };
-	} else if (count === 1) {
-		switch (fields.op) {
-			case "connect": case "refresh": case "login": case "cancel": case "disconnect": return { op: fields.op };
-		}
-	}
-}
-
-async function control(command: AntigravityCommand): Promise<Response | undefined> {
-	const prefs = preferences();
-	switch (command.op) {
-		case "connect":
-			if (!prefs.enabled) {
-				save({ enabled: true, allowBackgroundUse: false });
-				reset("checking");
-			}
-			await refreshAntigravityConnection(true);
-			break;
-		case "refresh":
-			if (!prefs.enabled) return failure("Connect Antigravity first.", 409);
-			await refreshAntigravityConnection(true);
-			break;
-		case "login": {
-			if (prefs.enabled && connection.state === "signing_in") break;
-			if (!prefs.enabled || connection.state !== "auth_required") return failure("Check the Antigravity connection before signing in.", 409);
-			reset("signing_in", false);
-			const controller = new AbortController();
-			connection.login = controller;
-			void signIn(controller);
-			break;
-		}
-		case "cancel":
-			if (connection.login) {
-				reset("auth_required", false);
-				connection.checkedAt = Date.now();
-			}
-			break;
-		case "consent":
-			if (!prefs.enabled || (command.enabled && connection.state !== "connected")) return failure("Connect Antigravity before allowing background use.", 409);
-			if (command.enabled !== (prefs.allowBackgroundUse === true)) {
-				save({ enabled: true, allowBackgroundUse: command.enabled });
-				changed();
-			}
-			break;
-		case "disconnect":
-			if (prefs.enabled) save({ enabled: false });
-			if (prefs.enabled || connection.state !== "disabled") reset("disabled");
-			break;
-	}
+	if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 1) return;
+	if ("op" in value && (value.op === "login" || value.op === "cancel")) return { op: value.op };
 }
 
 export async function antigravityControlsResponse(request: Request): Promise<Response> {
 	const origin = subscriptionRequestOrigin(request);
-	const supplied = request.headers.get("origin");
 	const site = request.headers.get("sec-fetch-site");
+	const supplied = request.headers.get("origin");
 	if (apiRequestRefusal(request) || !origin || request.headers.get("x-learnharness-antigravity") !== "1"
-		|| (site !== null && site !== "same-origin")
-		|| (supplied !== null && supplied !== origin) || (request.method !== "GET" && supplied === null)) {
+		|| (site !== null && site !== "same-origin") || (supplied !== null && supplied !== origin)
+		|| (request.method !== "GET" && supplied === null)) {
 		return failure("Antigravity controls require a same-origin LearnHarness request.", 403);
 	}
+	if (request.method === "GET") return antigravityInstallationResponse(request, antigravityConnectionStatus);
+	if (request.method !== "POST") return failure("Unsupported method.", 405);
+	if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return failure("Expected JSON.", 415);
 	let command: AntigravityCommand | undefined;
-	if (request.method === "POST") {
-		if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return failure("Expected JSON.", 415);
-		try {
-			command = parseCommand(await readBoundedJson(request, 4096));
-			if (!command) return failure("Invalid Antigravity control.", 400);
-		} catch (error) {
-			return error instanceof CustomBodyLimitError ? failure("Request too large.", 413) : failure("Invalid JSON.", 400);
-		}
-	} else if (request.method !== "GET") return failure("Unsupported method.", 405);
 	try {
-		if (command) {
-			const rejected = await control(command);
-			if (rejected) return rejected;
-		} else await refreshAntigravityConnection();
-		return Response.json(status(), { headers: HEADERS });
-	} catch {
-		return failure("Could not update the Antigravity connection. Check the server and retry.", 500);
+		command = parseCommand(await readBoundedJson(request, 4096));
+	} catch (error) {
+		return error instanceof CustomBodyLimitError ? failure("Request too large.", 413) : failure("Invalid JSON.", 400);
 	}
+	if (!command) return failure("Invalid Antigravity control.", 400);
+	if (command.op === "cancel") {
+		cancel();
+		emit("subscriptions-changed", {});
+	} else if (!login.pending) {
+		const binary = getAntigravityBinary();
+		if (!binary || !antigravityEnabled() || antigravityDiscoveryNeeded() || !antigravityCatalogError()) {
+			return failure("Check the Antigravity connection before signing in.", 409);
+		}
+		login.failed = false;
+		login.pending = new AbortController();
+		void signIn(binary, login.pending);
+		emit("subscriptions-changed", {});
+	}
+	return Response.json({ login: login.pending ? "signing_in" : null }, { headers: HEADERS });
 }

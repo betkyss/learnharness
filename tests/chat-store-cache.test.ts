@@ -42,6 +42,15 @@ describe("chatStore listChats & graphCosts cache", () => {
 		assert.equal(afterSecond.hits, afterFirst.hits + 2);
 	});
 
+	it("never exposes native resume metadata in cached summaries", () => {
+		const chat = chatStore.createChat("Native resume");
+		chatStore.saveMessages(chat.id, [{ id: "prompt", role: "user", content: "Hello", timestamp: 1 }]);
+		chatStore.saveAntigravityResume(chat.id, { sessionId: "private", messageCount: 1, fingerprint: "a".repeat(64) });
+		assert.ok(chatStore.getChat(chat.id)?.antigravityResume);
+		const item = chatStore.listChats({ includePlan: true }).find(c => c.id === chat.id)!;
+		assert.equal(Object.hasOwn(item, "antigravityResume"), false);
+	});
+
 	it("supplies plan availability to the sidebar without embedding trees in session lists", () => {
 		const chat = chatStore.createChat("Plan hint");
 		const sidebarItem = () => chatStore.listChats({ includePlan: true }).find(c => c.id === chat.id);

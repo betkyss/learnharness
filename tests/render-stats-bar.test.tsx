@@ -6,7 +6,7 @@ import { sessionCost } from "../src/server/pricing.ts";
 import { catalogLimits } from "../components/model-picker.tsx";
 import type { ModelCatalogEntry, ModelCatalogResponse } from "../src/core/contracts.ts";
 import { prettyModel } from "../components/usage-format.ts";
-import type { ChatSettings, TurnUsage } from "../src/core/contracts.ts";
+import type { TurnUsage } from "../src/core/contracts.ts";
 
 // The stats bar: folds only (no cost math in the component), the "—"
 // doctrine for absent data, honest cost (never a fake $0), and the model +
@@ -65,15 +65,25 @@ describe("stats bar", () => {
 		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>Model<\/span>/);
 	});
 
-	it("shows — for cost when every turn is unpriceable, never a fake $0", () => {
-		const html = renderToStaticMarkup(
-			<StatsBar turns={[turn({ model: "nope/unknown" })]} contextTokens={11_000} pricing={sessionCost({ turns: [turn({ model: "nope/unknown" })] })} />,
-		);
+	it("shows — for legacy usage on a retired model, not the former $0 free rate", () => {
+		const turns = [turn({ model: "openrouter:recursive/flint-v1.0:free" })];
+		const pricing = sessionCost({ turns });
+		assert.equal(pricing.unpriced, 1);
+		const html = renderToStaticMarkup(<StatsBar turns={turns} contextTokens={11_000} pricing={pricing} />);
 		assert.match(html, /data-testid="stats-cost">—</);
 		// unknown model: no catalog limit exists, but the footprint is
 		// still an honest reading — usage-only (never "—" theater over
 		// real data, never a fake window)
 		assert.match(html, /data-testid="stats-context">11k</);
+	});
+
+	it("keeps subscription usage, API dollars, and native CLI billing distinct", () => {
+		const turns = [turn(), turn({ id: "sub", model: "chatgpt:gpt-5.2" }), turn({ id: "cli", model: "claude-code:opus" })];
+		const pricing = sessionCost({ turns });
+		const html = renderToStaticMarkup(<StatsBar chatId="mixed" turns={turns} pricing={pricing} />);
+		assert.match(html, /data-testid="stats-cost">\$0\.0014 \+ ChatGPT \+ CLI</);
+		const summary = renderToStaticMarkup(<StatsBar chatId="mixed" turns={[]} pricing={{ ...pricing, turnCount: 3, cliBilled: true, turnCosts: {} }} />);
+		assert.match(summary, /data-testid="stats-cost">\$0\.0014 \+ ChatGPT \+ CLI</);
 	});
 
 	it("unknown context is explicit; changing the selected limit preserves the measurement", () => {
@@ -164,6 +174,7 @@ describe("catalogLimits (the stats-bar live-limits join, pure)", () => {
 		assert.equal(contextLimitForModel("antigravity:gemini-4-neon", limits, null), 1_048_576);
 		assert.equal(contextLimitForModel("antigravity:gemini-4-neon", new Map(), { model: "antigravity:gemini-4-neon", tokens: 1_048_576 }), 1_048_576);
 		assert.equal(contextLimitForModel("antigravity:gemini-4-neon", limits, { model: "antigravity:gemini-4-neon", tokens: 512_000 }), 512_000);
+		assert.equal(contextLimitForModel("antigravity:gemini-4-neon", limits, { model: "antigravity:other", tokens: 512_000 }), 1_048_576);
 		assert.equal(contextLimitForModel("claude-code:opus", limits, null), null);
 		assert.equal(contextLimitForModel("claude-code:opus", limits, { model: "claude-code:opus", tokens: 200_000 }), 200_000);
 	});
