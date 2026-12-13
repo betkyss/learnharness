@@ -45,7 +45,7 @@ test("one row per episode, outcome filters, independent clarification scale and 
     episode("important", "unchecked", { impact: "высокое", clarifications: ["c"] }),
   ]));
   assert.deepEqual(ids(html), ["important", "zero", "success"]);
-  assert.match(html, /В 2 из 3 эпизодов тьютор не проверил/);
+  assert.match(html, /В 2 из 3 эпизодов LearnHarness не проверил, понял ли ты тему/);
   assert.match(html, /id="only-unchecked"[^]*?<b class="amount">2<\/b>/);
   assert.match(html, /id="only-changed"[^]*?<b class="amount">1<\/b>/);
   assert.doesNotMatch(html, /id="only-unknown"|<details[^>]* open|<script>|NaN|Infinity/);
@@ -57,6 +57,40 @@ test("one row per episode, outcome filters, independent clarification scale and 
   assert.match(html, /Предыдущие 7 дней<\/dt><dd>нет данных/);
   assert.match(html, /Последние 7 дней<\/dt><dd>Охват 14.3%/);
   assert.doesNotMatch(html, /<table>/);
+});
+
+test("the chart, episode labels, expanded details and comparisons use the same direct wording", () => {
+  const html = render(report([
+    episode("miss", "unchecked"), episode("another", "changed"), episode("details", "more"),
+  ]));
+  assert.match(html, /Удалось ли тебе разобраться\?/);
+  const plain = html.replace(/<\/?strong>/g, "");
+  for (const [key, label] of Object.entries({
+    unchecked: "LearnHarness не проверил, понял ли ты тему",
+    changed: "Ты понял, когда LearnHarness объяснил по-другому",
+    more: "Ты понял, когда LearnHarness объяснил подробнее",
+  })) {
+    assert.ok(plain.includes(`id="only-${key}"><span>${label}</span>`));
+    const row = plain.split(`data-outcome="${key}">`).at(-1)!.split("</summary>")[0];
+    assert.ok(row.includes(label));
+    assert.ok(plain.includes(`<b>${label}</b>`));
+    assert.ok(plain.includes(`${label} — 1`));
+  }
+  assert.doesNotMatch(html, /тьютор|ученик/iu);
+});
+
+test("legacy wording is changed in generated prose only, preserving original evidence", () => {
+  const text = "Тьютор ответил <пример>";
+  const html = render(report([episode("saved", "unchecked", {
+    title: text, facts: "После объяснения тьютора", area: "instruction",
+    evidence: [{ ...lesson.events[0], text }, { ...lesson.events[1], text }],
+  })]));
+  assert.match(html, /LearnHarness ответил &lt;пример&gt;/);
+  assert.match(html, /После объяснения LearnHarness/);
+  assert.match(html, /Ты — Сообщение/);
+  assert.match(html, /LearnHarness — Сообщение/);
+  assert.equal(html.match(/<blockquote>Тьютор ответил &lt;пример&gt;<\/blockquote>/g)?.length, 2);
+  assert.doesNotMatch(html.replace(/<blockquote>.*?<\/blockquote>/g, ""), /тьютор/iu);
 });
 
 test("critical episodes first, then unanswered, moved and unchecked; all outcomes remain distinct", () => {
@@ -89,7 +123,7 @@ test("large report keeps smaller cases and counts, never publishes a cut-off quo
   assert.ok(html.length <= 400_000);
   assert.deepEqual(ids(html), ["long", "fits"]);
   assert.match(html, /Цитаты к этому эпизоду остались/);
-  assert.match(html, /data-outcome="moved">Перешли дальше при путанице. За пределами страницы осталось эпизодов — 1/);
+  assert.match(html, /data-outcome="moved">LearnHarness перешёл дальше, пока ты ещё путался. За пределами страницы осталось эпизодов — 1/);
   assert.doesNotMatch(html, /слишком длинный фрагмент/);
   assert.equal(html.match(/<blockquote>/g)?.length, 2);
   assert.ok(html.endsWith("</footer></div>"));

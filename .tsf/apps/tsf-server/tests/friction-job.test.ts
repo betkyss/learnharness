@@ -210,7 +210,7 @@ test("labelled synthetic set: unfiltered and threshold sweep, long cycle, reason
       assert.equal(r.steps.filter(s => s.kind === "subagent").length, pass ? 6 : 0);
       assert.equal(r.steps.filter(s => s.kind === "classify").length, input.filter === false ? 0 : result.metrics.sections);
       if (pass) {
-        assert.match(html, /Понимание после смены подхода/);
+        assert.match(html, /Ты понял, когда LearnHarness объяснил по-другому/);
         assert.match(html, /повторных объяснений 5/);
         assert.match(html, /Собственное рассуждение/);
         assert.match(html, /Любое произведение положительно/);

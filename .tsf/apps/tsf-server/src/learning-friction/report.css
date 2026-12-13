@@ -17,7 +17,8 @@
 .friction .spread { gap: 6px }
 .friction .lead { max-width: 72ch }
 .friction .result, .friction .episode-title { display: grid; align-items: center; gap: 12px }
-.friction .result { grid-template-columns: minmax(0, 40%) 1fr 3ch; min-height: 36px; padding: 4px 0 }
+.friction .result { grid-template-columns: minmax(0, 59%) 1fr 3ch; min-height: 40px; padding: 6px 0 }
+.friction .result strong { white-space: nowrap }
 .friction .bar { background: color-mix(in srgb, var(--text) 9%, transparent) }
 .friction .result .bar { height: 11px }
 .friction .result .bar span, .friction .dot { background: var(--tone) }
@@ -63,7 +64,8 @@
   body { padding: 20px 16px }
   .friction h1 { font-size: 1.5em }
   .friction .result, .friction .episode-title { font-size: .94em; gap: 7px }
-  .friction .result { grid-template-columns: minmax(0, 54%) 1fr 3ch; min-height: 40px }
+  .friction .result { grid-template-columns: minmax(0, 1fr) 3ch; padding: 9px 0 }
+  .friction .result .bar { grid-row: 2; grid-column: 1 / -1; height: 7px }
   .friction .episode-title { grid-template-columns: 9px minmax(0, 1fr) 14% 3ch }
   .friction .reading { padding-left: 0 }
   .friction .reading details { padding-left: 9px }
