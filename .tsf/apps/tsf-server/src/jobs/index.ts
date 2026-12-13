@@ -20,6 +20,8 @@ export interface JobContext<I = Record<string, unknown>> {
   runId: number;
   jobId: string;
   trigger: JobTrigger;
+  /** Server-side idempotency key. Never taken from tool input. */
+  request?: string;
   /** What the run was started with: jobs_run's input, or {} from cron. */
   input: I;
   /** The codebase root and .tsf/, absolute. */

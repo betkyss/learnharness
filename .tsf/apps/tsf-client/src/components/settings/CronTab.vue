@@ -59,7 +59,9 @@ async function toggle(job: CronStatus) {
 async function save() {
   const e = editing.value!;
   const body = e.kind === "job" ? { name: form.value.name, schedule: form.value.schedule, job: form.value.job, enabled: form.value.enabled } : { name: form.value.name, schedule: form.value.schedule, prompt: form.value.prompt, enabled: form.value.enabled };
-  const allowExternal = e.kind === "job" && form.value.job === LEARNING_JOB && body.enabled;
+  const current = entries.value.find(job => job.id === e.id);
+  const allowExternal = e.kind === "job" && form.value.job === LEARNING_JOB && body.enabled &&
+    !(current?.enabled && current.job === LEARNING_JOB && current.schedule === body.schedule);
   if (allowExternal && !await confirmLearning()) return;
   const ok = e.id === "new" ? await createCron({ ...body, allowExternal }) : await updateCron(e.id, { ...body, allowExternal });
   if (ok) {

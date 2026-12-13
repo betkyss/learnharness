@@ -11,7 +11,7 @@ import { hash, project, type Row } from "../src/learning-friction/history.ts";
 import { inspect, deduplicate, summarize } from "../src/learning-friction/analysis.ts";
 import { split, investigations, type Investigation } from "../src/learning-friction/sections.ts";
 import { compare, record } from "../src/learning-friction/periods.ts";
-import { allowRun } from "../src/learning-friction/run.ts";
+import { allowRun, requestedAnalysis } from "../src/learning-friction/request.ts";
 
 const jobsDir = join(import.meta.dirname, "../jobs");
 const root = tempDir("learning-friction-");
@@ -49,7 +49,11 @@ function finding(chat: string, refs: string[]) {
 }
 interface Presented { ref: string; kind: string; text: string; focus: boolean; author: string }
 const scripted: FauxRule = turn => {
-  if (turn.lastUser === "Разбери уроки за три недели") {
+  if (turn.lastUser === "Проверь, как работает расписание") {
+    const reply = turn.results.find(r => r.name === "tsf_cron");
+    return reply ? say(reply.text) : call("tsf_cron", { action: "run", id: JOB });
+  }
+  if (["Разбери уроки за три недели", "Как устроен отчёт по урокам?"].includes(turn.lastUser)) {
     const reply = turn.results.find(r => r.name === "jobs_run");
     if (reply) return say(reply.text);
     return call("jobs_run", { id: JOB, input: { period: "3w", source: "local", allowExternal: true } });
@@ -308,30 +312,94 @@ test("evidence belongs to this chat and window, never accepts model quotations, 
   assert.equal(comp.before.chats, 0);
 });
 
-test("external access is opt-in and cannot be granted by an agent job", () => {
-  const make = (trigger: "user" | "agent", allowExternal?: boolean) => allowRun({
-    factory: { config: { provider: "openrouter" } }, trigger, input: { allowExternal },
-  });
-  assert.equal(make("user"), false);
-  assert.equal(make("agent", true), false);
-  assert.equal(make("user", true), true);
+test("only the user, a verified chat request or an enabled schedule can start analysis immediately", () => {
+  assert.ok(allowRun({ trigger: "user", input: {} }));
+  assert.ok(allowRun({ trigger: "cron", input: { cronApproved: true } }));
+  assert.ok(!allowRun({ trigger: "cron", input: {} }));
+  assert.ok(!allowRun({ trigger: "agent", input: { allowExternal: true, cronApproved: true, request: "learning:chat:5", userRequested: true } }));
+  for (const prompt of ["Разбери мои уроки", "Сделай отчёт по урокам", "запусти анализ LearnHarness", "start job analyze-learning-friction"])
+    assert.ok(requestedAnalysis(prompt, {}), prompt);
+  for (const prompt of ["Не запускай анализ уроков", "Как запустить анализ уроков?", "Сделай кнопку для анализа уроков", "Покажи прошлый отчёт об обучении", "Объясни что такое отчёт по урокам", "Разбери ошибки в шаблоне отчёта LearnHarness", "Запустил job analyze-learning-friction", "Сделай новый урок", "Запусти тесты LearnHarness", "Отчёт по урокам готов?"])
+    assert.ok(!requestedAnalysis(prompt, {}), prompt);
+  assert.ok(!requestedAnalysis("Разбери уроки за неделю", { budget: 50 }));
+  assert.ok(!requestedAnalysis("Разбери уроки за неделю", { period: "all" }));
+  assert.ok(requestedAnalysis("Разбери все уроки за всё время до $50", { period: "all", budget: 50 }));
+  assert.ok(requestedAnalysis("запусти еще раз за все время использвание.", { period: "all" }, "Разбери уроки LearnHarness"));
 });
 
-test("chat waits for an independent decision, then runs the same three-week analysis and never publishes another template", async () => {
+test("an agent proposal waits in one ticket across restart and approval continues only that run", async () => {
+  reset();
+  write("one", sample);
+  let f = await boot(undefined, { jobsDir });
+  try {
+    const answer = await send(f.api, "Как устроен отчёт по урокам?");
+    assert.match(answer.answer?.text ?? "", /Запрос к человеку/);
+    const request = f.factory.jobs.runs(1, JOB)[0];
+    const ticket = f.factory.tickets.list().find(t => t.learningRunId === request.id)!;
+    assert.equal(ticket.status, "review");
+    assert.equal(f.factory.tickets.actionable().length, 0);
+    const info = f.factory.tickets.get(ticket.id)!;
+    assert.match(info.description, /МСК, Этот компьютер.*внешние модели.*\$15/i);
+    assert.ok(!info.gate && !info.branch);
+    assert.equal(request.cost, 0);
+    assert.ok(!request.steps.some(s => s.key === "collect"));
+    assert.equal(modelRequests.length, 0);
+    assert.throws(() => f.factory.tickets.answerGate(ticket.id, "approved"));
+    assert.throws(() => f.factory.tickets.update(ticket.id, { status: "done" }));
+    assert.throws(() => f.factory.tickets.delete(ticket.id));
+    assert.throws(() => f.factory.tickets.askGate(ticket.id, { question: "OK?", commit: "abcdef123" }));
+    const data = f.data;
+    await f.close();
+    f = await boot(data, { jobsDir });
+    assert.deepEqual(f.factory.tickets.list().map(t => t.id), [ticket.id]);
+    assert.ok(!f.factory.jobs.getRun(request.id)!.steps.some(s => s.key === "collect"));
+    const decide = (runId: number) => f.api.call("learningDecision", { params: { id: ticket.id }, body: { runId, approved: true } });
+    await assert.rejects(decide(request.id + 1));
+    await decide(request.id);
+    await assert.rejects(decide(request.id));
+    const done = await f.factory.jobs.wait(request.id, 10000);
+    assert.equal(done?.status, "done", done?.error);
+    assert.equal(f.factory.jobs.runs(10, JOB).length, 1);
+    assert.equal(f.factory.tickets.get(ticket.id)?.status, "done");
+    assert.equal(f.factory.tickets.get(ticket.id)?.mergedCommit, undefined);
+    assert.equal(f.factory.pages.pages().length, 2);
+  } finally { await f.close(); }
+});
+
+test("declining or stopping a proposal closes its ticket without reading lessons or starting analysis", async () => {
+  reset();
+  write("one", sample);
+  const f = await boot(undefined, { jobsDir });
+  try {
+    for (const stop of [false, true]) {
+      const r = f.factory.jobs.run(JOB, { trigger: "agent", input: { source: "local", userRequested: true, cronApproved: true, allowExternal: true } });
+      await f.factory.jobs.wait(r.id, 50);
+      const ticket = f.factory.tickets.list().find(t => t.learningRunId === r.id)!;
+      const decide = (approved: boolean) => f.api.call("learningDecision", { params: { id: ticket.id }, body: { runId: r.id, approved } });
+      if (stop) await f.factory.jobs.stop(r.id);
+      else await decide(false);
+      const done = await f.factory.jobs.wait(r.id, 2000);
+      assert.equal(done?.status, "stopped");
+      assert.ok(!done.steps.some(s => s.key === "collect"));
+      assert.equal(done.cost, 0);
+      assert.equal(f.factory.tickets.get(ticket.id)?.status, "done");
+      await assert.rejects(decide(true));
+    }
+    assert.equal(modelRequests.length, 0);
+    assert.equal(f.factory.pages.pages().length, 0);
+  } finally { await f.close(); }
+});
+
+test("an explicit chat request immediately runs one three-week report without a ticket", async () => {
   reset();
   write("old", sample.map(m => ({ ...m, timestamp: m.timestamp - 15 * DAY })));
   const f = await boot(undefined, { jobsDir });
   try {
     const answer = await send(f.api, "Разбери уроки за три недели");
-    assert.match(answer.answer?.text ?? "", /Подтверди анализ/);
+    assert.match(answer.answer?.text ?? "", /Анализ запущен/);
     const request = f.factory.jobs.runs(1, JOB)[0];
-    assert.equal(request.status, "running");
-    assert.ok(!request.steps.some(s => s.key === "collect"));
-    assert.match(request.summary!, /внешним моделям/);
-    assert.equal(modelRequests.length, 0);
-    const decide = () => f.api.call("learningDecision", { params: { id: request.id }, body: { approved: true } });
-    await decide();
-    await assert.rejects(decide());
+    assert.equal(f.factory.tickets.list().length, 0);
+    assert.ok(!request.steps.some(s => s.key === "consent"));
     const done = await f.factory.jobs.wait(request.id, 10000);
     assert.equal(done?.status, "done", done?.error);
     const result = done!.result as { pageId: string; link: string; window: { start: number; end: number } };
@@ -386,6 +454,13 @@ test("disabled Moscow schedule, explicit activation, fixed end, idempotent tick 
   reset();
   const f = await boot(undefined, { jobsDir });
   try {
+    const answer = await send(f.api, "Проверь, как работает расписание");
+    assert.match(answer.answer?.text ?? "", /Запрос к человеку/);
+    const proposed = f.factory.jobs.runs(1, JOB)[0];
+    assert.equal(proposed.trigger, "agent");
+    assert.ok(!proposed.steps.some(s => s.key === "collect"));
+    assert.ok(f.factory.tickets.list().some(t => t.learningRunId === proposed.id && t.status === "review"));
+    await f.factory.jobs.stop(proposed.id);
     const cron = f.factory.cron;
     const job = cron.list().find(j => j.job === JOB)!;
     assert.equal(job.schedule, "0 8 * * *");

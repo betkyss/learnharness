@@ -8,12 +8,7 @@ import { compare, record } from "./periods.ts";
 import { render } from "./report.ts";
 import { examples, evaluate } from "./examples.ts";
 import { investigations, payload, split, type Decision, type Investigation } from "./sections.ts";
-
-export function allowRun(job: Pick<JobContext, "trigger" | "input"> & { factory: { config: { provider: string } } }) {
-  return (job.factory.config.provider === "faux" && job.trigger !== "agent") ||
-    (job.trigger === "user" && job.input.allowExternal === true) ||
-    (job.trigger === "cron" && job.input.cronApproved === true);
-}
+import { allowRun } from "./request.ts";
 
 function history(job: JobContext, end: number, days: number, omit = 0) {
   return job.factory.learning.records(end - 2 * days * DAY, omit);
@@ -54,8 +49,9 @@ export async function analyze(job: JobContext) {
   if (!allowRun(job)) {
     if (job.trigger === "cron") throw new Error("Не подтверждён автоматический анализ.");
     const subject = benchmark ? "синтетические примеры" : window.title + " МСК, " + sourceName(window.source);
+    const data = benchmark ? "Внешние модели получат только тестовые примеры." : "Внешние модели получат диалоги из уроков.";
     await job.step("consent", () => store.confirm(job,
-      `Запуск №${job.runId} — ${subject}. Разрешить передачу диалогов внешним моделям для анализа? Бюджет $${cfg.budget}. Последний ответ может превысить бюджет.`));
+      `Запуск №${job.runId} — ${subject}. ${data} Бюджет $${cfg.budget}. Последний ответ может превысить бюджет.`));
   }
   job.note("Читаю уроки — " + window.title + " МСК");
   const snapshot = await job.step("collect", () => {

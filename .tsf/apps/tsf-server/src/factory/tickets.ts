@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   COMMAND_OUTCOMES,
+  LEARNING_JOB,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
   formatGateAnswers,
@@ -52,6 +53,7 @@ interface TicketRow {
   worktree: string | null;
   branch: string | null;
   gate: string | null;
+  learning_run_id: number | null;
   local_commit: string | null;
   merged_commit: string | null;
   deployed_commit: string | null;
@@ -63,7 +65,8 @@ interface TicketRow {
 const SHORT_ID = () => randomBytes(4).toString("hex");
 const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
 
-function assertNoOpenCommand(ticket: Ticket) {
+function assertEditable(ticket: Ticket) {
+  if (ticket.learningRunId) throw new TicketError("Решение по анализу принимается в самом тикете.");
   if (ticket.gateKind === "command" && (ticket.gateStatus === "pending" || ticket.gateStatus === "running")) {
     throw new TicketError("Сначала отклоните запрос команды или дождитесь её завершения.");
   }
@@ -99,6 +102,7 @@ function toTicket(row: TicketRow): Ticket {
     proofCount: proofs.length,
     ...(row.worktree ? { worktree: row.worktree } : {}),
     ...(row.branch ? { branch: row.branch } : {}),
+    ...(row.learning_run_id ? { learningRunId: row.learning_run_id } : {}),
     ...(gate ? { gate, gateStatus: gate.status, gateKind: gate.kind ?? "approval" } : {}),
     ...(localCommit ? { localCommit, localCommitStatus: localCommit.status } : {}),
     ...(row.merged_commit ? { mergedCommit: row.merged_commit } : {}),
@@ -120,6 +124,7 @@ function toMeta(t: Ticket): TicketMeta {
     planTotal: t.planTotal,
     proofCount: t.proofCount,
     ...(t.branch ? { branch: t.branch } : {}),
+    ...(t.learningRunId ? { learningRunId: t.learningRunId } : {}),
     ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
     ...(t.gateKind ? { gateKind: t.gateKind } : {}),
     ...(t.localCommitStatus ? { localCommitStatus: t.localCommitStatus } : {}),
@@ -281,14 +286,57 @@ export class TicketStore {
     return this.list().filter((t) => t.status === "pending_deploy");
   }
 
+  cancelLearning(runId: number) {
+    const row = this.db.prepare("SELECT id FROM tickets WHERE learning_run_id = ? AND status = 'review'").get(runId);
+    if (row) return this.finishLearning(String(row.id), runId, null);
+  }
+
+  /** Only the job can attach a run. Replaying a pending step reopens the same ticket. */
+  requestLearning(runId: number, description: string): Ticket {
+    const existing = this.db.prepare("SELECT id FROM tickets WHERE learning_run_id = ?").get(runId);
+    if (existing) return this.get(String(existing.id))!;
+    return this.insert({ title: "Разрешить анализ уроков LearnHarness №" + runId + "?", description, status: "review" }, runId);
+  }
+
+  /** Record the answer and close the card together, without invoking the code review workflow. */
+  finishLearning(id: string, runId: number, approved: boolean | null): Ticket | undefined {
+    const ticket = this.get(id);
+    if (!ticket || ticket.learningRunId !== runId || ticket.status !== "review") return;
+    const at = Date.now();
+    const text = approved === null ? "Запуск остановлен." : approved ? "Анализ разрешён." : "Анализ отклонён. Диалоги не переданы.";
+    ticket.notes.push({ id: SHORT_ID(), at, by: approved === null ? "system" : "user", text });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare(`UPDATE learning_consents SET approved = ? WHERE run_id = ? AND approved IS NULL
+        AND EXISTS (SELECT 1 FROM job_runs WHERE id = ? AND job_id = ? AND status = 'running')`)
+        .run(Number(approved), runId, runId, LEARNING_JOB);
+      if (!result.changes) {
+        this.db.exec("ROLLBACK");
+        return;
+      }
+      const title = "Анализ уроков №" + runId + (approved === null ? " остановлен" : approved ? " разрешён" : " отклонён");
+      this.db.prepare("UPDATE tickets SET status = 'done', title = ?, notes = ?, updated_at = ? WHERE id = ?")
+        .run(title, JSON.stringify(ticket.notes.slice(-100)), at, id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.changed(id);
+  }
+
   create(input: CreateTicketInput): Ticket {
+    return this.insert(input);
+  }
+
+  private insert(input: CreateTicketInput, learningRunId?: number): Ticket {
     const title = input.title?.trim();
     if (!title) throw new TicketError("A ticket needs a title.");
     const status = input.status ?? "queue";
     if (!isTicketStatus(status)) throw new TicketError(`status must be one of: ${TICKET_STATUSES.join(", ")}.`);
     const priority = input.priority ?? "normal";
     if (!isTicketPriority(priority)) throw new TicketError(`priority must be one of: ${TICKET_PRIORITIES.join(", ")}.`);
-    const base = slug(input.id?.trim() || title).slice(0, 48);
+    const base = slug(learningRunId ? "learning-review-" + learningRunId : input.id?.trim() || title).slice(0, 48);
     if (!base) throw new TicketError("Pick a title with letters or digits.");
     let id = base;
     if (input.id?.trim()) {
@@ -305,16 +353,17 @@ export class TicketStore {
     const { n } = this.db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = ?").get(status) as { n: number };
     this.db
       .prepare(
-        `INSERT INTO tickets (id, title, description, status, priority, position, plan, notes, proofs, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?)`,
+        `INSERT INTO tickets (id, title, description, status, priority, position, plan, notes, proofs, created_at, updated_at, learning_run_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?)`,
       )
-      .run(id, title.slice(0, 120), (input.description ?? "").trim().slice(0, 40_000), status, priority, n, JSON.stringify(plan), now, now);
+      .run(id, title.slice(0, 120), (input.description ?? "").trim().slice(0, 40_000), status, priority, n, JSON.stringify(plan), now, now, learningRunId ?? null);
     return this.changed(id);
   }
 
   update(id: string, patch: UpdateTicketInput): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
+    if (cur.learningRunId) assertEditable(cur);
     const title = patch.title !== undefined ? patch.title.trim().slice(0, 120) : cur.title;
     if (!title) throw new TicketError("A ticket needs a title.");
     const description = patch.description !== undefined ? patch.description.slice(0, 40_000) : cur.description;
@@ -331,7 +380,7 @@ export class TicketStore {
     const deployError = patch.deployError === null ? null : (patch.deployError ?? cur.deployError ?? null);
     if (status !== cur.status || branch !== (cur.branch ?? null) || worktree !== (cur.worktree ?? null) ||
         mergedCommit !== (cur.mergedCommit ?? null) || title !== cur.title || description !== cur.description) {
-      assertNoOpenCommand(cur);
+      assertEditable(cur);
     }
     const keepRequest = status === "review" && !mergedCommit && branch === (cur.branch ?? null) && worktree === (cur.worktree ?? null);
     this.db
@@ -350,7 +399,7 @@ export class TicketStore {
   setLocalCommit(id: string, request: LocalCommitRequest, note?: string): Ticket {
     const ticket = this.get(id);
     if (!ticket || ticket.mergedCommit || ticket.gate?.status === "pending") throw new TicketError("The ticket is no longer ready for merge.");
-    assertNoOpenCommand(ticket);
+    assertEditable(ticket);
     if (note) ticket.notes.push({ id: SHORT_ID(), at: Date.now(), by: "system", text: note });
     this.db.prepare("UPDATE tickets SET status = 'review', local_commit = ?, notes = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(request), JSON.stringify(ticket.notes.slice(-100)), Date.now(), id);
@@ -415,7 +464,7 @@ export class TicketStore {
   askGate(id: string, input: { question?: string; questions?: AskGateQuestionInput[]; commit: string; kind?: "approval" | "question"; command?: TicketCommand }): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
-    assertNoOpenCommand(cur);
+    assertEditable(cur);
     if (input.command && (cur.gateStatus === "pending" || cur.localCommit || cur.mergedCommit || cur.status === "done" || cur.status === "pending_deploy")) {
       throw new TicketError("Запрос команды доступен только для открытого тикета без другого ожидающего решения.");
     }
@@ -494,7 +543,7 @@ export class TicketStore {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
     if (!cur.gate || cur.gate.status !== "pending") throw new TicketError(`Ticket "${id}" has no pending gate request.`);
-    assertNoOpenCommand(cur);
+    assertEditable(cur);
     const kind: TicketGateKind = cur.gate.kind === "question" ? "question" : "approval";
     if (kind === "question" && decision === "approved") {
       throw new TicketError(`Ticket "${id}" is waiting for developer answers, not merge approval. Send your answers instead.`);
@@ -580,7 +629,7 @@ export class TicketStore {
   delete(id: string): void {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
-    assertNoOpenCommand(cur);
+    if (!cur.learningRunId || cur.status !== "done") assertEditable(cur);
     this.db.prepare("DELETE FROM tickets WHERE id = ?").run(id);
     this.bus.emit({ type: "ticket.deleted", id });
     this.bus.changed();

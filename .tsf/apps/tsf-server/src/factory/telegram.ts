@@ -593,15 +593,10 @@ export class TelegramService {
     await this.safely(() => this.send(target, text));
   }
 
-  onLearningDecision?: (id: number, approved: boolean) => boolean;
-
-  async requestLearningApproval(id: number, description: string) {
+  async requestLearningApproval(ticketId: string, description: string) {
     const target = this.notifyTarget();
     if (!target) return;
-    await this.safely(() => this.send(target, description, [[
-      { text: "Разрешить один раз", data: "learn:" + id + ":yes" },
-      { text: "Отмена", data: "learn:" + id + ":no" },
-    ]]));
+    await this.safely(() => this.send(target, description + "\nОткрой тикет " + ticketId + " в колонке «Запрос к человеку» в TSF."));
   }
 
   /** `telegram_send`: the agent says something to the engineer in Telegram, through the same bot. */
@@ -927,9 +922,8 @@ export class TelegramService {
     const [kind, first, second] = raw.split(":");
 
     if (kind === "learn") {
-      const handled = chatId === owner && /^learn:\d+:(yes|no)$/.test(raw) &&
-        this.onLearningDecision?.(Number(first), second === "yes");
-      await this.answer(cb.id, handled ? (second === "yes" ? "Запуск разрешён" : "Запуск отменён") : "Запрос уже закрыт");
+      // Old messages must not answer a migrated ticket.
+      await this.answer(cb.id, "Открой тикет в колонке «Запрос к человеку» в TSF.");
       return;
     }
 

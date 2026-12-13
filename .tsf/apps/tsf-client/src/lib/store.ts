@@ -572,7 +572,11 @@ export const getSubagent = (id: string) => attempt(() => api.call<SubagentInfo &
 
 export const runJob = (id: string, input?: Record<string, unknown>) => attempt(() => api.call<JobRunInfo>("jobRun", { params: { id }, body: { input, requestId: newRequestId() } }));
 export const getJobRun = (id: number) => attempt(() => api.call<JobRunInfo>("jobRunGet", { params: { id } }));
-export const learningDecision = (id: number, approved: boolean) => attempt(() => api.call("learningDecision", { params: { id }, body: { approved } }));
+export async function learningDecision(id: string, runId: number, approved: boolean) {
+  const ticket = await attempt(() => api.call<Ticket>("learningDecision", { params: { id }, body: { runId, approved } }));
+  if (ticket) cacheTicket(ticket);
+  return ticket;
+}
 export const stopJobRun = (id: number) => attempt(() => api.call<JobRunInfo>("jobRunStop", { params: { id } }));
 export const getJobRuns = (job?: string, limit = 30) => attempt(() => api.call<JobRunInfo[]>("jobRuns", { query: { job, limit } }));
 
@@ -610,6 +614,7 @@ function cacheTicket(t: Ticket) {
       planTotal: t.planTotal,
       proofCount: t.proofCount,
       ...(t.branch ? { branch: t.branch } : {}),
+      ...(t.learningRunId ? { learningRunId: t.learningRunId } : {}),
       ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
       ...(t.gateKind ? { gateKind: t.gateKind } : {}),
       ...(t.localCommitStatus ? { localCommitStatus: t.localCommitStatus } : {}),

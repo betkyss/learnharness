@@ -105,7 +105,7 @@ test("cron and page inputs render with their source, not the wrapper the model s
   assert.equal(items.length, 3);
   assert.deepEqual(items[1], { kind: "user", id: 2, text: "Check the repo", source: { type: "cron", label: "Pulse", id: "pulse" } });
   assert.deepEqual(items[2], { kind: "user", id: 3, text: "Approved commit abc1234", source: { type: "answer", label: "Fix scroll", id: "fix-scroll" } });
-  assert.equal(TICKET_STATUS_LABELS.review, "Waiting for Human");
+  assert.equal(TICKET_STATUS_LABELS.review, "Запрос к человеку");
   assert.equal(isActionableTicket({ status: "queue" }), true);
   assert.equal(isActionableTicket({ status: "review", gateStatus: "pending" }), false);
   assert.equal(isActionableTicket({ status: "review", gateStatus: "needs_work" }), true);

@@ -746,29 +746,23 @@ test("private command buttons show the complete script and consume the same requ
   } finally { await f.close(); }
 });
 
-test("learning decisions only work once in the owner's private Telegram chat and cannot authorize a different run", async () => {
+test("learning notifications point to the ticket and old Telegram buttons cannot decide it", async () => {
   const fake = new FakeTelegram();
   const f = await boot(undefined, { jobsDir: join(import.meta.dirname, "../jobs"), telegramApi: fake });
   try {
     await enable(f, USER);
-    const { jobs, telegram } = f.factory;
+    const { jobs, telegram, tickets } = f.factory;
     const run = jobs.run("analyze-learning-friction", { trigger: "agent", input: { mode: "benchmark", allowExternal: true, budget: 0 } });
     for (let i = 0; i < 50 && !fake.sent.length; i++) await new Promise(r => setTimeout(r, 10));
     const request = fake.sent.at(-1)!;
-    assert.ok(request.buttons);
-    const action = request.buttons[0][0].data;
-    assert.equal(action, "learn:" + run.id + ":yes");
-    fake.callback(action, USER + 1);
+    const ticket = tickets.list().find(t => t.learningRunId === run.id)!;
+    assert.ok(request.text.includes(ticket.id));
+    assert.match(request.text, /Запрос к человеку/);
+    assert.ok(!request.buttons);
+    fake.callback("learn:" + run.id + ":yes");
     await telegram.pollOnce();
-    assert.equal(jobs.getRun(run.id)?.status, "running");
+    assert.equal(tickets.get(ticket.id)?.status, "review");
     assert.ok(!jobs.getRun(run.id)?.steps.some(s => s.key === "collect"));
-    fake.callback(action);
-    await telegram.pollOnce();
-    const done = await jobs.wait(run.id, 3000);
-    assert.equal(done?.status, "done", done?.error);
-    fake.callback(action);
-    await telegram.pollOnce();
-    assert.match(fake.answered.at(-1)?.text ?? "", /закрыт/);
-    assert.equal(jobs.runs(10, "analyze-learning-friction").length, 1);
+    await jobs.stop(run.id);
   } finally { await f.close(); }
 });

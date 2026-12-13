@@ -22,9 +22,9 @@ export class JobError extends Error {
   }
 }
 
-class JobStopped extends Error {
-  constructor() {
-    super("The run was stopped.");
+export class JobStopped extends Error {
+  constructor(message = "Stopped.") {
+    super(message);
     this.name = "JobStopped";
   }
 }
@@ -253,6 +253,7 @@ export class JobService {
   }
 
   private end(runId: number, status: JobRunStatus, fields: { result?: unknown; summary?: string; error?: string }): void {
+    if (status !== "done" && this.deps().tickets.cancelLearning(runId)) fields.summary = "Анализ остановлен. Диалоги не переданы.";
     this.db
       .prepare("UPDATE job_runs SET status = ?, ended_at = ?, result = ?, summary = COALESCE(?, summary), error = ? WHERE id = ? AND status = 'running'")
       .run(status, Date.now(), fields.result === undefined ? null : JSON.stringify(fields.result), fields.summary ?? null, fields.error ?? null, runId);
@@ -282,7 +283,7 @@ export class JobService {
         this.end(runId, "done", { result: JSON.parse(JSON.stringify(result)), summary: typeof summary === "string" ? clip(plainText(summary), 400) : undefined });
       } catch (e) {
         if (this.closed) return;
-        if (e instanceof JobStopped || controller.signal.aborted) this.end(runId, "stopped", { error: "Stopped." });
+        if (e instanceof JobStopped || controller.signal.aborted) this.end(runId, "stopped", { error: e instanceof JobStopped ? e.message : "Stopped." });
         else this.end(runId, "failed", { error: clip((e as Error)?.message ?? String(e), 2000) });
       } finally {
         this.running.delete(runId);
@@ -337,6 +338,7 @@ export class JobService {
       runId,
       jobId: row.job_id,
       trigger: row.trigger,
+      request: row.request ?? undefined,
       input: (parse(row.input) ?? {}) as Record<string, unknown>,
       rootDir,
       tsfDir: deps.config.paths.tsfDir,

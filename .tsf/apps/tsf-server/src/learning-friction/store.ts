@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { LEARNING_FOLDER, LEARNING_SUMMARY, rangeTitle, type JobTrigger, type LearningWindow } from "@tsf/shared";
 import type { JobContext } from "#jobs";
+import { JobStopped } from "../factory/jobs.ts";
 import type { PageStore } from "../factory/pages.ts";
 import { DAY, JOB, VERSION } from "./config.ts";
 import { compare, type RecordSummary } from "./periods.ts";
@@ -19,21 +20,24 @@ export class LearningStore {
     this.pages = pages;
   }
 
-  decide(id: number, approved: boolean) {
-    return !!this.db.prepare(`UPDATE learning_consents SET approved = ? WHERE run_id = ? AND approved IS NULL
-      AND EXISTS (SELECT 1 FROM job_runs WHERE id = ? AND job_id = ? AND status = 'running')`)
-      .run(Number(approved), id, id, JOB).changes;
-  }
-
   async confirm(job: JobContext, description: string) {
     const created = this.db.prepare("INSERT OR IGNORE INTO learning_consents (run_id, description) VALUES (?, ?)").run(job.runId, description);
-    job.note(description);
-    if (created.changes) await job.factory.telegram.requestLearningApproval(job.runId, description);
+    const query = this.db.prepare("SELECT approved FROM learning_consents WHERE run_id = ?");
+    const decision = () => query.get(job.runId)?.approved;
+    if (decision() === null) {
+      const ticket = job.factory.tickets.requestLearning(job.runId, description);
+      job.note("Жду решения в колонке «Запрос к человеку». Тикет " + ticket.id);
+      if (created.changes) await job.factory.telegram.requestLearningApproval(ticket.id, description);
+    }
     for (;;) {
       job.signal.throwIfAborted();
-      const decision = this.db.prepare("SELECT approved FROM learning_consents WHERE run_id = ?").get(job.runId);
-      if (decision?.approved === 1) return true;
-      if (decision?.approved === 0) throw new Error("Запуск отменён. Диалоги не переданы.");
+      const approved = decision();
+      if (approved === 1) return true;
+      if (approved === 0) {
+        const note = "Анализ отклонён. Диалоги не переданы.";
+        job.note(note);
+        throw new JobStopped(note);
+      }
       await delay(500, undefined, { signal: job.signal });
     }
   }

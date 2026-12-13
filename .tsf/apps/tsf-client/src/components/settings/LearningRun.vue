@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { LEARNING_BUDGET, LEARNING_JOB, learningWindow, sourceName, type JobRunInfo, type LearningWindow } from "@tsf/shared";
-import { ask, runJob } from "../../lib/store";
+import { runJob } from "../../lib/store";
 
 const props = defineProps<{ resume?: JobRunInfo }>();
 const emit = defineEmits<{ started: [run: JobRunInfo] }>();
@@ -31,16 +31,8 @@ async function start() {
   if (busy.value || error.value) return;
   busy.value = true;
   try {
-    const w = selected();
     const input = props.resume ? { resumeRunId: props.resume.id } : { period: period.value, source: source.value };
-    const accepted = await ask({
-      title: props.resume ? "Продолжить разбор с сохранённого места?" : "Разрешить анализ уроков?",
-      message: w.title + " МСК. " + sourceName(w.source) + ". Диалоги будут переданы внешним моделям для анализа. Бюджет на этот запуск $" +
-        budget.value + ". Последний ответ может превысить бюджет. Без уроков $0.",
-      confirm: "Разрешить один раз",
-    });
-    if (!accepted) return;
-    const run = await runJob(LEARNING_JOB, { ...input, budget: budget.value, allowExternal: true });
+    const run = await runJob(LEARNING_JOB, { ...input, budget: budget.value });
     if (run) emit("started", run);
   } finally { busy.value = false; }
 }
@@ -72,6 +64,10 @@ async function start() {
       <input v-model.number="budget" class="input" type="number" min="0" step="0.01" required />
     </label>
     <button class="btn primary" type="submit" :disabled="busy || !!error">{{ resume ? "Продолжить анализ" : "Создать отчёт" }}</button>
+    <span v-if="!error" class="notice faint">
+      {{ selected().title }} МСК, {{ sourceName(selected().source) }}. Диалоги получат внешние модели.
+      Последний ответ может превысить бюджет. Если уроков нет, стоимость $0.
+    </span>
     <span v-if="error && (from && to || typeof budget !== 'number' || budget < 0 || choice === 'length')" class="bad">{{ error }}</span>
   </form>
 </template>
@@ -81,4 +77,5 @@ async function start() {
 .learning-form label { display:grid; gap:5px; font-size:calc(13px * var(--text-scale)); min-width:0 }
 .learning-form input[type=number] { width:104px }
 .learning-form .input { max-width:100% }
+.notice { flex-basis:100%; line-height:1.5; font-size:calc(13px * var(--text-scale)) }
 </style>

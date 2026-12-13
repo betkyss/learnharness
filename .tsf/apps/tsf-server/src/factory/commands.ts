@@ -38,6 +38,9 @@ function validate(input: CommandInput, token: string) {
       throw new TicketError("Remove secrets and invisible control characters before requesting a command.");
     }
   }
+  if (/learning-decision|\blearningDecision\b/.test(input.script)) {
+    throw new TicketError("Решение по анализу принимает человек в тикете.");
+  }
   const gitPublish = /\bgit\s+(?:-C\s+\S+\s+)?(?:push|merge)\b/;
   const deploy = /(?:^|[;&|])\s*(?:(?:ba|z)?sh\s+)?["']?(?:\S*\/)?deploy\.sh\b/m;
   const factoryDecision = /\btsf\s+(?:cli\s+)?(?:deploy\s+run|tickets\s+(?:approve|merge))\b|\/v1\/tickets\/[^\s/]+\/(?:command|answer|merge|local-commit)\b/;

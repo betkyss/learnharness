@@ -220,6 +220,24 @@ export class AgentService {
     }));
   }
 
+  /** Read the input immediately preceding this tool call, even if a newer message is queued.
+   * Non-chat submissions (jobs, pages, scheduled prompts, etc.) cannot borrow a chat request. */
+  async chatForCall(conversationId: number, callId: string) {
+    if (conversationId !== this.conversationId) return;
+    const { items } = await this.conversation.entries({ order: "descending" }, 64, undefined, this.ctx);
+    const call = items.findIndex(entry => entry.model?.some(message => message.role === "assistant" &&
+      message.content.some(block => block.type === "toolCall" && block.id === callId)));
+    if (call < 0) return;
+    const inputs = items.slice(call + 1).filter(entry => entry.model?.[0]?.role === "user" || entry.kind === "pi.reset");
+    const chat = (entry: typeof inputs[number] | undefined) => {
+      if (entry?.kind === "tsf.chat") return (entry.data as { text: string }).text;
+      if (entry?.kind === "pi.user") return messageText(entry.model![0] as WireMessage);
+    };
+    const text = chat(inputs[0]);
+    const previous = inputs[1]?.kind === "tsf.job-report" ? (inputs[1].data as { jobId: string }).jobId : chat(inputs[1]);
+    if (text) return { id: Number(inputs[0].id), text, previous };
+  }
+
   /** What the agent works on right now, for a tool that records where its work came from: the run's source, label and
    * cost so far (its id is the input entry id, as in traces), and the job run when a job handed the agent this step. */
   origin(): { source: TraceSource; label: string; runId: number; cost: number; jobRunId?: number } | undefined {

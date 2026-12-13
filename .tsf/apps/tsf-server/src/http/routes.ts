@@ -478,10 +478,11 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       res.json(run);
     },
     learningDecision: (req, res) => {
-      const approved = body(req).approved;
-      if (typeof approved !== "boolean" || !factory.learning.decide(Number(req.params.id), approved))
-        throw invalid("Запрос уже закрыт или не найден.");
-      res.json({ ok: true });
+      const { runId, approved } = body(req);
+      const ticket = typeof approved === "boolean" && typeof runId === "number" &&
+        factory.tickets.finishLearning(param(req.params.id), runId, approved);
+      if (!ticket) throw invalid("Запрос уже закрыт или не найден.");
+      res.json(ticket);
     },
     learningReport: (req, res) => {
       const report = factory.learning.get(param(req.params.id));

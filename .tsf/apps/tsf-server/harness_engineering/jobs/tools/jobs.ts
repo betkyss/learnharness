@@ -1,8 +1,10 @@
 // jobs_list, jobs_run, jobs_read and jobs_stop: durable jobs from the agent's side.
 import { Type } from "@earendil-works/pi-ai";
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { LEARNING_JOB, ago, clip, describeCron, duration, usd, type JobRunInfo } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
+import { chatRequest, requestedAnalysis } from "../../../src/learning-friction/request.ts";
 import { JobError } from "../../../src/factory/jobs.ts";
 
 /** A run as the model reads it: status and cost, each step, and the result. */
@@ -46,6 +48,19 @@ export function jobsListTool(deps: FactoryDeps) {
   });
 }
 
+/** A manual call from the cron tool is still an agent action, never a scheduled tick. */
+export async function runLearningFromAgent(
+  deps: FactoryDeps, api: Pick<ToolExecutionApi, "conversationId" | "callId" | "taskId">, input: Record<string, unknown> = {},
+) {
+  const chat = await deps.agent().chatForCall(Number(api.conversationId), api.callId);
+  const direct = chat && requestedAnalysis(chat.text, input, chat.previous);
+  const request = direct ? chatRequest(chat.id) : `agent:${api.taskId}`;
+  const run = deps.jobs.run(LEARNING_JOB, { trigger: "agent", input, request, notify: true });
+  if (run.status !== "running") return toolText(runText(run), { jobRunId: run.id });
+  const status = direct ? "Анализ запущен." : "Нужно твоё решение в тикете в колонке «Запрос к человеку». До этого уроки не читаю.";
+  return toolText(`Запуск №${run.id}. ${status} Отчёт придёт после завершения. Не запускай второй раз и не создавай страницу вручную.`, { jobRunId: run.id });
+}
+
 export function jobsRunTool(deps: FactoryDeps) {
   return defineAppTool({
     name: "jobs_run",
@@ -62,10 +77,9 @@ export function jobsRunTool(deps: FactoryDeps) {
     example: { id: "pulse" },
     execute: async (args, api) => {
       try {
+        if (args.id === LEARNING_JOB && args.input?.mode !== "history") return await runLearningFromAgent(deps, api, args.input);
         const notify = args.id === LEARNING_JOB || args.notify !== false;
         const run = deps.jobs.run(args.id, { trigger: "agent", input: args.input, request: `agent:${api.taskId}`, notify });
-        if (args.id === LEARNING_JOB && (args.input as { mode?: unknown })?.mode !== "history")
-          return toolText(`Создан запуск №${run.id}. Подтверди анализ в Settings → Jobs или в Telegram. Отчёт придёт после завершения. Не запускай второй раз и не создавай страницу вручную.`, { jobRunId: run.id });
         const started = `Started run ${run.id} of ${run.jobId}.${notify ? " Its result comes back to you as a message when it ends; end your turn now so you can do any step it hands you." : ` Read it with jobs_read ${run.id}.`}`;
         if (!args.wait_seconds) return toolText(started, { jobRunId: run.id });
         const done = (await deps.jobs.wait(run.id, Math.min(args.wait_seconds, 600) * 1000, { untilAgent: true })) ?? run;

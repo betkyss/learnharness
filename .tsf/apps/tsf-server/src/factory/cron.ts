@@ -87,7 +87,7 @@ export class CronService {
     return this.settings.get().cron.find((j) => j.id === id) ?? this.suggested().find((j) => j.id === id);
   }
 
-  // Human permission belongs to this schedule only. Manual "run now" still needs its own decision.
+  // Human permission belongs to this schedule only. Manual runs are authorized by the person starting them.
   private checkLearning(job: CronJob, consent: boolean, current?: CronJob) {
     if (job.job !== LEARNING_JOB || !job.enabled) return;
     if (this.settings.get().cron.some(c => c.enabled && c.job === LEARNING_JOB && c.id !== job.id))

@@ -243,7 +243,6 @@ export async function openFactory(
   durable.harness.resume();
   commands.recover();
   jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
-  telegram.onLearningDecision = (id, approved) => learning.decide(id, approved);
   if (options.cron !== false && settings.get().cron.some(c => c.enabled && c.job === LEARNING_JOB)) {
     try { learning.refresh(); }
     catch (error) { log.warn("learning.summary_failed", { error: String(error) }); }

@@ -24,6 +24,10 @@ import { TOKEN, boot, tempDir } from "./boot.ts";
 
 test("kanban guard blocks mutations outside .worktrees and git push while allowing read-only commands and worktree edits", () => {
   const root = "/repo";
+  for (const command of ["just tsf cli jobs run analyze-learning-friction", "curl -X POST /v1/tickets/learning-review-1/learning-decision",
+    "curl -X POST /v1/jobs/analyze-learning-friction/run", "just tsf cli cron run analyze-learning-friction"]) {
+    assert.match(checkKanbanGuard("bash", { command }, root) ?? "", /jobs_run/);
+  }
   assert.equal(checkKanbanGuard("write", { path: ".worktrees/fix-scroll/app/page.tsx" }, root), undefined);
   assert.equal(checkKanbanGuard("edit", { path: "/repo/.worktrees/fix-scroll/src/a.ts" }, root), undefined);
   assert.match(checkKanbanGuard("write", { path: "app/page.tsx" }, root) ?? "", /inside \.worktrees/);

@@ -1,9 +1,10 @@
 // tsf_cron: the agent's side of Settings > Cron. List, create, update, delete and run scheduled work: cron prompts (a
 // prompt the agent gets on a schedule) and cron jobs (a durable job file run on a schedule).
 import { StringEnum, Type } from "@earendil-works/pi-ai";
-import { ago, describeCron, until } from "@tsf/shared";
+import { LEARNING_JOB, ago, describeCron, until } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
+import { runLearningFromAgent } from "../../jobs/tools/jobs.ts";
 import { SettingsError } from "../../../src/factory/settings.ts";
 
 const ACTIONS = ["list", "create", "update", "delete", "run"] as const;
@@ -35,7 +36,7 @@ export function cronTool(deps: FactoryDeps) {
       prompt:
         "## Purpose\n\nKeep the Pulse page current with yesterday's commits.\n\n## Variables\n\n- `PAGE`: Pulse\n\n## Workflow\n\n1. Read yesterday's commits with git log.\n2. Add a dated entry to the top of `PAGE`.\n\n## Definition Of Done\n\n- `PAGE` lists every commit from yesterday.\n- Your reply is one sentence.",
     },
-    execute: async (args) => {
+    execute: async (args, api) => {
       try {
         if (args.action === "list") {
           const jobs = deps.cron.list();
@@ -65,6 +66,7 @@ export function cronTool(deps: FactoryDeps) {
           return toolText(`Deleted cron job ${args.id}.`);
         }
         if (args.action === "run") {
+          if (deps.cron.get(args.id)?.job === LEARNING_JOB) return runLearningFromAgent(deps, api);
           const result = await deps.cron.run(args.id);
           if (result.jobRunId) return toolText(`Started job run ${result.jobRunId} for ${args.id}. Read it with jobs_read ${result.jobRunId}.`);
           return toolText(`Queued a run of ${args.id} (submission ${result.submissionId}). It starts after your current work ends.`);

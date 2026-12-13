@@ -8,7 +8,7 @@ export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   queue: "Queue",
   plan: "Plan",
   in_progress: "In Progress",
-  review: "Waiting for Human",
+  review: "Запрос к человеку",
   pending_deploy: "Pending Deploy",
   done: "Done",
 };
@@ -145,6 +145,8 @@ export interface TicketMeta {
   branch?: string;
   gateStatus?: GateStatus;
   gateKind?: TicketGateKind;
+  /** A decision about a single report, independent of Git and deployment. */
+  learningRunId?: number;
   localCommitStatus?: LocalCommitRequest["status"];
   mergedCommit?: string;
   deployedCommit?: string;

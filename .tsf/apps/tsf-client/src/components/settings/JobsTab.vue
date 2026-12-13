@@ -6,7 +6,7 @@ import { computed, ref, watch } from "vue";
 import { Bot, Braces, Check, CircleAlert, GitFork, LoaderCircle, Play, Square, Tags, Workflow } from "@lucide/vue";
 import LearningRun from "./LearningRun.vue";
 import { LEARNING_JOB, ago, clip, describeCron, duration, relativeDates, usd, type JobRunInfo, type JobStepKind } from "@tsf/shared";
-import { factory, getJobRun, learningDecision, openLearning, openSettings, runJob, stopJobRun, toast, ui } from "../../lib/store";
+import { factory, getJobRun, openLearning, openSettings, openTicket, runJob, stopJobRun, toast, ui } from "../../lib/store";
 
 const jobs = computed(() => factory.value?.jobs ?? []);
 const extra = ref<JobRunInfo>();
@@ -15,7 +15,11 @@ const runs = computed(() => {
   return extra.value && !recent.some(r => r.id === extra.value!.id) ? [extra.value, ...recent] : recent;
 });
 const report = (run: JobRunInfo) => run.result as { pageId?: string; remaining?: boolean } | undefined;
-const waiting = (r: JobRunInfo) => r.status === "running" && r.steps.some(s => s.key === "consent" && s.status === "running");
+const requests = computed(() => factory.value?.tickets.filter(t => t.learningRunId && t.status === "review") ?? []);
+function showRequest(id: string) {
+  ui.settings.open = false;
+  openTicket(id);
+}
 const started = (r: JobRunInfo) => { open.value = r.id; toast("Запущен анализ №" + r.id, "ok"); };
 const open = ref<number | undefined>(ui.focusJobRun ?? undefined);
 watch(() => ui.focusJobRun, async id => {
@@ -79,11 +83,11 @@ const took = (run: { startedAt: number; endedAt?: number }) => duration((run.end
         <p class="desc">{{ job.description }}</p>
         <p v-if="job.error" class="desc bad">Does not load: {{ job.error }}</p>
         <LearningRun v-if="job.id === LEARNING_JOB && !job.error" @started="started" />
-        <div v-for="request in runs.filter(r => r.jobId === job.id && waiting(r))" :key="request.id">
-          <p>{{ request.summary }}</p>
-          <button class="btn primary" @click="learningDecision(request.id, true)">Разрешить один раз</button>
-          <button class="btn ghost" @click="learningDecision(request.id, false)">Отменить</button>
-        </div>
+        <template v-if="job.id === LEARNING_JOB">
+          <button v-for="ticket in requests" :key="ticket.id" class="btn small" @click="showRequest(ticket.id)">
+            Открыть тикет по запуску №{{ ticket.learningRunId }}
+          </button>
+        </template>
         <div class="meta"><span class="mono faint">{{ job.file }}</span></div>
       </article>
     </div>

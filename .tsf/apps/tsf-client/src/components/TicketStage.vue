@@ -45,6 +45,8 @@ import {
   deleteTicket,
   deleteTicketProof,
   factory,
+  learningDecision,
+  openJobRun,
   mergeDeployTicket,
   requestNewTicket,
   send,
@@ -70,6 +72,14 @@ const gateNote = ref("");
 const selectedOptions = ref<Record<string, string[]>>({});
 const customAnswers = ref<Record<string, string>>({});
 const gateBusy = ref(false);
+async function decideLearning(approved: boolean) {
+  const ticket = active.value;
+  if (!ticket?.learningRunId || gateBusy.value) return;
+  gateBusy.value = true;
+  try {
+    await learningDecision(ticket.id, ticket.learningRunId, approved);
+  } finally { gateBusy.value = false; }
+}
 const deployBusy = ref(false);
 const proofCaption = ref("");
 const proofInput = ref<HTMLInputElement>();
@@ -349,8 +359,9 @@ async function workNow() {
         <!-- Header & metadata -->
         <header class="ticket-header">
           <div class="ticket-title-row">
+            <h1 v-if="active.learningRunId" class="ticket-h1">{{ active.title }}</h1>
             <input
-              v-if="editingTitle"
+              v-else-if="editingTitle"
               v-model="titleDraft"
               class="input ticket-title-input"
               maxlength="120"
@@ -362,15 +373,15 @@ async function workNow() {
             <h1 v-else class="ticket-h1" title="Click to edit title" @click="!commandOpen && startTitleEdit()">
               {{ active.title }}
             </h1>
-            <button class="icon-btn small" :disabled="commandOpen" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
+            <button v-if="!active.learningRunId" class="icon-btn small" :disabled="commandOpen" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
               <Play :size="15" />
             </button>
-            <button class="icon-btn small" :disabled="commandOpen" title="Delete ticket" aria-label="Delete ticket" @click="removeTicket">
+            <button v-if="!active.learningRunId || active.status === 'done'" class="icon-btn small" :disabled="commandOpen" title="Delete ticket" aria-label="Delete ticket" @click="removeTicket">
               <Trash2 :size="15" />
             </button>
           </div>
 
-          <div class="ticket-controls">
+          <div v-if="!active.learningRunId" class="ticket-controls">
             <select class="select control-select" :disabled="commandOpen" :value="active.status" aria-label="Ticket status" @change="changeStatus">
               <option v-for="s in TICKET_STATUSES" :key="s" :value="s">{{ TICKET_STATUS_LABELS[s] }}</option>
             </select>
@@ -384,6 +395,21 @@ async function workNow() {
             <span class="faint updated-at">Updated {{ ago(active.updatedAt) }}</span>
           </div>
         </header>
+
+        <section v-if="active.learningRunId" class="ticket-banner learning-request" :class="active.status === 'review' ? 'gate-pending' : 'gate-answered'">
+          <div class="banner-head">
+            <ShieldAlert v-if="active.status === 'review'" :size="18" class="warn" />
+            <strong>{{ active.status === 'review' ? "Агент предлагает разобрать уроки" : "Запрос закрыт" }}</strong>
+          </div>
+          <p class="gate-question">{{ active.description }}</p>
+          <div class="gate-actions">
+            <template v-if="active.status === 'review'">
+              <button class="btn primary" :disabled="gateBusy" @click="decideLearning(true)">Разрешить анализ</button>
+              <button class="btn ghost" :disabled="gateBusy" @click="decideLearning(false)">Отклонить</button>
+            </template>
+            <button class="btn small ghost" @click="openJobRun(active.learningRunId)">Открыть запуск №{{ active.learningRunId }}</button>
+          </div>
+        </section>
 
         <LocalCommitCard
           v-if="active.localCommit"
@@ -556,7 +582,7 @@ async function workNow() {
         </section>
 
         <!-- Spec -->
-        <section class="ticket-section">
+        <section v-if="!active.learningRunId" class="ticket-section">
           <header class="section-head">
             <span class="eyebrow">Spec</span>
             <span class="spacer" />
@@ -573,7 +599,7 @@ async function workNow() {
         </section>
 
         <!-- Plan subtasks -->
-        <section class="ticket-section">
+        <section v-if="!active.learningRunId" class="ticket-section">
           <header class="section-head">
             <span class="eyebrow">Plan</span>
             <span v-if="active.planTotal" class="chip">{{ active.planDone }}/{{ active.planTotal }}</span>
@@ -596,7 +622,7 @@ async function workNow() {
         </section>
 
         <!-- Proof screenshots -->
-        <section class="ticket-section">
+        <section v-if="!active.learningRunId" class="ticket-section">
           <header class="section-head">
             <span class="eyebrow">Proof</span>
             <span v-if="active.proofs.length" class="chip">{{ active.proofs.length }}</span>

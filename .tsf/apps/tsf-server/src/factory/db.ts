@@ -227,6 +227,8 @@ const MIGRATIONS = [
    );
    CREATE INDEX learning_period ON learning_reports(end);
    CREATE TABLE learning_schedules (id TEXT PRIMARY KEY, schedule TEXT NOT NULL, since INTEGER NOT NULL);`,
+  `ALTER TABLE tickets ADD COLUMN learning_run_id INTEGER REFERENCES learning_consents(run_id);
+   CREATE UNIQUE INDEX learning_ticket ON tickets(learning_run_id) WHERE learning_run_id IS NOT NULL;`,
 ];
 
 export function openDb(path: string): DatabaseSync {
