@@ -4,7 +4,7 @@
 // only where it needs them. A job file that suggests a schedule shows here off, until you turn it on.
 import { computed, ref } from "vue";
 import { CalendarClock, Maximize2, Minimize2, Pencil, Play, Plus, Trash2, Workflow } from "@lucide/vue";
-import { ago, CRON_PRESETS, describeCron, until, type CronStatus } from "@tsf/shared";
+import { LEARNING_JOB, LEARNING_BUDGET, ago, CRON_PRESETS, describeCron, until, type CronStatus } from "@tsf/shared";
 import { markdown } from "../../lib/markdown";
 import { ask, createCron, deleteCron, factory, openSettings, patchSettings, runCron, toast, updateCron } from "../../lib/store";
 
@@ -46,16 +46,29 @@ function pickJob(id: string) {
   if (job && (!form.value.name.trim() || jobFiles.value.some((j) => j.name === form.value.name))) form.value.name = job.name;
   if (job?.schedule) form.value.schedule = job.schedule;
 }
+function confirmLearning() {
+  return ask({ title: "Включить ежедневный анализ уроков?",
+    message: `В 08:00 МСК диалоги с MacBook за предыдущие сутки будут передаваться внешним моделям. Бюджет $${LEARNING_BUDGET} на запуск, без уроков $0. Последний ответ может превысить бюджет. Повторных запросов на каждый день не будет.`,
+    confirm: "Разрешить и включить" });
+}
+async function toggle(job: CronStatus) {
+  const consent = job.job === LEARNING_JOB && !job.enabled;
+  if (consent && !await confirmLearning()) return;
+  await updateCron(job.id, { enabled: !job.enabled, allowExternal: consent });
+}
 async function save() {
   const e = editing.value!;
   const body = e.kind === "job" ? { name: form.value.name, schedule: form.value.schedule, job: form.value.job, enabled: form.value.enabled } : { name: form.value.name, schedule: form.value.schedule, prompt: form.value.prompt, enabled: form.value.enabled };
-  const ok = e.id === "new" ? await createCron(body) : await updateCron(e.id, body);
+  const allowExternal = e.kind === "job" && form.value.job === LEARNING_JOB && body.enabled;
+  if (allowExternal && !await confirmLearning()) return;
+  const ok = e.id === "new" ? await createCron({ ...body, allowExternal }) : await updateCron(e.id, { ...body, allowExternal });
   if (ok) {
     toast(e.id === "new" ? `Scheduled ${form.value.name}` : `Saved ${form.value.name}`, "ok");
     editing.value = undefined;
   }
 }
 async function run(job: CronStatus) {
+  if (job.job === LEARNING_JOB) return openSettings("jobs");
   if (await runCron(job.id)) toast(job.kind === "job" ? `${job.name} started` : `${job.name} sent to the agent`, "ok");
 }
 async function remove(job: CronStatus) {
@@ -147,7 +160,7 @@ async function remove(job: CronStatus) {
       <TransitionGroup name="list" tag="div" class="cards">
         <article v-for="job in prompts" :key="job.id" class="card">
           <div class="card-head">
-            <button class="switch" :class="{ on: job.enabled }" role="switch" :aria-checked="job.enabled" :aria-label="`${job.name} on or off`" @click="updateCron(job.id, { enabled: !job.enabled })" />
+            <button class="switch" :class="{ on: job.enabled }" role="switch" :aria-checked="job.enabled" :aria-label="`${job.name} on or off`" @click="toggle(job)" />
             <h4>{{ job.name }}</h4>
             <span class="chip" :class="{ accent: job.enabled }">{{ job.description }}</span>
             <span class="spacer" />
@@ -188,7 +201,7 @@ async function remove(job: CronStatus) {
       <TransitionGroup name="list" tag="div" class="cards">
         <article v-for="job in jobs" :key="job.id" class="card" :class="{ suggested: job.suggested }">
           <div class="card-head">
-            <button class="switch" :class="{ on: job.enabled }" role="switch" :aria-checked="job.enabled" :aria-label="`${job.name} on or off`" @click="updateCron(job.id, { enabled: !job.enabled })" />
+            <button class="switch" :class="{ on: job.enabled }" role="switch" :aria-checked="job.enabled" :aria-label="`${job.name} on or off`" @click="toggle(job)" />
             <h4>{{ job.name }}</h4>
             <span class="chip" :class="{ accent: job.enabled }">{{ job.description }}</span>
             <span v-if="job.suggested" class="chip">Suggested by its job</span>

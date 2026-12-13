@@ -593,6 +593,17 @@ export class TelegramService {
     await this.safely(() => this.send(target, text));
   }
 
+  onLearningDecision?: (id: number, approved: boolean) => boolean;
+
+  async requestLearningApproval(id: number, description: string) {
+    const target = this.notifyTarget();
+    if (!target) return;
+    await this.safely(() => this.send(target, description, [[
+      { text: "Разрешить один раз", data: "learn:" + id + ":yes" },
+      { text: "Отмена", data: "learn:" + id + ":no" },
+    ]]));
+  }
+
   /** `telegram_send`: the agent says something to the engineer in Telegram, through the same bot. */
   async sendToOwner(text: string): Promise<void> {
     const target = this.notifyTarget();
@@ -914,6 +925,13 @@ export class TelegramService {
     }
     const raw = cb.data ?? "";
     const [kind, first, second] = raw.split(":");
+
+    if (kind === "learn") {
+      const handled = chatId === owner && /^learn:\d+:(yes|no)$/.test(raw) &&
+        this.onLearningDecision?.(Number(first), second === "yes");
+      await this.answer(cb.id, handled ? (second === "yes" ? "Запуск разрешён" : "Запуск отменён") : "Запрос уже закрыт");
+      return;
+    }
 
     // Menu navigation
     if (kind === "m") {

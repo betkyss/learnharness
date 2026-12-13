@@ -86,7 +86,7 @@ export function investigations(lesson: Lesson, sections: Section[], decisions: M
     const prev = group?.at(-1);
     const adjacent = prev && prev.index + 1 === section.index;
     const related = prev && (!prev.topics.length || !section.topics.length || prev.topics.some(t => section.topics.includes(t)));
-    if (group && adjacent && related) group.push(section);
+    if (group && group.length < 4 && adjacent && related) group.push(section);
     else groups.push([section]);
   }
   return groups.map(group => {
@@ -109,7 +109,18 @@ export function investigations(lesson: Lesson, sections: Section[], decisions: M
     for (const e of lesson.events) {
       if ((e.side && threads.has(e.side)) || (e.anchor && anchors.has(e.anchor.message))) included.add(e.ref);
     }
-    const context = withAnchors(lesson, included);
+    // A long lesson can repeat the same topic for weeks. Keep the focus intact and
+    // use the context budget for nearby exchanges, anchors, then the actual ending.
+    const all = withAnchors(lesson, included);
+    const keep = new Set(group.flatMap(s => s.events.map(e => e.ref)));
+    const nearby = sections.slice(left, last + 1 + cfg.context).flatMap(s => s.events);
+    let room = 80000;
+    for (const e of [...nearby, ...all.slice().reverse()]) {
+      if (keep.has(e.ref) || e.text.length + 240 > room) continue;
+      keep.add(e.ref);
+      room -= e.text.length + 240;
+    }
+    const context = all.filter(e => keep.has(e.ref));
     return { id: hash(lesson.id, ids), lesson, sections: ids, focus, context, signals: ids.map(id => decisions.get(id)!) };
   });
 }

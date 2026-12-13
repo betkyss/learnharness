@@ -82,6 +82,8 @@ export const ROUTES = {
   jobRun: { method: "POST", path: "/v1/jobs/:id/run" },
   jobRuns: { method: "GET", path: "/v1/job-runs" },
   jobRunGet: { method: "GET", path: "/v1/job-runs/:id" },
+  learningDecision: { method: "POST", path: "/v1/job-runs/:id/learning-decision" },
+  learningReport: { method: "GET", path: "/v1/learning-reports/:id" },
   jobRunStop: { method: "POST", path: "/v1/job-runs/:id/stop" },
 
   preferenceList: { method: "GET", path: "/v1/preferences" },

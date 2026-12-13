@@ -19,4 +19,4 @@ A run of the durable job "{{name}}" that you started has ended: {{status}}, {{co
 ## Definition Of Done
 
 - You reported what the run found and did, step by step when the engineer asked for steps, with what each cost.
-- No calendar dates in your reply.
+- For LearnHarness lesson reports, return the run number and the exact provided report link. Preserve its period. Never create a substitute. For other jobs use relative times only.

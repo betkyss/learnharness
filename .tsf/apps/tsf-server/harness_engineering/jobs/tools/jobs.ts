@@ -1,6 +1,6 @@
 // jobs_list, jobs_run, jobs_read and jobs_stop: durable jobs from the agent's side.
 import { Type } from "@earendil-works/pi-ai";
-import { ago, clip, describeCron, duration, usd, type JobRunInfo } from "@tsf/shared";
+import { LEARNING_JOB, ago, clip, describeCron, duration, usd, type JobRunInfo } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { JobError } from "../../../src/factory/jobs.ts";
@@ -9,6 +9,10 @@ import { JobError } from "../../../src/factory/jobs.ts";
 export function runText(run: JobRunInfo, full = true): string {
   const head = `run ${run.id} of ${run.jobId} "${run.jobName}" ${run.status} (${run.trigger}), ${usd(run.cost)}, ${duration((run.endedAt ?? Date.now()) - run.startedAt) || "0s"}${run.summary ? `: ${run.summary}` : ""}`;
   if (!full) return head;
+  if (run.jobId === LEARNING_JOB && (run.result as { link?: string } | undefined)?.link) {
+    const { link, remaining } = run.result as { link: string; remaining?: boolean };
+    return head + "\n[Открыть отчёт](" + link + ")" + (remaining ? " Бюджет исчерпан. Продолжение по resumeRunId " + run.id : "");
+  }
   return [
     head,
     ...run.steps.map((s) => `- ${s.key} (${s.kind}) ${s.status}${s.cost ? ` ${usd(s.cost)}` : ""}${s.subagentId ? ` ${s.subagentId}` : ""}${s.note ? `: ${s.note}` : ""}`),
@@ -58,8 +62,10 @@ export function jobsRunTool(deps: FactoryDeps) {
     example: { id: "pulse" },
     execute: async (args, api) => {
       try {
-        const notify = args.notify !== false;
+        const notify = args.id === LEARNING_JOB || args.notify !== false;
         const run = deps.jobs.run(args.id, { trigger: "agent", input: args.input, request: `agent:${api.taskId}`, notify });
+        if (args.id === LEARNING_JOB && (args.input as { mode?: unknown })?.mode !== "history")
+          return toolText(`Создан запуск №${run.id}. Подтверди анализ в Settings → Jobs или в Telegram. Отчёт придёт после завершения. Не запускай второй раз и не создавай страницу вручную.`, { jobRunId: run.id });
         const started = `Started run ${run.id} of ${run.jobId}.${notify ? " Its result comes back to you as a message when it ends; end your turn now so you can do any step it hands you." : ` Read it with jobs_read ${run.id}.`}`;
         if (!args.wait_seconds) return toolText(started, { jobRunId: run.id });
         const done = (await deps.jobs.wait(run.id, Math.min(args.wait_seconds, 600) * 1000, { untilAgent: true })) ?? run;

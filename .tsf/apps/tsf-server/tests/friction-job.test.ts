@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, after, before } from "node:test";
-import type { JobRunInfo } from "@tsf/shared";
-import { say, type FauxRule } from "#durable";
+import { LEARNING_FOLDER, LEARNING_SUMMARY, rangeTitle, type JobRunInfo } from "@tsf/shared";
+import { call, say, type FauxRule } from "#durable";
 import { FAUX_RULES } from "../harness_engineering/index.ts";
-import { boot, tempDir } from "./boot.ts";
+import { boot, send, tempDir } from "./boot.ts";
 import { DAY, JOB, defaults } from "../src/learning-friction/config.ts";
 import { hash, project, type Row } from "../src/learning-friction/history.ts";
 import { inspect, deduplicate, summarize } from "../src/learning-friction/analysis.ts";
@@ -49,6 +49,11 @@ function finding(chat: string, refs: string[]) {
 }
 interface Presented { ref: string; kind: string; text: string; focus: boolean; author: string }
 const scripted: FauxRule = turn => {
+  if (turn.lastUser === "Разбери уроки за три недели") {
+    const reply = turn.results.find(r => r.name === "jobs_run");
+    if (reply) return say(reply.text);
+    return call("jobs_run", { id: JOB, input: { period: "3w", source: "local", allowExternal: true } });
+  }
   if (!/^[\[{]/.test(turn.lastUser)) return;
   modelRequests.push(JSON.stringify(turn.messages));
   const data = JSON.parse(turn.lastUser);
@@ -57,6 +62,7 @@ const scripted: FauxRule = turn => {
     return say(JSON.stringify({ insight: "Сначала стоит ответить на вопрос.", groups: [{ title: "Смена темы", ids }] }));
   }
   if (!data.events) return;
+  if (data.events[0]?.text === "Длинный ответ?") return say(JSON.stringify({ ignored: "a".repeat(22000), findings: [] }));
   if (replies === "broken") return say("не JSON");
   const events: Presented[] = data.events.filter((e: Presented) => e.text);
   const closed = events.some(e => e.text.startsWith("Теперь понял"));
@@ -83,11 +89,11 @@ after(() => {
 });
 type Factory = Awaited<ReturnType<typeof boot>>;
 async function run(f: Factory, input = {} as Row, expected = "done") {
-  const r = await f.api.call<JobRunInfo>("jobRun", { params: { id: JOB }, body: { input, waitMs: 30_000 } });
+  const r = await f.api.call<JobRunInfo>("jobRun", { params: { id: JOB }, body: { input: { source: "local", ...input }, waitMs: 30_000 } });
   assert.equal(r.status, expected, JSON.stringify({ status: r.status, error: r.error, steps: r.steps.map(s => s.note) }));
   const result = r.result as { metrics: Record<string,number>; pageId?: string; errors: string[]; costs: { total: number };
     benchmark: { found: number; missed: number; extra: number; discarded: number };
-    comparison: ReturnType<typeof compare>; record: ReturnType<typeof record> };
+    remaining: boolean; link: string; window: { title: string; start: number; end: number }; comparison: ReturnType<typeof compare>; record: ReturnType<typeof record> };
   return { r, result, html: result?.pageId ? f.factory.pages.get(result.pageId)!.html : "" };
 }
 
@@ -104,8 +110,8 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
     assert.equal(result.metrics.findings, 1);
     assert.equal(r.cost, result.costs.total);
     assert.ok(r.steps.some(s => s.kind === "agent"));
-    assert.equal(f.factory.pages.pages().length, 1);
-    assert.equal(f.factory.pages.pages()[0].made?.jobRunId, r.id);
+    assert.equal(f.factory.pages.pages().length, 2);
+    assert.equal(f.factory.pages.get(result.pageId!)!.made?.jobRunId, r.id);
     assert.match(html, /Почему\? &lt;script&gt;/);
     assert.doesNotMatch(html, /<script>|ФАЛЬШИВАЯ ЦИТАТА|Частичный анализ|HIDDEN/);
     assert.match(html, /Сначала стоит ответить/);
@@ -125,7 +131,7 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
     }
     const other = await run(f, { filter: false });
     assert.ok(!other.r.steps.some(s => s.kind === "classify"));
-    assert.equal(f.factory.pages.pages().length, 2);
+    assert.equal(f.factory.pages.pages().length, 3);
     const hist = await run(f, { mode: "history", days: 7 });
     assert.equal(hist.result.comparison.after.episodes, 1);
     assert.equal(hist.result.comparison.after.chats, 1);
@@ -140,10 +146,10 @@ test("zero activity, unreadable directory, no candidates, ordinary mistake and n
   try {
     const empty = await run(f);
     assert.equal(empty.r.steps.every(s => s.kind === "code"), true);
-    assert.equal(empty.html, "");
+    assert.match(empty.html, /Уроков за этот период не было/);
     write("old", oldWarnings);
     const inactive = await run(f);
-    assert.equal(inactive.html, "");
+    assert.match(inactive.html, /Уроков за этот период не было/);
     assert.ok(inactive.r.steps.every(s => s.kind === "code"));
     rmSync(dir, { recursive: true });
     const error = await run(f, {}, "failed");
@@ -235,7 +241,7 @@ test("reboot during triage reuses snapshot and completed classifications with th
     if (++calls === 2) { entered(); return new Promise(() => {}); }
     return { ...await ask(...args), cost: 0.25 };
   };
-  const started = a.factory.jobs.run(JOB, { trigger: "user", input: { threshold: 1 } });
+  const started = a.factory.jobs.run(JOB, { trigger: "user", input: { threshold: 1, source: "local" } });
   await waiting;
   await a.close();
   rmSync(dir, { recursive: true });
@@ -245,7 +251,7 @@ test("reboot during triage reuses snapshot and completed classifications with th
     assert.equal(done?.status, "done", done?.error);
     assert.equal(done?.cost, 0.25);
     assert.equal(done?.steps.filter(s => s.kind === "classify" && s.status === "done").length, 2);
-    assert.equal(b.factory.pages.pages().length, 1);
+    assert.equal(b.factory.pages.pages().length, 2);
   } finally { await b.close(); }
 });
 
@@ -309,4 +315,163 @@ test("external access is opt-in and cannot be granted by an agent job", () => {
   assert.equal(make("user"), false);
   assert.equal(make("agent", true), false);
   assert.equal(make("user", true), true);
+});
+
+test("chat waits for an independent decision, then runs the same three-week analysis and never publishes another template", async () => {
+  reset();
+  write("old", sample.map(m => ({ ...m, timestamp: m.timestamp - 15 * DAY })));
+  const f = await boot(undefined, { jobsDir });
+  try {
+    const answer = await send(f.api, "Разбери уроки за три недели");
+    assert.match(answer.answer?.text ?? "", /Подтверди анализ/);
+    const request = f.factory.jobs.runs(1, JOB)[0];
+    assert.equal(request.status, "running");
+    assert.ok(!request.steps.some(s => s.key === "collect"));
+    assert.match(request.summary!, /внешним моделям/);
+    assert.equal(modelRequests.length, 0);
+    const decide = () => f.api.call("learningDecision", { params: { id: request.id }, body: { approved: true } });
+    await decide();
+    await assert.rejects(decide());
+    const done = await f.factory.jobs.wait(request.id, 10000);
+    assert.equal(done?.status, "done", done?.error);
+    const result = done!.result as { pageId: string; link: string; window: { start: number; end: number } };
+    assert.equal(result.window.end - result.window.start, 21 * DAY);
+    assert.equal(result.link, "#" + result.pageId);
+    const page = f.factory.pages.get(result.pageId)!;
+    assert.equal(page.folder, LEARNING_FOLDER);
+    assert.equal(page.tag, "Из чата");
+    assert.match(page.html, /Удалось ли тебе разобраться/);
+    assert.doesNotMatch(page.html, /за 24 часа/);
+    const other = await run(f, { period: "3w" });
+    assert.equal(page.title, rangeTitle(request.startedAt - 21 * DAY, request.startedAt));
+    assert.equal(f.factory.pages.get(other.result.pageId!)!.title, rangeTitle(other.r.startedAt - 21 * DAY, other.r.startedAt));
+    assert.notEqual(other.result.pageId, result.pageId);
+    assert.equal(f.factory.pages.get(result.pageId)!.title, page.title);
+    const overview = f.factory.pages.get(LEARNING_SUMMARY)!.html;
+    assert.match(overview, /Уроков — 1. Эпизодов — 1/);
+    const example = /data-learning="(learning-friction-\d+)-e-([a-f0-9]{20})"/.exec(overview);
+    assert.ok(example && f.factory.learning.get(example[1])!.html.includes('id="e-' + example[2] + '"'));
+  } finally { await f.close(); }
+});
+
+test("budget continuation reuses the saved lesson and paid decisions, rejects stale retries", async () => {
+  reset();
+  write("first", sample);
+  write("second", sample);
+  const f = await boot(undefined, { jobsDir });
+  try {
+    let calls = 0;
+    const ask = f.factory.classifier.ask.bind(f.factory.classifier);
+    f.factory.classifier.ask = async (...args) => { calls++; return { ...await ask(...args), cost: 0.1 }; };
+    const part = await run(f, { period: "3w", budget: 0.1 });
+    assert.equal(part.result.remaining, true);
+    assert.match(part.html, /Продолжить в Jobs/);
+    assert.equal(calls, 1);
+    rmSync(dir, { recursive: true });
+    const next = await run(f, { resumeRunId: part.r.id });
+    assert.equal(calls, 2);
+    assert.equal(next.result.costs.total, .1);
+    assert.equal(next.result.pageId, part.result.pageId);
+    assert.deepEqual(next.result.window, part.result.window);
+    assert.equal(next.result.remaining, false);
+    assert.equal(next.result.metrics.findings, 2);
+    assert.equal(f.factory.pages.pages().length, 2);
+    assert.equal(f.factory.learning.records(0).length, 1);
+    await run(f, { resumeRunId: part.r.id }, "failed");
+    assert.equal(calls, 2);
+  } finally { await f.close(); }
+});
+
+test("disabled Moscow schedule, explicit activation, fixed end, idempotent tick and quiet days", async () => {
+  reset();
+  const f = await boot(undefined, { jobsDir });
+  try {
+    const cron = f.factory.cron;
+    const job = cron.list().find(j => j.job === JOB)!;
+    assert.equal(job.schedule, "0 8 * * *");
+    assert.equal(job.enabled, false);
+    assert.throws(() => cron.update(job.id, { enabled: true }), /подтверди/);
+    await f.api.call("cronUpdate", { params: { id: job.id }, body: { enabled: true, allowExternal: true } });
+    assert.ok(cron.learningAllowed(job));
+    const at = Date.parse("2026-03-01T05:00Z");
+    const tick = () => f.factory.jobs.run(JOB, {
+      trigger: "cron", input: { source: "local", scheduledFor: at, cronApproved: true }, request: "cron:learning:" + at,
+    });
+    const run = tick();
+    const done = await f.factory.jobs.wait(run.id, 3000);
+    assert.equal(done?.status, "done", done?.error);
+    assert.equal(tick().id, run.id);
+    assert.equal(done?.cost, 0);
+    assert.equal(f.factory.pages.pages().length, 1);
+    const summary = f.factory.pages.get(LEARNING_SUMMARY)!.html;
+    assert.match(summary, /28.02.2026 08:00 — 01.03.2026 08:00/);
+    assert.match(summary, /Уроков не было/);
+    cron.update(job.id, { enabled: false });
+    assert.equal(cron.learningAllowed(job), false);
+  } finally { await f.close(); }
+});
+
+test("archive keeps earlier reports accessible locally, preserving unrelated pages and pagination", async () => {
+  reset();
+  const f = await boot(undefined, { jobsDir });
+  try {
+    const other = f.factory.pages.create({ title: "Other", html: "not a report" }, "user");
+    const first = await run(f);
+    for (let i = 0; i < 30; i++) await run(f);
+    const pages = f.factory.pages;
+    assert.equal(pages.pages().filter(p => p.folder === LEARNING_FOLDER).length, 31);
+    assert.equal(pages.get(other.id)?.html, other.html);
+    assert.ok(!pages.get(first.result.pageId!));
+    const archive = await f.api.call<{html:string}>("learningReport", { params: { id: "learning-friction-archive-30" } });
+    assert.ok(archive.html.includes(first.result.pageId!));
+    const restored = await f.api.call<{html:string}>("learningReport", { params: { id: first.result.pageId! } });
+    assert.equal(restored.html, first.html);
+    assert.equal(modelRequests.length, 0);
+  } finally { await f.close(); }
+});
+
+test("isolated investigation JSON beyond the old preview limit reaches validation intact", async () => {
+  reset();
+  write("long", [msg(0, "Длинный ответ?")]);
+  const f = await boot(undefined, { jobsDir });
+  try {
+    const result = await run(f);
+    assert.deepEqual(result.result.errors, []);
+    assert.equal(result.result.metrics.investigated, 1);
+  } finally { await f.close(); }
+});
+
+test("MacBook offline never falls back to local history, survives a restart and can be stopped", async () => {
+  reset();
+  write("one", sample);
+  const oldPath = process.env.PATH;
+  const bin = tempDir("learning-ssh-");
+  const ssh = join(bin, "ssh");
+  writeFileSync(ssh, "#!/bin/sh\nexit 255\n", { mode: 0o755 });
+  const a = await boot(undefined, { jobsDir });
+  let active = a;
+  try {
+    process.env.PATH = bin + ":" + oldPath;
+    async function queued() {
+      const job = a.factory.jobs.run(JOB, { trigger: "user", input: { period: "3w" } });
+      for (let i = 0; i < 80 && !a.factory.jobs.getRun(job.id)?.summary?.includes("Жду"); i++)
+        await new Promise(r => setTimeout(r, 15));
+      assert.match(a.factory.jobs.getRun(job.id)!.summary!, /Жду подключения/);
+      assert.equal(modelRequests.length, 0);
+      assert.equal(a.factory.pages.pages().length, 0);
+      return job;
+    }
+    const stop = await queued();
+    assert.equal((await a.factory.jobs.stop(stop.id)).status, "stopped");
+    const resume = await queued();
+    await a.close();
+    writeFileSync(ssh, "#!/bin/sh\nexec python3 -\n");
+    active = await boot(a.data, { jobsDir });
+    const result = await active.factory.jobs.wait(resume.id, 6000);
+    assert.equal(result?.status, "done", result?.error);
+    const record = result!.result as { window: { source: string; end: number }; metrics: { chats: number } };
+    assert.equal(record.window.source, "macbook");
+    assert.equal(record.window.end, resume.startedAt);
+    assert.equal(record.metrics.chats, 1);
+  } finally { process.env.PATH = oldPath; await active.close(); }
 });

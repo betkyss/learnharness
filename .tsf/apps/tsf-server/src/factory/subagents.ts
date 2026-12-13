@@ -479,7 +479,7 @@ export class SubagentService {
     if (!row || (row.status !== "running" && !force)) return;
     this.db
       .prepare("UPDATE subagents SET status = ?, stop_reason = COALESCE(?, stop_reason), result = ?, ended_at = ? WHERE id = ?")
-      .run(status, reason ?? null, clip(result, 20_000), Date.now(), id);
+      .run(status, reason ?? null, (JSON.parse(row.spec) as Spec).isolated ? result : clip(result, 20_000), Date.now(), id);
     // Traces take in the last commits on the next tick: let them land so the spend read below is final.
     for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
     const live = this.live.get(id);

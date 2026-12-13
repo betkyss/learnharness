@@ -56,14 +56,14 @@ export interface Snapshot {
   files: number;
 }
 
-export function project(raw: unknown, end: number, errors: string[] = []): Lesson {
+export function project(raw: unknown, end: number, errors: string[] = [], start = end - DAY): Lesson {
   const c = row(raw);
   if (!str(c.id) || !Array.isArray(c.messages) || (c.sideChats !== undefined && !Array.isArray(c.sideChats)) ||
       (c.version !== undefined && ![1, 2].includes(Number(c.version)))) throw new Error("Неизвестный формат истории");
   const chat = str(c.id);
   const title = str(c.title);
   const events: Event[] = [];
-  const start = end - DAY;
+
   const issue = (what: string, at?: number) => {
     // Undated and unreadable records can still hide activity in the window.
     if (at !== undefined && (at <= start || at > end)) return;
@@ -232,7 +232,7 @@ export function project(raw: unknown, end: number, errors: string[] = []): Lesso
   return { id: chat, title: sensitive(title) ? "" : title, kind: c.kind === "practice" ? "practice" : "teach", events };
 }
 
-export async function collect(root: string, end: number): Promise<Snapshot> {
+export async function collect(root: string, end: number, start = end - DAY): Promise<Snapshot> {
   const dir = join(process.env.LH_DATA_DIR ? resolve(process.env.LH_DATA_DIR) : join(root, "data"), "chats");
   let files;
   try { files = await readdir(dir, { withFileTypes: true }); }
@@ -243,7 +243,7 @@ export async function collect(root: string, end: number): Promise<Snapshot> {
     snapshot.files++;
     try {
       if (!file.isFile()) throw new Error();
-      const lesson = project(JSON.parse(await readFile(join(dir, file.name), "utf8")), end, snapshot.errors);
+      const lesson = project(JSON.parse(await readFile(join(dir, file.name), "utf8")), end, snapshot.errors, start);
       if (lesson.id + ".json" !== file.name) throw new Error();
       if (lesson.events.some(e => e.active)) snapshot.lessons.push(lesson);
     } catch { snapshot.errors.push(hash(file.name) + " — ошибка чтения или формата чата"); }

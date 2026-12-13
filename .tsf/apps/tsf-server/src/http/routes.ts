@@ -194,7 +194,7 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
         prompt: str(b, "prompt", 20_000) ?? "",
         job: str(b, "job", 48) || undefined,
         enabled: b.enabled === undefined ? undefined : b.enabled === true,
-      });
+      }, b.allowExternal === true);
       res.status(201).json(job);
     },
     cronUpdate: (req, res) => {
@@ -206,7 +206,7 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
           prompt: str(b, "prompt", 20_000),
           job: str(b, "job", 48),
           enabled: b.enabled === undefined ? undefined : b.enabled === true,
-        }),
+        }, b.allowExternal === true),
       );
     },
     cronDelete: (req, res) => {
@@ -476,6 +476,17 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       const run = factory.jobs.getRun(Number(req.params.id));
       if (!run) throw notFound(`No job run ${req.params.id}`);
       res.json(run);
+    },
+    learningDecision: (req, res) => {
+      const approved = body(req).approved;
+      if (typeof approved !== "boolean" || !factory.learning.decide(Number(req.params.id), approved))
+        throw invalid("Запрос уже закрыт или не найден.");
+      res.json({ ok: true });
+    },
+    learningReport: (req, res) => {
+      const report = factory.learning.get(param(req.params.id));
+      if (!report) throw notFound("Отчёт не найден.");
+      res.json(report);
     },
     jobRunStop: async (req, res) => res.json(await factory.jobs.stop(Number(req.params.id))),
 

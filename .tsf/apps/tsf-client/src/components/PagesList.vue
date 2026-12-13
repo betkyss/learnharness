@@ -2,7 +2,7 @@
 // The left side: the list. Folders and pages as a file tree. Click a folder to open or close it, a page to show it in the
 // center. Double-click to rename. Drag onto a folder to move into it, or onto the head to move to the top of the list.
 import { computed, nextTick, ref, watch } from "vue";
-import { ago, type PageMeta } from "@tsf/shared";
+import { ago, LEARNING_FOLDER, type PageMeta } from "@tsf/shared";
 import { ChevronRight, FileText, Folder, FolderOpen, X } from "@lucide/vue";
 import NavItems from "./NavItems.vue";
 import BarPulse from "./BarPulse.vue";
@@ -145,6 +145,7 @@ async function drop(folder: string | null) {
         class="tree-row"
         :class="{
           rich: !!(row.page?.headline || row.page?.tag),
+          learning: row.page?.folder === LEARNING_FOLDER,
           on: row.kind === 'page' && row.id === ui.activePage,
           updated: row.kind === 'page' && ui.updated.includes(row.id),
           drop: row.kind === 'folder' && target === row.id,
@@ -174,6 +175,10 @@ async function drop(folder: string | null) {
           @blur="finish(row)"
           @click.stop
         />
+        <span v-else-if="row.page?.folder === LEARNING_FOLDER" class="rich-body">
+          <span class="name"><span v-for="(part, n) in row.title.split(' — ')" :key="n">{{ n ? ' — ' : '' }}{{ part }}</span></span>
+          <span v-if="row.page.tag" class="headline">{{ row.page.tag }}. {{ row.page.headline }}</span>
+        </span>
         <span v-else-if="row.page?.headline || row.page?.tag" class="rich-body">
           <span class="rich-top">
             <span class="name">{{ row.title }}</span>
@@ -190,3 +195,9 @@ async function drop(folder: string | null) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.tree-row.learning { height: auto; min-height: 36px; padding-block: 8px; align-items: flex-start }
+.tree-row.learning .name { white-space: normal; font-variant-numeric: tabular-nums; color: var(--text); line-height: 1.4 }
+.tree-row.learning .name span { display: inline-block; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap }
+</style>

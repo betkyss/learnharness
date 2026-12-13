@@ -54,6 +54,14 @@
       "prompt": "",
       "job": "upstream-sync",
       "enabled": true
+    },
+    {
+      "id": "analyze-learning-friction",
+      "name": "Качество обучения LearnHarness",
+      "schedule": "0 8 * * *",
+      "prompt": "",
+      "job": "analyze-learning-friction",
+      "enabled": false
     }
   ],
   "showCronRuns": false,

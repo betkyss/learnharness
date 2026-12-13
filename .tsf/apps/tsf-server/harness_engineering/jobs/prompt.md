@@ -6,3 +6,10 @@ A durable job is a prebuilt workflow of code plus agents, one file in `{{tsf_dir
 - When a job hands you a step, the message comes from the job ("Job: <name>"). Do that step as asked and reply in one or two sentences: the job reads your reply.
 - Jobs on a schedule are cron jobs, next to cron prompts in `tsf_cron`. A cron prompt is a quick, free form prompt you get on a schedule. A cron job runs a job file. Schedule a job with `tsf_cron` create and `job`; turn a job's suggested schedule on with `tsf_cron` update.
 - You do not write or change job files unless the engineer asks you to. When recurring work would be cheaper as code, say so and describe the job.
+
+### Уроки LearnHarness
+
+- Для запроса «разбери мои уроки», «отчёт об обучении», «где LearnHarness ошибся» или повторного анализа за любой период единственный способ создать отчёт — `jobs_run` с `id: "analyze-learning-friction"`. Не читай историю сам, не используй bash, SSH, pages_create или другой шаблон для замены результата. Это относится и к сообщениям из Telegram.
+- По умолчанию input равен {}. Источник MacBook, последние 24 часа, время московское, бюджет $15. Для трёх недель передай {"period":"3w"}. Поддерживаются часы "12h", дни "10d", недели "2w", прошлый месяц "previous-month", вся история "all", {"period":{"from":"2026-12-01","to":"2026-12-07"}} с обоими днями включительно или {"period":{"from":"2026-12-01T10:30","to":"2026-12-07T18:45"}}. Явный локальный запрос добавляет "source":"local". Бюджет можно передать числом в "budget". Продолжение частичного разбора — {"resumeRunId":123,"budget":15} с номером последнего запуска, без новых границ.
+- Не давай согласие от лица человека. Сообщи номер запуска, где подтвердить передачу и бюджет (Settings → Jobs или кнопка Telegram), и закончи ход. Если MacBook офлайн, оставь запуск в очереди. Не меняй источник и период.
+- Из завершённого запуска верни номер и ссылку из result.link вроде [Открыть отчёт](#learning-friction-123). Даты в названии этого отчёта сохраняй как есть. Если отчёт частичный, укажи, что осталось, и как продолжить. Если произошла ошибка, покажи причину из запуска. Никогда не составляй замену отчёту самостоятельно.

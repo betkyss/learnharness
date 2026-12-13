@@ -209,6 +209,24 @@ const MIGRATIONS = [
    );
    CREATE INDEX telegram_gate_message_request ON telegram_gate_messages (chat_id, ticket_id, gate_key);`,
   `ALTER TABLE tickets ADD COLUMN local_commit TEXT;`,
+  `CREATE TABLE learning_consents (
+     run_id INTEGER PRIMARY KEY REFERENCES job_runs(id),
+     description TEXT NOT NULL,
+     approved INTEGER
+   );
+   CREATE TABLE learning_reports (
+     id INTEGER PRIMARY KEY REFERENCES job_runs(id),
+     run_id INTEGER NOT NULL REFERENCES job_runs(id),
+     title TEXT NOT NULL,
+     source TEXT NOT NULL,
+     trigger TEXT NOT NULL,
+     end INTEGER NOT NULL,
+     html TEXT,
+     record TEXT NOT NULL,
+     remaining INTEGER NOT NULL
+   );
+   CREATE INDEX learning_period ON learning_reports(end);
+   CREATE TABLE learning_schedules (id TEXT PRIMARY KEY, schedule TEXT NOT NULL, since INTEGER NOT NULL);`,
 ];
 
 export function openDb(path: string): DatabaseSync {

@@ -1,3 +1,4 @@
+import type { LearningStore } from "../learning-friction/store.ts";
 // What extensions, tools and routes share. Built once in factory.ts. The agent is late-bound: extensions are created
 // before the harness opens, and their tools reach the agent service only when they run.
 import type { Extension } from "@earendil-works/pi-durable";
@@ -49,6 +50,7 @@ export interface FactoryDeps {
   subagents: SubagentService;
   /** Durable jobs: code plus agents, one file each in jobs/. */
   jobs: JobService;
+  learning: LearningStore;
   /** What the engineer wants more or less of, loaded into the agent's context. */
   preferences: PreferenceService;
   /** One-line summaries of the agent's tool calls. */

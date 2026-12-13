@@ -1,3 +1,4 @@
+import { LEARNING_SUMMARY, sourceName, type JobTrigger, type LearningSource } from "@tsf/shared";
 import { readFileSync } from "node:fs";
 import { areas, impactLevels, type Finding, type Problem } from "./analysis.ts";
 import { VERSION } from "./config.ts";
@@ -56,9 +57,12 @@ function overview(data: ReportData, episodes: ReturnType<typeof ranked>) {
   const count = episodes.length;
   const first = episodes[0]?.f;
   const partial = data.errors.length > 0;
-  const top = `<header><div class="spread small muted"><span>${data.benchmark ? "Синтетические примеры для проверки качества" : "Качество обучения за 24 часа"}</span>
+  const top = `<header><div class="spread small muted"><span>${data.benchmark ? "Синтетические примеры для проверки качества" : data.window ? esc(data.window.title) + " МСК" : "Качество обучения"}</span>
     <span class="badge ${partial ? "warn" : "ok"}">${partial ? "Частичный анализ" : "Анализ завершён"}</span></div>`;
-  if (!first) return top + `<h1>${partial ? "Данных недостаточно для полного разбора" : "Подтверждённых проблем в обработанных данных нет"}</h1></header>`;
+  const origin = data.window && !data.benchmark
+    ? `<p class="small muted">${sourceName(data.window.source)}. Проверено файлов — ${data.snapshot.files}. Уроков за период — ${data.metrics.chats}.</p>` : "";
+  if (!data.metrics.chats) return top + origin + "<h1>Уроков за этот период не было</h1><p>Стоимость $0.</p></header>";
+  if (!first) return top + origin + `<h1>${partial ? "Данных недостаточно для полного разбора" : "Подтверждённых проблем в обработанных данных нет"}</h1></header>`;
   const totals = new Map<Outcome, number>();
   for (const { f } of episodes) totals.set(f.outcome, (totals.get(f.outcome) ?? 0) + 1);
   const title = count === 1 || first.impact === "критическое" ? short(first.title, 140)
@@ -68,7 +72,7 @@ function overview(data: ReportData, episodes: ReturnType<typeof ranked>) {
   const keys = order.filter(k => totals.has(k));
   // Native radio controls work with keyboard, touch and the sandbox, without a script or an agent call.
   const rules = keys.map(k => `.friction:has(#only-${k}:checked) .episode:not([data-outcome="${k}"]){display:none}`).join("\n");
-  return `${top}<h1>${prose(title)}</h1>
+  return `${top}${origin}<h1>${prose(title)}</h1>
     ${/^недостаточно данных/i.test(advice) ? "" : `<p class="lead"><b>${helped ? "Что помогло" : "Что изменить"}</b> — ${prose(short(advice, 220))}</p>`}</header>
     <style>${rules}</style>
     <div class="filters" role="radiogroup" aria-labelledby="outcome-title" data-rate="Исходы учебных эпизодов">
@@ -140,12 +144,15 @@ function diagnostics({ metrics: m, costs, cfg, errors }: ReportData) {
     <dt>Анализатор ${VERSION}</dt><dd>${cfg.filter ? "Пробный порог " + cfg.threshold : "Фильтр отключён"}. Обменов на секцию до ${cfg.sectionSize}, перекрытие ${cfg.overlap}.</dd></dl></details>`;
 }
 
-export function render(data: ReportData) {
+export function render(data: ReportData, limit = maxHtml) {
   const { groups, snapshot, insight, comparisons, metrics } = data;
   const episodes = ranked(groups);
   const lessons = new Map(snapshot.lessons.map(l => [l.id, l.title]));
   const maxQuestions = episodes.reduce((max, { f }) => Math.max(max, f.clarifications.length), 0);
-  const start = `<style>${css}</style><div class="friction" lang="ru">${overview(data, episodes)}
+  const start = `<style>${css}</style><div class="friction" lang="ru">
+    ${data.root ? link(LEARNING_SUMMARY, "К сводке и архиву") : ""}
+    ${overview(data, episodes)}
+    ${data.continueRun ? `<p class="warn">Бюджет исчерпан. ${link("run-" + data.continueRun, "Продолжить в Jobs без повторного анализа готовых частей")}</p>` : ""}
     ${episodes.length ? '<section class="episodes"><div class="spread"><h2>Разбор эпизодов</h2><span class="small muted">Твои уточнения</span></div>' : ""}`;
   const coverage = metrics.selected ? `Полностью разобрано ${metrics.investigated} из ${metrics.selected} отобранных секций.`
     : "Для подробного разбора секции не отобраны.";
@@ -157,12 +164,14 @@ export function render(data: ReportData) {
     ...comparisons.map(period),
   ];
   // Reserve space for the analysis of each episode before filling in complete quotes, in priority order.
-  const warning = '<p class="warn">Часть материалов не поместилась на странице. Полные разборы и цитаты сохранены в шагах задания TSF.</p>';
+  const warning = data.root
+    ? `<p class="warn">На странице показана часть материалов. ${link("learning-friction-" + data.root, "Открыть все разборы и цитаты")}</p>`
+    : '<p class="warn">Часть материалов не поместилась на странице. Полные разборы и цитаты сохранены в шагах задания TSF.</p>';
   const omitted = '<p class="warn">Цитаты к этому эпизоду остались в шагах задания TSF.</p>';
   const closing = "</footer></div>";
   const missing = (key: Outcome, n: number) => `<p class="episode warn" data-outcome="${key}">${results[key][0]}. За пределами страницы осталось эпизодов — ${n}.</p>`;
   const reserve = order.reduce((sum, k) => sum + missing(k, episodes.length).length, 0);
-  let left = maxHtml - start.length - end.length - closing.length - warning.length - reserve;
+  let left = limit - start.length - end.length - closing.length - warning.length - reserve;
   let truncated = false;
   const rows: { html: string; f: Finding }[] = [];
   const skipped = new Map<Outcome, number>();
@@ -191,4 +200,51 @@ export function render(data: ReportData) {
     row.html = row.html.replace(omitted, () => quotes);
   }
   return start + (truncated ? warning : "") + rows.map(row => row.html).join("") + notices + end + footer.join("") + closing;
+}
+
+export interface ReportItem {
+  id: number;
+  runId: number;
+  title: string;
+  source: LearningSource;
+  trigger: JobTrigger;
+  empty: number;
+  partial: number;
+  episodes: number;
+}
+
+const link = (id: string, label: string) => `<button type="button" class="report-link" data-learning="${esc(id)}">${esc(label)}</button>`;
+
+export function renderIndex(items: ReportItem[], offset: number, more: boolean) {
+  const title = offset ? "Архив отчётов" : "Последние отчёты";
+  return `<style>${css}</style><div class="friction" lang="ru">
+    ${offset ? link(LEARNING_SUMMARY, "К сводке") : ""}
+    <h2>${title}</h2><p class="small muted">Время московское</p>
+    ${items.map(item => `<div class="coverage">
+      ${item.empty ? esc(item.title) : link("learning-friction-" + item.id, item.title)}
+      <div class="small muted">${sourceName(item.source)}. ${{ cron: "По расписанию", user: "Вручную", agent: "Из чата" }[item.trigger]}.
+      ${item.empty ? "Уроков не было" : (item.partial ? "Частичный анализ. " : "") + "Эпизодов — " + item.episodes}.
+      ${link("run-" + item.runId, "Запуск №" + item.runId)}</div></div>`).join("")}
+    ${offset > 30 ? link("learning-friction-archive-" + (offset - 30), "Более новые") : ""}
+    ${more ? link("learning-friction-archive-" + (offset + items.length), "Открыть более ранние отчёты") : ""}
+  </div>`;
+}
+
+export function renderSummary(comparisons: Comparison[], missed: string[], index: string) {
+  return `<div data-learning-summary class="friction" lang="ru"><h1>Что изменилось в уроках LearnHarness</h1>
+    ${missed.length ? `<details class="warn" open><summary>Пропущено запусков — ${missed.length}</summary>
+      <p>Запусти нужный период вручную в Jobs. Время московское.</p>${list(missed.map(esc))}</details>` : ""}
+    ${comparisons.map(({ days, after, before }) => {
+      const keys = order.filter(k => after.outcomes[k] || before.outcomes[k]);
+      const max = Math.max(1, ...keys.map(k => after.outcomes[k] ?? 0));
+      return `<section class="filters" data-rate="Динамика за ${days} дней">
+        <h2>За последние ${days} дней</h2>
+        <p>Уроков — ${after.chats}. Эпизодов — ${after.episodes}. Охват периода — ${percent(after.covered)}.</p>
+        ${after.incomplete ? `<p class="warn">Частичных отчётов — ${after.incomplete}</p>` : ""}
+        ${keys.length ? `<p class="small muted">Число эпизодов. Справа указано, сколько было за предыдущие ${days} дней и сколько сейчас.</p>` : ""}
+        ${keys.map(k => `<div class="result" style="--tone:var(--${results[k][1]});grid-template-columns: minmax(0,1.8fr) minmax(0,1fr) auto">
+          <span>${chartLabel(k)}${after.examples[k] ? '<br>' + link("learning-friction-" + after.examples[k].report + "-e-" + after.examples[k].id, "Открыть пример") : ""}</span>${bar(after.outcomes[k] ?? 0, max)}
+          <b>${before.chats ? before.outcomes[k] ?? 0 : "—"} → ${after.chats ? after.outcomes[k] ?? 0 : "—"}</b></div>`).join("")}
+        <p class="small muted">Охват предыдущего периода — ${percent(before.covered)}. Прочерк означает, что нет данных об уроках.</p></section>`;
+    }).join("")}</div>${index}`;
 }

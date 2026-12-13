@@ -1,8 +1,8 @@
-import { isGrade, type Grade } from "@tsf/shared";
+import { LEARNING_BUDGET, LEARNING_JOB, isGrade, type Grade } from "@tsf/shared";
 
 export const VERSION = "1.0.0";
 export const DAY = 86_400_000;
-export const JOB = "analyze-learning-friction";
+export const JOB = LEARNING_JOB;
 
 export interface Options {
   sectionSize: number;
@@ -20,7 +20,7 @@ export interface Options {
 
 export const defaults: Options = {
   sectionSize: 6, overlap: 1, context: 2, threshold: 0.3, highConfidence: 90,
-  model: "S", maxSpend: 5, maxMinutes: 10, budget: 15, parallel: 2, filter: true,
+  model: "S", maxSpend: 5, maxMinutes: 10, budget: LEARNING_BUDGET, parallel: 2, filter: true,
 };
 
 export function options(input: Record<string, unknown>): Options {

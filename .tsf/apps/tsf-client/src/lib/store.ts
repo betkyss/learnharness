@@ -2,6 +2,7 @@
 // Every action goes through the same HTTP API the CLI and the agent's tools use.
 import { reactive, shallowRef, watch } from "vue";
 import {
+  LEARNING_SUMMARY,
   AgentModel,
   TsfClient,
   TsfError,
@@ -260,6 +261,34 @@ export function pagesInOrder(state: FactoryState | null): string[] {
   return walk(null);
 }
 
+export const learningDetail = shallowRef<Pick<Page, "title" | "html" | "id">>();
+export async function openLearning(id: string, full = false) {
+  if (/^run-\d+$/.test(id)) return openJobRun(Number(id.slice(4)));
+  const episode = /^(learning-friction-\d+)-e-([a-f0-9]{20})$/.exec(id);
+  if (episode) { id = episode[1]; full = true; }
+  if (!/^learning-friction-(?:summary|(?:archive-)?\d+)$/.test(id)) return;
+  ui.settings.open = false;
+  if (id === LEARNING_SUMMARY || (!full && factory.value?.pages.some(p => p.id === id))) {
+    openPage(id);
+    return;
+  }
+  const detail = await attempt(() => api.call<Pick<Page, "title" | "html" | "id">>("learningReport", { params: { id } }));
+  if (detail) {
+    openPage(LEARNING_SUMMARY);
+    if (episode) {
+      const target = 'id="e-' + episode[2] + '"';
+      detail.html = detail.html.replace(target, target + ' open data-current-episode');
+    }
+    learningDetail.value = detail;
+  }
+}
+function linkedReport() {
+  if (!location.hash.startsWith("#learning-friction-")) return;
+  void openLearning(location.hash.slice(1));
+  history.replaceState(null, "", location.pathname + location.search);
+}
+window.addEventListener("hashchange", linkedReport);
+
 async function syncPages(state: FactoryState) {
   const ids = new Set(state.pages.map((p) => p.id));
   for (const id of [...pages.keys()]) if (!ids.has(id)) pages.delete(id);
@@ -272,6 +301,7 @@ async function syncPages(state: FactoryState) {
     const page = await attempt(() => api.call<Page>("pageGet", { params: { id: meta.id } }));
     if (page) pages.set(page.id, page);
   }
+  linkedReport();
   // Nothing opens on its own: the center starts on its empty state. A deleted open page hands over to the first one.
   if (ui.activePage && !ids.has(ui.activePage)) ui.activePage = pagesInOrder(state)[0] ?? null;
 }
@@ -354,6 +384,7 @@ export function openTicket(id: string) {
 
 /** Show a page in the center, with its folders open in the list. */
 export function openPage(id: string) {
+  learningDetail.value = undefined;
   ui.viewMode = "pages";
   ui.activePage = id;
   ui.layout.page = true;
@@ -509,8 +540,8 @@ export const setTool = (name: string, enabled: boolean) => attempt(() => api.cal
 export const setExtension = (name: string, enabled: boolean) =>
   attempt(() => api.call("extensionSet", { params: { name }, body: { enabled } }));
 
-export const createCron = (job: Omit<CronJob, "id" | "prompt"> & { id?: string; prompt?: string }) => attempt(() => api.call<CronJob>("cronCreate", { body: job }));
-export const updateCron = (id: string, change: Partial<CronJob>) => attempt(() => api.call<CronJob>("cronUpdate", { params: { id }, body: change }));
+export const createCron = (job: Omit<CronJob, "id" | "prompt"> & { id?: string; prompt?: string; allowExternal?: boolean }) => attempt(() => api.call<CronJob>("cronCreate", { body: job }));
+export const updateCron = (id: string, change: Partial<CronJob> & { allowExternal?: boolean }) => attempt(() => api.call<CronJob>("cronUpdate", { params: { id }, body: change }));
 export const deleteCron = (id: string) => attempt(() => api.call("cronDelete", { params: { id } }));
 export const runCron = (id: string) => attempt(() => api.call("cronRun", { params: { id } }));
 
@@ -540,6 +571,8 @@ export const stopSubagent = (id: string) => attempt(() => api.call<SubagentInfo>
 export const getSubagent = (id: string) => attempt(() => api.call<SubagentInfo & { budget: string; items: TranscriptItem[] }>("subagentGet", { params: { id } }));
 
 export const runJob = (id: string, input?: Record<string, unknown>) => attempt(() => api.call<JobRunInfo>("jobRun", { params: { id }, body: { input, requestId: newRequestId() } }));
+export const getJobRun = (id: number) => attempt(() => api.call<JobRunInfo>("jobRunGet", { params: { id } }));
+export const learningDecision = (id: number, approved: boolean) => attempt(() => api.call("learningDecision", { params: { id }, body: { approved } }));
 export const stopJobRun = (id: number) => attempt(() => api.call<JobRunInfo>("jobRunStop", { params: { id } }));
 export const getJobRuns = (job?: string, limit = 30) => attempt(() => api.call<JobRunInfo[]>("jobRuns", { query: { job, limit } }));
 

@@ -71,3 +71,8 @@
   .friction .reading details { padding-left: 9px }
   .friction .filters .spread { font-size: .82em }
 }
+.friction .report-link {
+  padding: 4px 0; border: 0; color: var(--accent); background: transparent;
+  cursor: pointer; font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px
+}
+.friction .report-link + .report-link { margin-left: 12px }

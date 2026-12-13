@@ -1,3 +1,5 @@
+import { LearningStore } from "../learning-friction/store.ts";
+import { LEARNING_JOB } from "@tsf/shared";
 // openFactory: everything the server runs, opened in order. Settings, tsf.sqlite (pages, cron runs, traces, subagents,
 // job runs, preferences, tool summaries), the model catalog, the classifier model, the extensions, the durable harness
 // and its root conversation (the factory agent), the trace projector, subagents and jobs picking up where they were,
@@ -55,6 +57,7 @@ export async function openFactory(
   const db = openDb(join(dataDir, "tsf.sqlite"));
   const settings = new SettingsStore(config.paths.settingsFile, log);
   const pages = new PageStore(db, bus);
+  const learning = new LearningStore(db, pages);
   const components = new ComponentStore(db, join(config.harnessDir, "pages", "components"), bus);
   const tickets = new TicketStore(db, bus);
   const commands = new CommandService(config, tickets, () => deps.agent());
@@ -183,6 +186,7 @@ export async function openFactory(
       return next;
     },
     pages,
+    learning,
     components,
     tickets,
     commands,
@@ -239,6 +243,11 @@ export async function openFactory(
   durable.harness.resume();
   commands.recover();
   jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
+  telegram.onLearningDecision = (id, approved) => learning.decide(id, approved);
+  if (options.cron !== false && settings.get().cron.some(c => c.enabled && c.job === LEARNING_JOB)) {
+    try { learning.refresh(); }
+    catch (error) { log.warn("learning.summary_failed", { error: String(error) }); }
+  }
   jobs.resume();
   jobs.watch();
 
@@ -273,7 +282,12 @@ export async function openFactory(
   if (options.cron !== false)
     cron.start(
       (job, at, requestId) => agent!.sendCron(job, at, requestId),
-      (job, requestId) => ({ runId: jobs.run(job.job!, { trigger: "cron", request: requestId }).id }),
+      (job, requestId, at) => {
+        if (job.job !== LEARNING_JOB) return { runId: jobs.run(job.job!, { trigger: "cron", request: requestId }).id };
+        if (requestId.includes(":manual:")) return { runId: jobs.run(LEARNING_JOB, { trigger: "user", request: requestId }).id };
+        if (!cron.learningAllowed(job)) throw new Error("Сначала подтверди расписание анализа в Cron.");
+        return { runId: jobs.run(LEARNING_JOB, { trigger: "cron", request: requestId, input: { scheduledFor: at, cronApproved: true } }).id };
+      },
     );
 
   function state(): FactoryState {
@@ -333,7 +347,7 @@ export async function openFactory(
       cron: cron.list(),
       subagents: subagents.list(),
       jobs: jobs.list(),
-      jobRuns: jobs.runs(),
+      jobRuns: jobs.visibleRuns(),
       preferences: preferences.list(),
       preferencesLoaded: preferences.loaded(),
       classifier: { backend: classifier.backend, model: classifier.model },

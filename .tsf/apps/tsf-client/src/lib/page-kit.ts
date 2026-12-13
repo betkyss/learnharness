@@ -248,6 +248,11 @@ function kitRuntime(pageId: string) {
     );
   });
   document.addEventListener("click", (event) => {
+    const report = (event.target as Element).closest("[data-learning]");
+    if (report && event.isTrusted && pageId.startsWith("learning-friction-")) {
+      parent.postMessage({ tsf: "learning", text: report.getAttribute("data-learning") }, "*");
+      return;
+    }
     const target = (event.target as Element).closest("[data-send]");
     if (!target) return;
     event.preventDefault();
@@ -267,6 +272,11 @@ function kitRuntime(pageId: string) {
   drawTimes();
   drawRatings();
   setInterval(drawTimes, 30_000);
+  const current = document.querySelector<HTMLElement>("[data-current-episode]");
+  if (current && pageId.startsWith("learning-friction-")) {
+    current.querySelector("details.evidence")?.setAttribute("open", "");
+    requestAnimationFrame(() => current.scrollIntoView({ block: "start" }));
+  }
   parent.postMessage({ tsf: "ready", page: pageId }, "*");
   let width = document.documentElement.clientWidth;
   let pending: ReturnType<typeof setTimeout> | undefined;

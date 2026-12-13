@@ -137,7 +137,7 @@ export class JobService {
   // ---------------------------------------------------------------- runs
 
   private runInfo(row: RunRow): JobRunInfo {
-    const steps = (this.db.prepare("SELECT * FROM job_steps WHERE run_id = ? ORDER BY started_at, key").all(row.id) as unknown as StepRow[]).map(
+    const steps = (this.db.prepare("SELECT key, kind, status, started_at, ended_at, note, cost, subagent_id FROM job_steps WHERE run_id = ? ORDER BY started_at, key").all(row.id) as unknown as StepRow[]).map(
       (s): JobStep => ({
         key: s.key,
         kind: s.kind,
@@ -173,6 +173,14 @@ export class JobService {
         : this.db.prepare("SELECT * FROM job_runs ORDER BY id DESC LIMIT ?").all(limit)
     ) as unknown as RunRow[];
     return items.map((r) => this.runInfo(r));
+  }
+
+  /** Keep pending human decisions and offline runs visible even after other cron jobs finish. */
+  visibleRuns(): JobRunInfo[] {
+    const latest = this.runs();
+    const pending = this.db.prepare("SELECT * FROM job_runs WHERE status = 'running' AND id < ? ORDER BY id DESC")
+      .all(latest.at(-1)?.id ?? 0) as unknown as RunRow[];
+    return [...pending.map(row => this.runInfo(row)), ...latest];
   }
 
   /** Read just the structured results, without loading every run's step list. */

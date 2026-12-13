@@ -7,14 +7,14 @@
 // Runs missed while the server was down are skipped, not replayed.
 import type { DatabaseSync } from "node:sqlite";
 import { Cron } from "croner";
-import { cronKind, describeCron, slug, type CronJob, type CronStatus, type JobInfo } from "@tsf/shared";
+import { LEARNING_JOB, LEARNING_SCHEDULE, cronKind, describeCron, slug, type CronJob, type CronStatus, type JobInfo } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
 import type { Bus } from "./bus.ts";
 import { cronError, SettingsError, validateJob, type SettingsStore } from "./settings.ts";
 
 export type CronSender = (job: CronJob, scheduledFor: number, requestId: string) => Promise<{ submissionId: number; queued: boolean }>;
 /** Starts a cron job's durable job and returns its run id. */
-export type CronJobRunner = (job: CronJob, requestId: string) => { runId: number };
+export type CronJobRunner = (job: CronJob, requestId: string, scheduledFor: number) => { runId: number };
 /** What the cron service knows about job files. */
 export interface JobCatalog {
   list(): JobInfo[];
@@ -75,7 +75,7 @@ export class CronService {
         description: describeCron(job.schedule),
         ...(info ? { jobInfo: { name: info.name, description: info.description } } : {}),
         ...(suggested.has(job.id) ? { suggested: true } : {}),
-        ...(job.enabled && !error ? { nextRun: new Cron(job.schedule, { paused: true }).nextRun()?.getTime() } : {}),
+        ...(job.enabled && !error ? { nextRun: new Cron(job.schedule, { paused: true, ...(job.job === LEARNING_JOB ? { timezone: "Europe/Moscow" } : {}) }).nextRun()?.getTime() } : {}),
         ...(last ? { lastRun: { at: last.at, status: last.status, ...(last.error ? { error: last.error } : {}), ...(last.job_run_id ? { jobRunId: last.job_run_id } : {}) } } : {}),
         ...(this.skips.has(job.id) ? { skipped: { ...this.skips.get(job.id)! } } : {}),
         ...(error ? { error } : {}),
@@ -87,7 +87,27 @@ export class CronService {
     return this.settings.get().cron.find((j) => j.id === id) ?? this.suggested().find((j) => j.id === id);
   }
 
-  create(input: Omit<CronJob, "id" | "enabled" | "prompt"> & { id?: string; enabled?: boolean; prompt?: string }): CronJob {
+  // Human permission belongs to this schedule only. Manual "run now" still needs its own decision.
+  private checkLearning(job: CronJob, consent: boolean, current?: CronJob) {
+    if (job.job !== LEARNING_JOB || !job.enabled) return;
+    if (this.settings.get().cron.some(c => c.enabled && c.job === LEARNING_JOB && c.id !== job.id))
+      throw new SettingsError("Ежедневный анализ уже включён в Cron.");
+    if (job.schedule !== LEARNING_SCHEDULE) throw new SettingsError("Для отчётов LearnHarness выбери 08:00 ежедневно.");
+    if (current?.enabled && current.job === job.job && current.schedule === job.schedule && this.learningAllowed(job)) return;
+    if (!consent) throw new SettingsError("Включи анализ в настройках Cron и подтверди передачу диалогов и бюджет.");
+  }
+
+  learningAllowed(job: CronJob) {
+    return !!this.db.prepare("SELECT 1 FROM learning_schedules WHERE id = ? AND schedule = ?").get(job.id, job.schedule);
+  }
+
+  private saveLearning(job: CronJob) {
+    if (job.job === LEARNING_JOB && job.enabled) {
+      this.db.prepare("INSERT OR IGNORE INTO learning_schedules VALUES (?, ?, ?)").run(job.id, job.schedule, Date.now());
+    } else this.db.prepare("DELETE FROM learning_schedules WHERE id = ?").run(job.id);
+  }
+
+  create(input: Omit<CronJob, "id" | "enabled" | "prompt"> & { id?: string; enabled?: boolean; prompt?: string }, consent = false): CronJob {
     const jobs = this.settings.get().cron;
     const id = slug(input.id || input.name || "");
     if (!id) throw new SettingsError("A cron entry needs a name.");
@@ -95,19 +115,23 @@ export class CronService {
     if (input.job && !this.jobs.get(input.job))
       throw new SettingsError(`No job "${input.job}" in jobs/. Jobs: ${this.jobs.list().map((j) => j.id).join(", ") || "none"}.`);
     const job = validateJob({ ...input, prompt: input.prompt ?? "", id, enabled: input.enabled !== false });
+    this.checkLearning(job, consent);
     this.settings.setCron([...jobs, job]);
+    this.saveLearning(job);
     this.log.info("cron.created", { id, schedule: job.schedule, enabled: job.enabled });
     return job;
   }
 
-  update(id: string, change: Partial<Omit<CronJob, "id">>): CronJob {
+  update(id: string, change: Partial<Omit<CronJob, "id">>, consent = false): CronJob {
     const jobs = this.settings.get().cron;
     const suggestion = this.suggested().find((j) => j.id === id);
     const current = jobs.find((j) => j.id === id) ?? suggestion;
     if (!current) throw new SettingsError(`No cron entry "${id}". Entries: ${this.list().map((j) => j.id).join(", ") || "none"}.`);
     const job = validateJob({ ...current, ...Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined)), id });
+    this.checkLearning(job, consent, current);
     // A job file's suggestion lands in settings.json the first time anyone changes it.
     this.settings.setCron(suggestion ? [...jobs, job] : jobs.map((j) => (j.id === id ? job : j)));
+    this.saveLearning(job);
     this.log.info("cron.updated", { id, enabled: job.enabled, schedule: job.schedule });
     return job;
   }
@@ -117,6 +141,7 @@ export class CronService {
     if (this.suggested().some((j) => j.id === id)) throw new SettingsError(`"${id}" is the schedule its job file suggests; it is off and nothing to delete. Remove schedule from the job file to hide it.`);
     if (!jobs.some((j) => j.id === id)) throw new SettingsError(`No cron entry "${id}".`);
     this.settings.setCron(jobs.filter((j) => j.id !== id));
+    this.db.prepare("DELETE FROM learning_schedules WHERE id = ?").run(id);
     this.log.info("cron.deleted", { id });
   }
 
@@ -160,7 +185,7 @@ export class CronService {
     this.cursor = now;
     for (const job of this.settings.get().cron) {
       if (!job.enabled || cronError(job.schedule)) continue;
-      const cron = new Cron(job.schedule, { paused: true });
+      const cron = new Cron(job.schedule, { paused: true, ...(job.job === LEARNING_JOB ? { timezone: "Europe/Moscow" } : {}) });
       let due: number | undefined;
       for (let at = cron.nextRun(new Date(since)), n = 0; at && at.getTime() <= now && n < 1000; at = cron.nextRun(at), n++) due = at.getTime();
       if (due === undefined) continue;
@@ -190,7 +215,7 @@ export class CronService {
     try {
       if (job.job) {
         if (!this.runJob) throw new Error("Cron jobs need the job service");
-        const { runId } = this.runJob(job, requestId);
+        const { runId } = this.runJob(job, requestId, scheduledFor);
         this.skips.delete(job.id);
         this.db.prepare("UPDATE cron_runs SET status = 'sent', job_run_id = ? WHERE job_id = ? AND scheduled_for = ?").run(runId, job.id, scheduledFor);
         this.log.info("cron.fired", { id: job.id, job: job.job, runId, scheduledFor: new Date(scheduledFor).toISOString() });

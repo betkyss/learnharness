@@ -8,13 +8,14 @@ import { ago, singular } from "@tsf/shared";
 import NavItems from "./NavItems.vue";
 import PageFrame from "./PageFrame.vue";
 import BarPulse from "./BarPulse.vue";
-import { factory, openJobRun, pages, send, ui } from "../lib/store";
+import { factory, learningDetail, openJobRun, pages, send, ui } from "../lib/store";
 
 const metas = computed(() => factory.value?.pages ?? []);
 const label = computed(() => factory.value?.settings.pages.label ?? "Pages");
 /** A configured factory names its list: its empty states drop the Empty Factory's label and first requests. */
 const empty = computed(() => label.value === "Pages");
-const active = computed(() => (ui.activePage ? pages.get(ui.activePage) : undefined));
+const active = computed(() => learningDetail.value ? { ...learningDetail.value, made: undefined, updatedAt: 0 }
+  : ui.activePage ? pages.get(ui.activePage) : undefined);
 /** The head shows with a page open, or while the center nav bar has something to show. */
 const head = computed(() => !!active.value || !!factory.value?.settings.navBars.center.some((n) => n.visible && n.id !== "spacer"));
 

@@ -1,8 +1,10 @@
+import { LEARNING_SCHEDULE } from "@tsf/shared";
 import { defineJob } from "#jobs";
 import { analyze } from "../src/learning-friction/run.ts";
 
 export default defineJob({
   name: "Качество обучения LearnHarness",
-  description: "История за 24 часа, вручную с согласия на передачу данных. Без активности $0. Классификатор, до $5 за исследование и обобщение. Бюджет по умолчанию $15.",
+  description: "Разбор уроков за любой период. По умолчанию MacBook и последние 24 часа. Без уроков $0, бюджет $15 за запуск. Передача диалогов только с подтверждением.",
+  schedule: LEARNING_SCHEDULE,
   run: analyze,
 });

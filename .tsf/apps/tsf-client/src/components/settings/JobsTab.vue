@@ -4,13 +4,25 @@
 // schedule it in Cron. The agent does the same with jobs_list, jobs_run and jobs_read.
 import { computed, ref, watch } from "vue";
 import { Bot, Braces, Check, CircleAlert, GitFork, LoaderCircle, Play, Square, Tags, Workflow } from "@lucide/vue";
-import { ago, clip, describeCron, duration, relativeDates, usd, type JobRunInfo, type JobStepKind } from "@tsf/shared";
-import { factory, openSettings, runJob, stopJobRun, toast, ui } from "../../lib/store";
+import LearningRun from "./LearningRun.vue";
+import { LEARNING_JOB, ago, clip, describeCron, duration, relativeDates, usd, type JobRunInfo, type JobStepKind } from "@tsf/shared";
+import { factory, getJobRun, learningDecision, openLearning, openSettings, runJob, stopJobRun, toast, ui } from "../../lib/store";
 
 const jobs = computed(() => factory.value?.jobs ?? []);
-const runs = computed(() => factory.value?.jobRuns ?? []);
+const extra = ref<JobRunInfo>();
+const runs = computed(() => {
+  const recent = factory.value?.jobRuns ?? [];
+  return extra.value && !recent.some(r => r.id === extra.value!.id) ? [extra.value, ...recent] : recent;
+});
+const report = (run: JobRunInfo) => run.result as { pageId?: string; remaining?: boolean } | undefined;
+const waiting = (r: JobRunInfo) => r.status === "running" && r.steps.some(s => s.key === "consent" && s.status === "running");
+const started = (r: JobRunInfo) => { open.value = r.id; toast("Запущен анализ №" + r.id, "ok"); };
 const open = ref<number | undefined>(ui.focusJobRun ?? undefined);
-watch(() => ui.focusJobRun, (id) => id && (open.value = id));
+watch(() => ui.focusJobRun, async id => {
+  if (!id) return;
+  open.value = id;
+  if (!runs.value.some(r => r.id === id)) extra.value = await getJobRun(id);
+}, { immediate: true });
 const shown = computed(() => runs.value.find((r) => r.id === open.value));
 
 const KIND: Record<JobStepKind, { label: string; icon: unknown }> = {
@@ -61,11 +73,17 @@ const took = (run: { startedAt: number; endedAt?: number }) => duration((run.end
           <span v-if="scheduled(job.id)" class="chip accent">{{ scheduled(job.id)!.enabled ? describeCron(scheduled(job.id)!.schedule) : "Scheduled, off" }}</span>
           <span v-else-if="job.schedule" class="chip">Suggests {{ describeCron(job.schedule) }}</span>
           <span class="spacer" />
-          <button class="btn small" :disabled="!!job.error" @click="start(job.id, job.name)"><Play :size="13" />Run now</button>
+          <button v-if="job.id !== LEARNING_JOB" class="btn small" :disabled="!!job.error" @click="start(job.id, job.name)"><Play :size="13" />Run now</button>
           <button class="btn small ghost" @click="openSettings('cron')">Schedule</button>
         </div>
         <p class="desc">{{ job.description }}</p>
         <p v-if="job.error" class="desc bad">Does not load: {{ job.error }}</p>
+        <LearningRun v-if="job.id === LEARNING_JOB && !job.error" @started="started" />
+        <div v-for="request in runs.filter(r => r.jobId === job.id && waiting(r))" :key="request.id">
+          <p>{{ request.summary }}</p>
+          <button class="btn primary" @click="learningDecision(request.id, true)">Разрешить один раз</button>
+          <button class="btn ghost" @click="learningDecision(request.id, false)">Отменить</button>
+        </div>
         <div class="meta"><span class="mono faint">{{ job.file }}</span></div>
       </article>
     </div>
@@ -85,13 +103,18 @@ const took = (run: { startedAt: number; endedAt?: number }) => duration((run.end
             </td>
             <td>{{ run.jobName }} <span class="faint mono">#{{ run.id }}</span></td>
             <td><span class="chip" :class="{ accent: run.trigger !== 'user' }">{{ { agent: "Agent", cron: "Cron", user: "You" }[run.trigger] }}</span></td>
-            <td class="prompt-cell" :title="run.summary ?? run.error">{{ run.summary ?? run.error ?? (run.status === "running" ? `${run.steps.length} steps so far` : "") }}</td>
+            <td class="prompt-cell" :title="run.summary ?? run.error">{{ run.error ?? run.summary ?? (run.status === "running" ? `${run.steps.length} steps so far` : "") }}</td>
             <td class="muted" style="white-space: nowrap">{{ ago(run.startedAt) }}</td>
             <td class="num">{{ usd(run.cost) }}</td>
             <td class="num muted">{{ took(run) }}</td>
           </tr>
           <tr v-if="open === run.id && shown">
             <td colspan="7" class="steps-cell" style="padding: 0">
+              <div v-if="shown.jobId === LEARNING_JOB" style="padding: 12px">
+                <p>{{ shown.error ?? shown.summary }}</p>
+                <button v-if="report(shown)?.pageId" class="btn" @click="openLearning(report(shown)!.pageId!)">Открыть отчёт</button>
+                <LearningRun v-if="report(shown)?.remaining" :resume="shown" @started="started" />
+              </div>
               <div class="steps">
                 <div v-for="step in shown.steps" :key="step.key" class="step">
                   <span>
