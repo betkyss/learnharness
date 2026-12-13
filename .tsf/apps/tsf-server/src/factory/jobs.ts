@@ -175,6 +175,13 @@ export class JobService {
     return items.map((r) => this.runInfo(r));
   }
 
+  /** Read just the structured results, without loading every run's step list. */
+  resultsSince(jobId: string, since: number): unknown[] {
+    const rows = this.db.prepare("SELECT result FROM job_runs WHERE job_id = ? AND status = 'done' AND started_at >= ? ORDER BY id")
+      .all(jobId, since) as { result: string | null }[];
+    return rows.map(r => parse(r.result));
+  }
+
   getRun(id: number): JobRunInfo | undefined {
     const line = this.db.prepare("SELECT * FROM job_runs WHERE id = ?").get(id) as RunRow | undefined;
     return line ? this.runInfo(line) : undefined;
@@ -343,9 +350,9 @@ export class JobService {
           save({ cost: result.cost });
           return result;
         }, (r) => Object.entries(r.answers).map(([id, a]) => (a.type === "noul" ? `${id} ${a.noul.toFixed(2)}` : a.type === "choice" ? `${id} ${a.choice}` : `${id} ${a.score.toFixed(1)}`)).join(", ")),
-      subagent: (key, spec) =>
+      subagent: (key, spec, options) =>
         memo<SubagentInfo>(key, "subagent", async (save) => {
-          const started = await deps.subagents.run({ notify: false, ...spec }, { kind: "job", id: String(runId) }, `job:${runId}:${key}`);
+          const started = await deps.subagents.run({ notify: false, ...spec }, { kind: "job", id: String(runId) }, `job:${runId}:${key}`, options?.isolated);
           save({ subagentId: started.id, note: `${started.name} started` });
           let info = started;
           while (info.status === "running") {
@@ -362,15 +369,20 @@ export class JobService {
       agent: (key, prompt, options) =>
         memo(key, "agent", async (save) => {
           const agent = deps.agent();
-          const content = loadPrompt(promptsDir, "factory", "USER_PROMPT_job.md", { name: row.job_name, run_id: String(runId), step: key, prompt: nestHeadings(prompt) });
-          const submissionId = await agent.sendJob({ runId, jobId: row.job_id, name: row.job_name, step: key, content, text: prompt });
+          const instructions = options?.isolatedInstructions;
+          const isolatedId = instructions === undefined ? undefined :
+            await memo(key + ".context", "code", () => agent.isolatedJobContext(instructions));
+          const content = isolatedId !== undefined ? prompt : loadPrompt(promptsDir, "factory", "USER_PROMPT_job.md", { name: row.job_name, run_id: String(runId), step: key, prompt: nestHeadings(prompt) });
+          const submissionId = await agent.sendJob({ runId, jobId: row.job_id, name: row.job_name, step: key, content, text: prompt }, isolatedId);
           const result = await agent.settled(submissionId, options?.timeoutMs ?? 600_000, signal);
+          if (isolatedId !== undefined && result.status !== "done" && result.status !== "unanswered" && !this.closed)
+            await agent.stopIsolatedJob(isolatedId);
           const entry = await agent.inputEntry(submissionId);
           // Traces take in the last commits on the next tick: let them land so the cost is final.
           for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
           const cost = entry !== undefined ? deps.traces.runCost(entry) : 0;
           save({ cost });
-          return { text: result.answer?.text ?? result.reason ?? "", status: result.status === "done" || result.status === "unanswered" ? result.status : ("pending" as const), cost };
+          return { text: result.answer?.text ?? result.reason ?? "", status: result.status === "done" || result.status === "unanswered" ? result.status : ("pending" as const), cost, ...(isolatedId !== undefined ? { entry } : {}) };
         }, (r) => clip(r.text.replace(/\s+/g, " "), 200)),
       note: (text) => {
         this.db.prepare("UPDATE job_runs SET summary = ? WHERE id = ?").run(clip(plainText(text), 400), runId);

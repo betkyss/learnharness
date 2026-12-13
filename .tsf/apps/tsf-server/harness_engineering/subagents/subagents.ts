@@ -47,7 +47,8 @@ export function subagentBaseExtension(deps: FactoryDeps): ExtensionEntry {
       sections: [
         fileSection("subagent", join(deps.config.harnessDir, "subagents", "subagent.md"), deps, (conversationId) => {
           const info = deps.subagents.byConversation(conversationId);
-          if (!info) return undefined;
+          // Isolated jobs supply their own instructions, without local paths or workspace prompts.
+          if (!info || info.isolated) return undefined;
           return {
             name: info.name,
             max_spend: usd(info.maxSpend),

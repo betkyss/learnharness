@@ -356,10 +356,31 @@ export class AgentService {
     return { submissionId: submission.id as number, queued: status.status === "queued" };
   }
 
+  /** Run the configured agent on untrusted data without its tools, private history or workspace prompts. */
+  async isolatedJobContext(instructions: string): Promise<number> {
+    const model = this.model();
+    const conversation = await this.durable.harness.createConversation({
+      ownership: { kind: "ownerless" },
+      agent: {
+        model: this.deps.catalog.ref(model.model, model.provider),
+        thinkingLevel: clampThinking(this.deps.settings.get().agent.thinking, model.thinkingLevels),
+        extensions: [], tools: [], instructions,
+      },
+    }, this.ctx);
+    return conversation.id as number;
+  }
+
+  async stopIsolatedJob(id: number): Promise<void> {
+    const conversation = await this.durable.harness.conversation(id as never, this.ctx);
+    if (conversation && id !== this.conversationId) await conversation.abort(this.ctx);
+  }
+
   /** A job's agent step: its prompt wrapped in USER_PROMPT_job.md, placed as a tsf.job entry. The request id makes a rerun
    *  after a restart find the same submission instead of sending twice. */
-  async sendJob(step: { runId: number; jobId: string; name: string; step: string; content: string; text: string }): Promise<number> {
-    const submission = await this.conversation.submit(
+  async sendJob(step: { runId: number; jobId: string; name: string; step: string; content: string; text: string }, isolatedId?: number): Promise<number> {
+    const conversation = isolatedId === undefined ? this.conversation : await this.durable.harness.conversation(isolatedId as never, this.ctx);
+    if (!conversation || isolatedId === this.conversationId) throw new Error("Missing isolated job context");
+    const submission = await conversation.submit(
       {
         type: "input",
         content: step.content,

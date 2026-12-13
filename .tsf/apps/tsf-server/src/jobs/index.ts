@@ -38,9 +38,9 @@ export interface JobContext<I = Record<string, unknown>> {
   /** A classifier step: typed questions about a state, answered with probabilities. */
   classify(key: string, state: unknown, questions: Record<string, ClassifierQuestion>): Promise<ClassifierResult>;
   /** A subagent step: start a specialized subagent and wait for its answer. Steps run in parallel with Promise.all. */
-  subagent(key: string, spec: SubagentSpec): Promise<SubagentInfo>;
+  subagent(key: string, spec: SubagentSpec, options?: { isolated: true }): Promise<SubagentInfo>;
   /** An agent step: hand the factory agent a prompt (in the user prompt format) and wait for its reply. */
-  agent(key: string, prompt: string, options?: { timeoutMs?: number }): Promise<{ text: string; status: "done" | "unanswered" | "pending"; cost: number }>;
+  agent(key: string, prompt: string, options?: { timeoutMs?: number; isolatedInstructions?: string }): Promise<{ text: string; status: "done" | "unanswered" | "pending"; cost: number; entry?: number }>;
   /** A line about the run so far; the last one shows as the run's summary until it returns its own. */
   note(text: string): void;
   /** The engineer's preferences, for prompts the job writes. */

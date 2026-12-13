@@ -56,6 +56,7 @@ export const SUBAGENT_BASE = "subagent";
 export const CODING = "coding-tools";
 
 interface Spec {
+  isolated?: boolean;
   prompt: string;
   systemPrompt?: string;
   model: Grade;
@@ -143,9 +144,10 @@ export class SubagentService {
     return this.db.prepare("SELECT * FROM subagents WHERE id = ?").get(id) as Row | undefined;
   }
 
-  private info(row: Row): SubagentInfo {
+  private info(row: Row): SubagentInfo & { isolated?: boolean } {
     const spec = JSON.parse(row.spec) as Spec;
     return {
+      ...(spec.isolated ? { isolated: true } : {}),
       id: row.id,
       name: row.name,
       conversationId: row.conversation_id,
@@ -186,9 +188,10 @@ export class SubagentService {
   }
 
   /** The subagent a conversation belongs to: how check_spend, check_time and the budget line find their own. */
-  byConversation(conversationId: number): SubagentInfo | undefined {
+  byConversation(conversationId: number) {
     const id = this.byConversationId.get(conversationId);
-    return id ? this.get(id) : undefined;
+    const row = id ? this.row(id) : undefined;
+    return row ? this.info(row) : undefined;
   }
 
   budget(info: SubagentInfo): Budget {
@@ -227,7 +230,7 @@ export class SubagentService {
   }
 
   /** Start one. `request` makes it idempotent: the same request returns the same subagent. */
-  async run(input: SubagentSpec, parent: SubagentParent, request: string): Promise<SubagentInfo> {
+  async run(input: SubagentSpec, parent: SubagentParent, request: string, isolated = false): Promise<SubagentInfo> {
     if (!this.durable) throw new SubagentError("Subagents start once the factory is open.");
     const existing = this.db.prepare("SELECT * FROM subagents WHERE request = ?").get(request) as Row | undefined;
     if (existing) return this.info(existing);
@@ -265,7 +268,7 @@ export class SubagentService {
 
     const allowed = this.allowedExtensions();
     // "coding" reads naturally; the extension pi-durable ships is named coding-tools.
-    const picked = [...new Set((input.extensions?.length ? input.extensions : [CODING]).map((n) => (n === "coding" ? CODING : n)))];
+    const picked = isolated ? [] : [...new Set((input.extensions?.length ? input.extensions : [CODING]).map((n) => (n === "coding" ? CODING : n)))];
     for (const ext of picked)
       if (!allowed.some((e) => e.extension.name === ext))
         throw new SubagentError(`A subagent cannot run the "${ext}" extension. It may pick from: ${allowed.map((e) => e.extension.name).join(", ")}.`);
@@ -289,6 +292,7 @@ export class SubagentService {
     const maxMinutes = input.maxMinutes ?? defaults.maxMinutes;
     if (!(typeof maxMinutes === "number" && maxMinutes > 0 && maxMinutes <= 240)) throw new SubagentError("max_minutes is more than 0 and at most 240.");
     const spec: Spec = {
+      ...(isolated ? { isolated } : {}),
       prompt: input.prompt.trim(),
       ...(input.systemPrompt?.trim() ? { systemPrompt: input.systemPrompt.trim() } : {}),
       model,
@@ -297,7 +301,7 @@ export class SubagentService {
       tools: input.tools?.length ? (tools ?? []).map((t) => t.name) : [],
       maxSpend,
       maxMs: Math.round(maxMinutes * 60_000),
-      notify: input.notify ?? parent.kind === "agent",
+      notify: !isolated && (input.notify ?? parent.kind === "agent"),
     };
 
     const { harness, ctx } = this.durable;
@@ -327,7 +331,7 @@ export class SubagentService {
     this.db.prepare("UPDATE subagents SET id = ? WHERE n = ?").run(id, lastInsertRowid);
     this.byConversationId.set(conversationId, id);
 
-    const content = loadPrompt(join(this.deps.config.promptsDir, "agents"), "subagent", "USER_PROMPT_task.md", {
+    const content = isolated ? spec.prompt : loadPrompt(join(this.deps.config.promptsDir, "agents"), "subagent", "USER_PROMPT_task.md", {
       name,
       task: spec.prompt,
       max_spend: usd(spec.maxSpend),
@@ -392,6 +396,7 @@ export class SubagentService {
     if (!row || row.status !== "running" || !this.durable || !live) return;
     if (this.lastTurns.has(row.conversation_id)) return void this.stop(id, "time");
     const spec = JSON.parse(row.spec) as Spec;
+    if (spec.isolated) return void this.stop(id, "time");
     const graceMs = Math.round(Math.min(60_000, Math.max(5_000, spec.maxMs * 0.25)));
     this.lastTurns.add(row.conversation_id);
     live.timer = setTimeout(() => void this.stop(id, "time"), graceMs);
