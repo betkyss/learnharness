@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ChevronRight, ExternalLink, FolderOpen, RefreshCw, Shield } from "lucide-react";
 import { usePlugins } from "@/components/plugins";
 import { LoadingIndicator } from "@/components/braille-spinner";
+import { PluginIcon } from "@/components/plugin-icon";
 import type { FrontendPlugin } from "@/components/plugin-manager";
 import { Button } from "@/components/ui/button";
 import { SettingsRow, SettingsSection } from "./controls";
@@ -115,6 +116,7 @@ function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings:
 	const { info } = plugin;
 	const { manager, snapshot } = usePlugins();
 	const name = info.manifest?.name ?? info.id;
+	const nameWithIcon = <span className="inline-flex min-w-0 items-center gap-2"><PluginIcon name={info.manifest?.icon} className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words">{name}</span></span>;
 	const community = info.origin === "community";
 	const loadingPlugin = !plugin.busy && plugin.phase === "loading";
 	const status = plugin.busy ? "Saving…" : undefined;
@@ -130,7 +132,7 @@ function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings:
 		{community ? <div className="flex items-start justify-between gap-4">
 			<div className="min-w-0 font-prose">
 				<div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 break-words" data-testid="community-plugin-metadata">
-					<span className="text-base font-semibold">{name}</span>
+					<span className="min-w-0 text-base font-semibold">{nameWithIcon}</span>
 					{info.manifest && <span className="text-sm text-muted-foreground">v{info.manifest.version}</span>}
 					{info.manifest?.author && <span className="text-sm text-muted-foreground">{info.manifest.author}</span>}
 				</div>
@@ -140,7 +142,7 @@ function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings:
 			</div>
 			{controls}
 		</div> : <>
-			<SettingsRow label={name} hint={plugin.busy ? "Saving…" : plugin.error ? "Error" : loadingPlugin ? <LoadingIndicator size="inline" label="Loading…" /> : (info.enabled ? "Enabled" : "Disabled")}>{controls}</SettingsRow>
+			<SettingsRow label={nameWithIcon} hint={plugin.busy ? "Saving…" : plugin.error ? "Error" : loadingPlugin ? <LoadingIndicator size="inline" label="Loading…" /> : (info.enabled ? "Enabled" : "Disabled")}>{controls}</SettingsRow>
 			{description && <p className="mt-1 font-prose text-sm text-muted-foreground">{description}</p>}
 		</>}
 		{plugin.error && <p role="alert" className="mt-2 break-words text-xs text-destructive">{plugin.error}</p>}

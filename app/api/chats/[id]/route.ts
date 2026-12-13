@@ -1,5 +1,5 @@
-import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
-import { CLAUDE_CODE_PROVIDER, derivePlanStatusesLh, pendingPluginQuestionOf, activeProblemOf, sanitizeMessagesForClient, serializePlanStatuses, sessionCacheHitRate, sliceChatTailForClient } from "@/src/core";
+import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver, projectNativePoseMessages, sideChats } from "@/src/server";
+import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, derivePlanStatusesLh, pendingPluginQuestionOf, activeProblemOf, sanitizeMessagesForClient, serializePlanStatuses, sessionCacheHitRate, sliceChatTailForClient } from "@/src/core";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
@@ -38,38 +38,39 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	chat = (await reconcilePluginQuestionCompatibility(stores.chatStore, id, chat)) ?? null;
 	if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 	let questionResolver: QuestionTypeResolver | undefined;
-	if (pendingPluginQuestionOf(chat.messages)) {
+	if (pendingPluginQuestionOf(projectNativePoseMessages(chat))) {
 		try { questionResolver = await getPluginQuestionTypeResolver(); } catch { /* unavailable fallback */ }
 		// No awaited plugin startup may separate this read from the response projection.
 		chat = stores.chatStore.getChat(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 	}
 	let problemResolver: ProblemTypeResolver | undefined;
-	if (activeProblemOf(chat.messages)?.pluginProblem) {
+	if (activeProblemOf(projectNativePoseMessages(chat))?.pluginProblem) {
 		try { problemResolver = (await getPluginHost()).resolveProblemType; } catch { /* unavailable fallback */ }
 		chat = stores.chatStore.getChat(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 	}
+	const projected = { ...chat, messages: projectNativePoseMessages(chat), ...(chat.sideChats ? { sideChats: sideChats.projectThreads(chat) } : {}) };
 	const tailParam = searchParams.get("tail");
 	const tailParsed = tailParam !== null ? Number.parseInt(tailParam, 10) : NaN;
 	const tailSlice = Number.isFinite(tailParsed) && tailParsed > 0
-		? sliceChatTailForClient(chat.messages, Math.min(tailParsed, 2000))
+		? sliceChatTailForClient(projected.messages, Math.min(tailParsed, 2000))
 		: null;
 	const responseMessages = sanitizeMessagesForClient(
-		tailSlice ? tailSlice.messages : chat.messages,
+		tailSlice ? tailSlice.messages : projected.messages,
 		tailSlice?.truncated ? { compactHistoricalToolDetails: true } : undefined,
 	);
 	// Omit binary snapshot pools and unused extraction logs from chat reads;
 	// on `?tail=N` also replace the verbose `turns` array with aggregated pricing
 	// summary fields (StatsBar lazily pulls `?view=stats` for per-turn details).
-	const { imageSnapshots: _imageSnapshots, extractions: _extractions, turns: rawTurns, ...record } = chat;
+	const { imageSnapshots: _imageSnapshots, extractions: _extractions, turns: rawTurns, antigravityResume: _nativeSession, ...record } = projected;
 	const fullPricing = sessionCost(chat);
 	const pricing = tailSlice
 		? {
 				...fullPricing,
 				turnCosts: {},
 				turnCount: rawTurns?.length ?? 0,
-				cliBilled: rawTurns?.some((t) => t.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`)) ?? false,
+				cliBilled: rawTurns?.some((t) => t.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) || t.model.startsWith(`${ANTIGRAVITY_PROVIDER}:`)) ?? false,
 				cacheHitRate: sessionCacheHitRate({ turns: rawTurns }),
 			}
 		: fullPricing;
@@ -86,8 +87,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 					planStatuses: tailSlice.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null,
 				}
 			: {}),
-		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),
-		pluginProblemAvailability: pluginProblemAvailabilityOf(chat, problemResolver),
+		pluginQuestionAvailability: pluginQuestionAvailabilityOf(projected, questionResolver),
+		pluginProblemAvailability: pluginProblemAvailabilityOf(projected, problemResolver),
 		pricing,
 		turnInFlight: isTurnRunning(id),
 		// Also reaches idle views that missed the failing turn's stream.

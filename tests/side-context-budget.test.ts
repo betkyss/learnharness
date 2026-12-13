@@ -57,9 +57,9 @@ describe("side admission's Antigravity context window", () => {
 	const agReport: LhMessage = { ...fauxAssistantMessage("Lesson step"), ...agStamp, id: "ag-reported", cliContextWindow: 1_048_576 };
 	const agLocal: LhMessage = { ...fauxAssistantMessage("", { stopReason: "error", errorMessage: SIDE_CONTEXT_BUDGET_ERROR }), ...agStamp, id: "ag-local" };
 
-	it("prefers a matching session cliContextWindow report and falls back to discovered catalogWindow", () => {
+	it("prefers a matching session cliContextWindow report and ignores catalog placeholders", () => {
 		assert.equal(sideContextWindow([agReport], agSelected, undefined, false), 1_048_576);
-		assert.equal(sideContextWindow([], agSelected, 1_048_576, false), 1_048_576);
+		assert.equal(sideContextWindow([], agSelected, 1_048_576, false), undefined);
 		assert.equal(sideContextWindow([agReport], agSelected, 512_000, false), 1_048_576);
 		assert.equal(sideContextWindow([agReport], { ...agSelected, id: "gemini-4-carbon" }, undefined, false), undefined);
 	});

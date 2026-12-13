@@ -33,12 +33,12 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CacheRetention } from "@earendil-works/pi-ai";
 import { AUTH_PROVIDER_KEYS } from "./auth-keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
+import { ANTIGRAVITY_PROVIDER } from "./contracts/antigravity.ts";
 import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
 import { isDictationLanguage, isDictationEngineId, isGroqDictationModel, type DictationEngineId, type DictationLanguage, type GroqDictationModel } from "./dictation.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
-import { ANTIGRAVITY_PROVIDER, type AntigravitySettings } from "./contracts/antigravity.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from "./themes.ts";
 import type { KeyAction } from "./keyboard.ts";
 
@@ -173,7 +173,8 @@ const PROVIDER_KEY_MISSING_TAIL = "key is set — add one in Settings → Provid
 /** The tail before the section was renamed; job records saved then still carry it. */
 const LEGACY_PROVIDER_KEY_MISSING_TAIL = "key is set — add one in Settings → Keys";
 const CLAUDE_CODE_UNAVAILABLE = "Claude Code is unavailable. Enable and set it up in Settings → Providers.";
-const ANTIGRAVITY_UNAVAILABLE = "Antigravity is unavailable. Connect your Google account in Settings → Providers.";
+const LEGACY_ANTIGRAVITY_UNAVAILABLE = "Antigravity is unavailable. Connect your Google account in Settings → Providers.";
+const ANTIGRAVITY_UNAVAILABLE = "Antigravity (ACP) is unavailable. Enable and set it up in Settings → Providers.";
 export function providerKeyMissing(provider: string, slots: ModelSlotName[]): ProviderKeyMissing {
 	const label = AUTH_PROVIDER_KEYS.find((p) => p.id === provider)?.label ?? provider;
 	const cliMessage = provider === ANTIGRAVITY_PROVIDER ? ANTIGRAVITY_UNAVAILABLE
@@ -190,7 +191,7 @@ export function providerKeyMissing(provider: string, slots: ModelSlotName[]): Pr
  * scary-error) — the envelope's home module owns the string so the
  * writer and the matcher can never drift. */
 export function isProviderKeyRefusal(error: string | undefined): boolean {
-	return !!error && (error.endsWith(PROVIDER_KEY_MISSING_TAIL) || error.endsWith(LEGACY_PROVIDER_KEY_MISSING_TAIL) || error === CLAUDE_CODE_UNAVAILABLE || error === ANTIGRAVITY_UNAVAILABLE);
+	return !!error && (error.endsWith(PROVIDER_KEY_MISSING_TAIL) || error.endsWith(LEGACY_PROVIDER_KEY_MISSING_TAIL) || error === CLAUDE_CODE_UNAVAILABLE || error === ANTIGRAVITY_UNAVAILABLE || error === LEGACY_ANTIGRAVITY_UNAVAILABLE);
 }
 /** The typed throw for in-process seams (extraction pipeline) — the
  * ProviderKeyMissing sibling of ModelsNotConfiguredError: callers catch
@@ -571,7 +572,10 @@ export interface UserSettings {
 	dictation?: DictationSettings;
 	/** Explicit app-wide opt-in; absent/invalid is off, including older records. */
 	claudeCode?: { enabled?: boolean };
-	antigravity?: AntigravitySettings;
+	/** Explicit app-wide opt-in for Antigravity ACP CLI; absent/invalid is off. */
+	antigravity?: { enabled?: boolean };
+	/** Disk schema marker, not a second permission or a writable section. */
+	antigravitySettingsVersion?: 2;
 	agent?: AgentSettings;
 	/** The strong/cheap/vision model slots (model slots wave, 2026-09-20). */
 	models?: ModelsSettings;
@@ -996,8 +1000,16 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 		out.antigravity = {};
 		if (r.antigravity !== null && typeof r.antigravity === "object" && !Array.isArray(r.antigravity)) {
 			const prefs = r.antigravity as Record<string, unknown>;
-			if (typeof prefs.enabled === "boolean") out.antigravity.enabled = prefs.enabled;
-			if (prefs.enabled === true && typeof prefs.allowBackgroundUse === "boolean") out.antigravity.allowBackgroundUse = prefs.allowBackgroundUse;
+			// The fork also persisted {enabled:true} when background use was
+			// never granted. Treat *all* unmarked records as legacy. Carry the
+			// new schema marker only for a valid app-wide grant so repeated
+			// sanitization (including unrelated settings writes) is idempotent.
+			if (typeof prefs.enabled === "boolean") {
+				const appWide = Object.hasOwn(prefs, "allowBackgroundUse")
+					? prefs.allowBackgroundUse === true : r.antigravitySettingsVersion === 2;
+				out.antigravity.enabled = prefs.enabled && appWide;
+				if (out.antigravity.enabled) out.antigravitySettingsVersion = 2;
+			}
 		}
 	}
 	if (r.agent !== null && typeof r.agent === "object" && !Array.isArray(r.agent)) {
@@ -1025,7 +1037,7 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 	// 2026-09-28) — a fossil copy on disk must never resurrect through
 	// reads (and any later write flushes it from the file for good).
 	for (const [key, value] of Object.entries(r)) {
-		if (key === "chat") continue;
+		if (key === "chat" || key === "antigravitySettingsVersion") continue;
 		if (!(key in out)) out[key] = value;
 	}
 	return out;

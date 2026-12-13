@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type TouchEvent as ReactTouchEvent } from "react";
 import { createPortal } from "react-dom";
-import { PuzzleIcon } from "lucide-react";
+import { PluginIcon } from "@/components/plugin-icon";
 import type { PluginSurfaceTarget } from "@/src/core";
 import { Button } from "./ui/button";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -56,7 +56,7 @@ function SelectionToolbarButton({ button, recordTouchStart, onTouchEnd, onTouchC
 		return () => element.removeEventListener("touchstart", onNativeTouchStart);
 	}, [key]);
 
-	const Icon = typeof action.icon === "string" ? PuzzleIcon : action.icon ?? PuzzleIcon;
+	const Icon = typeof action.icon === "string" ? undefined : action.icon;
 	return <Button ref={buttonRef} type="button" size="xs" variant="outline"
 		disabled={disabledLabel !== null || busy} aria-busy={busy || undefined}
 		aria-label={disabledLabel ?? action.ariaLabel ?? action.name}
@@ -68,7 +68,7 @@ function SelectionToolbarButton({ button, recordTouchStart, onTouchEnd, onTouchC
 		onClick={() => onClick(action)}>
 		{typeof action.icon === "string" && action.icon ? <span aria-hidden="true" data-slot="button-icon"
 			className="inline-flex size-3.5 shrink-0 items-center justify-center [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: action.icon }} />
-			: <Icon aria-hidden="true" className="size-3.5" />}
+			: Icon ? <Icon aria-hidden="true" className="size-3.5" /> : <PluginIcon name={action.pluginIcon} className="size-3.5" />}
 		<span className="truncate">{disabledLabel ?? action.name}</span>
 	</Button>;
 }

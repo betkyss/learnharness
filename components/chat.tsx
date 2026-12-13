@@ -85,7 +85,7 @@ import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog"
 import { ArrowRightIcon, MessageCircleQuestionIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
-import { PluginQuestionDock } from "./plugin-question-dock";
+import { PluginQuestionDockContent } from "./plugin-question-dock";
 import { PluginQuestionPart } from "./plugin-question-part";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
 import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal, type PluginQuestionDismissalTarget } from "./plugin-question-dismissal";
@@ -106,7 +106,7 @@ import { useMobileViewport } from "@/components/use-narrow-viewport";
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
 import { useRouter } from "next/navigation";
 import { PracticeDock } from "@/components/practice-dock";
-import { PluginProblemDock, type PluginProblemDockProps } from "./plugin-problem-dock";
+import { PluginProblemDockContent, type PluginProblemDockProps } from "./plugin-problem-dock";
 import { practiceProblemForCall } from "@/src/core";
 import { PluginProblemSubmitted } from "./plugin-problem-submitted";
 import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
@@ -3414,8 +3414,6 @@ export function DockOverlay({
 		return () => ro.disconnect();
 	}, []);
 
-	// Only an expanded native question gets a transcript-specific width.
-	// The shared width still controls the composer, plugin questions and folded bars.
 	const { appearance } = useAppearance();
 	const nativeQuestion = !!pending && !pluginQuestion && !unreadablePlugin;
 	const adaptive = appearance.adaptiveQuestions && nativeQuestion;
@@ -3424,6 +3422,23 @@ export function DockOverlay({
 	const containerMax = appearance.transcriptMaxWidth === null
 		? composerWidth
 		: Math.max(0, dockContainerMax(blockW, rem, appearance.transcriptMaxWidth));
+	const { snapshot: plugins } = usePlugins();
+	const questionSource = pluginQuestion && pluginDraft ? pluginQuestion : undefined;
+	const problemSource = !questionSource && !unreadablePlugin && !pending ? pluginPractice?.snapshot : undefined;
+	const questionRegistration = questionSource && plugins.questionRenderers?.find(entry => entry.pluginId === questionSource.pluginId && entry.renderer.id === questionSource.typeId && entry.renderer.supportedContractVersions.includes(questionSource.contractVersion));
+	const problemRegistration = problemSource && plugins.problemRenderers?.find(entry => entry.pluginId === problemSource.pluginId && entry.renderer.id === problemSource.typeId && entry.renderer.supportedContractVersions.includes(problemSource.contractVersion));
+	const pluginOccurrence = questionSource?.occurrence ?? (problemSource ? pluginPractice?.occurrence : undefined);
+	const pluginWidthKey = pluginOccurrence ? pluginQuestionOccurrenceKey(pluginOccurrence) : undefined;
+	// Reject the previous offer during render, even before its editor cleanup.
+	// The registration object also identifies the live frontend activation.
+	const widthOwner = useMemo(() => ({}), [chatId, mode, pluginWidthKey, questionRegistration, problemRegistration]);
+	const [pluginWidth, setPluginWidth] = useState<{ owner: object; width: number } | null>(null);
+	const reportPluginWidth = useCallback((width: number | undefined) => {
+		setPluginWidth(previous => width === undefined
+			? (previous?.owner === widthOwner ? null : previous)
+			: { owner: widthOwner, width });
+	}, [widthOwner]);
+	const widthPreference = { adapt: appearance.adaptiveQuestions, report: reportPluginWidth };
 	const fontKey = layoutFontKey(appearance);
 	const geometry = questionCardGeometry(rem);
 	const base = Math.max(0, Math.min(composerWidth, containerMax) - geometry.chrome);
@@ -3434,11 +3449,16 @@ export function DockOverlay({
 		[adaptive, blockW, containerMax, fontKey, geometry.chrome, base, geometry.floor],
 	);
 	const [questionLayout, setQuestionLayout] = useState<QuestionLayout | null>(null);
+	const pluginAvailableForWidth = questionSource ? pluginAvailable : problemSource && pluginPractice?.available;
+	// Both plugin docks inset the plugin content with px-4, inside the outer
+	// dock's own gutters and card borders. Cap extra widening, not the base.
+	const pluginW = widthPreference.adapt && pluginAvailableForWidth && pluginWidth?.owner === widthOwner
+		? Math.min(dockContainerMax(blockW, rem, appearance.transcriptMaxWidth), pluginWidth.width + geometry.chrome + 2 * rem) : 0;
 	const questionWidth = adaptive
 		? Math.min(containerMax, Math.max(composerWidth, (questionLayout?.width ?? base) + geometry.chrome))
 		: containerMax;
-	const adaptedW = nativeQuestion && expanded && !revealPending && blockW > 0 && questionWidth !== composerWidth
-		? questionWidth
+	const adaptedW = expanded && !revealPending && blockW > 0
+		? nativeQuestion && questionWidth !== composerWidth ? questionWidth : pluginW > composerWidth ? pluginW : null
 		: null;
 	const dockW = adaptedW ?? composerWidth;
 	const marginLeft = Math.max(0, Math.min((blockW + dockW) / 2 + MARGIN_GAP, blockW - MARGIN_GAP));
@@ -4030,7 +4050,7 @@ export function DockOverlay({
 						>
 							<div className={settingsBesideCard ? "min-w-0" : "contents"}>
 							{pluginQuestion && pluginDraft ? (
-								<PluginQuestionDock viewReader={customViewReader} snapshot={pluginQuestion} chatId={chatId} draft={pluginDraft} expanded={expanded} reveal={revealPending} onExpand={expandAndReveal} onCollapse={collapseDock} dictation={questionDictation} dictationDisabled={dictationDisabled} ready={pluginReady} available={pluginAvailable} reconciliation={reconciliation} readingRef={readingInputRef} onMicAvailable={onPluginMicAvailable} send={onPluginSend} dismiss={onPluginDismiss} prepareSubmission={onPreparePluginQuestion} />
+								<PluginQuestionDockContent widthPreference={widthPreference} registration={questionRegistration} viewReader={customViewReader} snapshot={pluginQuestion} chatId={chatId} draft={pluginDraft} expanded={expanded} reveal={revealPending} onExpand={expandAndReveal} onCollapse={collapseDock} dictation={questionDictation} dictationDisabled={dictationDisabled} ready={pluginReady} available={pluginAvailable} reconciliation={reconciliation} readingRef={readingInputRef} onMicAvailable={onPluginMicAvailable} send={onPluginSend} dismiss={onPluginDismiss} prepareSubmission={onPreparePluginQuestion} />
 							) : unreadablePlugin ? (
 								<div className="px-4 py-3">
 									{reconciliation === "syncing" && <LoadingIndicator size="compact" label="Preparing question…" />}
@@ -4065,7 +4085,7 @@ export function DockOverlay({
 									onLayout={setQuestionLayout}
 								/>
 							) : pluginPractice ? (
-								<PluginProblemDock {...pluginPractice} viewReader={customViewReader} expanded={expanded} onExpand={() => { manualCollapsedRef.current = false; setExpanded(true); void suppressFoldDuringReveal(); }} onCollapse={collapseDock} dictation={questionDictation} />
+								<PluginProblemDockContent {...pluginPractice} widthPreference={widthPreference} registration={problemRegistration} viewReader={customViewReader} expanded={expanded} onExpand={() => { manualCollapsedRef.current = false; setExpanded(true); void suppressFoldDuringReveal(); }} onCollapse={collapseDock} dictation={questionDictation} />
 							) : practice ? (
 								<PracticeDock
 									viewReader={practiceViewReader}

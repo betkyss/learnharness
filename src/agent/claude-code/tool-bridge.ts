@@ -29,7 +29,6 @@ export const MCP_IDENTITY_ERROR = "claude CLI compatibility error: MCP calls mus
 
 export type ToolBridge = {
 	mcpConfig: string;
-	acpServer: { type: "http"; name: string; url: string; headers: { name: string; value: string }[] };
 	allowedTools: string[];
 	waitForToolCalls(count: number): Promise<PendingToolCall[]>;
 	resolveToolCall(call: PendingToolCall, result: ToolResultMessage): boolean;
@@ -308,7 +307,6 @@ export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallback
 	const url = `http://${LOOPBACK_HOST}:${port}/mcp`;
 	return {
 		mcpConfig: JSON.stringify({ mcpServers: { [BRIDGE_SERVER_NAME]: { type: "http", url, headers: { Authorization: authorization } } } }),
-		acpServer: { type: "http", name: BRIDGE_SERVER_NAME, url, headers: [{ name: "Authorization", value: authorization }] },
 		allowedTools: tools.map((tool) => `${MCP_TOOL_PREFIX}${tool.name}`),
 		waitForToolCalls: (count) => queue.waitFor(count),
 		resolveToolCall: (call, result) => queue.resolve(call, result),

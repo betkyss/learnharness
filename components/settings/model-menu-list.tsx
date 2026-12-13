@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, RefreshCw } from "lucide-react";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, subscriptionLabel, type CatalogProvider, type ModelCatalogEntry } from "@/src/core";
+import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, subscriptionLabel, type CatalogProvider, type ModelCatalogEntry } from "@/src/core";
 import { CATALOG_REFRESH_MESSAGES, formatProviderName, refreshRemoteModelCatalog } from "@/components/model-catalog";
 import { formatTokens } from "@/components/usage-format";
 import { useNarrowViewport } from "@/components/use-narrow-viewport";
@@ -21,15 +21,15 @@ function priceLabel(cost: ModelCatalogEntry["cost"]): string {
 }
 
 function ModelRow({ entry, selected }: { entry: ModelCatalogEntry; selected: boolean }) {
-	const cli = entry.provider === CLAUDE_CODE_PROVIDER;
+	const cli = entry.provider === CLAUDE_CODE_PROVIDER || entry.provider === ANTIGRAVITY_PROVIDER;
 	const subscription = subscriptionLabel(`${entry.provider}:${entry.id}`);
 	return <>
 		<span className="flex w-full items-center gap-1.5">
 			<span title={entry.name} className="min-w-0 truncate font-medium text-card-foreground">{entry.name}</span>
 			{selected && <CheckIcon aria-hidden className="size-3 shrink-0 text-card-foreground" />}
 			<span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground"
-				title={cli ? "Billing is determined by your Claude Code configuration; LearnHarness does not estimate it." : subscription ? "Subscription connection" : entry.cost ? "USD per 1M tokens in/out" : "Price unavailable"}>
-				{cli ? "CLI billing" : subscription ?? priceLabel(entry.cost)}
+				title={subscription ? "Subscription connection" : cli ? `Billing is determined by your ${formatProviderName(entry.provider)} configuration; LearnHarness does not estimate it.` : entry.cost ? "USD per 1M tokens in/out" : "Price unavailable"}>
+				{subscription ?? (cli ? "CLI billing" : priceLabel(entry.cost))}
 			</span>
 		</span>
 		<span className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground">

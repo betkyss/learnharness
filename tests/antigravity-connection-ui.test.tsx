@@ -41,52 +41,98 @@ function Catalog() {
 	const { catalog } = useModelCatalog();
 	return <output>{catalog?.models.map(model => model.id).join(",")}</output>;
 }
-const disabled: AntigravityStatus = { enabled: false, state: "disabled", modelCount: 0, allowBackgroundUse: false };
-const connected: AntigravityStatus = { enabled: true, state: "connected", modelCount: 1, allowBackgroundUse: false };
-function server(initial: AntigravityStatus, onCommand: (command: AntigravityCommand, current: AntigravityStatus) => AntigravityStatus) {
-	let status = initial;
-	const commands: AntigravityCommand[] = [];
+const disabled = { settings: { antigravity: { enabled: false } } };
+const enabled = { settings: { antigravity: { enabled: true } } };
+const installation: AntigravityStatus = { state: "meets-minimum", version: "1.5.28", minimumVersion: "1.5.28" };
+const connected = { ...installation, modelCount: 1 };
+const signedOut = { ...installation, catalogError: "Sign in to discover models." };
+function button(text: string) {
+	const control = Array.from(host.querySelectorAll("button")).find(node => node.textContent === text);
+	assert.ok(control, `expected button ${text}`);
+	return control;
+}
+function server(initial: AntigravityStatus, on = false) {
+	const fixture = { status: initial, on, commands: [] as AntigravityCommand[], calls: [] as string[] };
 	globalThis.fetch = async (url, init) => {
-		if (url === "/api/models") return Response.json({ models: status.state === "connected" ? [{ provider: "antigravity", id: "gemini-fixture" }] : [] });
-		assert.equal(url, "/api/antigravity");
+		fixture.calls.push(`${init?.method ?? "GET"} ${url}`);
+		if (url === "/api/models") return Response.json({ models: fixture.on && fixture.status.modelCount ? [{ provider: "antigravity", id: "gemini-fixture" }] : [] });
+		if (url === "/api/settings") return Response.json(fixture.on ? enabled : disabled);
+		if (url === "/api/settings/antigravity") {
+			assert.equal(init?.method, "PUT");
+			const body = JSON.parse(String(init.body));
+			assert.deepEqual(Object.keys(body), ["enabled"]);
+			fixture.on = body.enabled;
+			return Response.json(fixture.on ? enabled : disabled);
+		}
+		assert.ok(fixture.on, "disabled provider cannot probe");
+		assert.ok(url === "/api/antigravity" || url === "/api/antigravity?refresh=cached");
 		assert.equal(init?.cache, "no-store");
 		assert.equal(new Headers(init?.headers).get("x-learnharness-antigravity"), "1");
 		if (init?.method === "POST") {
 			assert.equal(new Headers(init.headers).get("content-type"), "application/json");
 			const command = JSON.parse(String(init.body)) as AntigravityCommand;
-			commands.push(command);
-			status = onCommand(command, status);
+			fixture.commands.push(command);
+			fixture.status = command.op === "login" ? { ...signedOut, login: "signing_in" } : signedOut;
+			return Response.json({ login: fixture.status.login ?? null });
 		}
-		return Response.json(status);
+		return Response.json(fixture.status);
 	};
-	return commands;
+	return fixture;
 }
 
-test("switching access updates the catalog without granting background consent or opening sign-in", async () => {
-	const commands = server(disabled, command => command.op === "connect" ? connected : disabled);
+test("one app-wide switch saves before discovery, updates the shared catalog, and never opens sign-in", async () => {
+	const fixture = server(connected);
 	await mount(<><AntigravityConnection /><Catalog /></>);
-	assert.deepEqual(commands, []);
+	assert.equal(host.querySelectorAll('[role="switch"]').length, 1);
+	assert.match(host.textContent!, /including background tasks/);
+	assert.doesNotMatch(host.textContent!, /Check again/);
 	await click(providerSwitch("Antigravity"));
 	assert.equal(host.querySelector("output")?.textContent, "gemini-fixture");
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "true");
+	assert.ok(fixture.calls.indexOf("PUT /api/settings/antigravity") < fixture.calls.indexOf("GET /api/antigravity?refresh=cached"));
+	assert.match(host.textContent!, /Version 1.5.28 · 1 model discovered/);
+	assert.match(host.textContent!, /Actions already allowed by the CLI/);
+	assert.doesNotMatch(host.textContent!, /Sign in with Google/);
 	await click(providerSwitch("Antigravity"));
 	assert.equal(host.querySelector("output")?.textContent, "");
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "false");
-	assert.deepEqual(commands, [{ op: "connect" }, { op: "disconnect" }]);
+	assert.doesNotMatch(host.textContent!, /Check again/);
+	assert.deepEqual(fixture.commands, []);
 });
 
-for (const state of ["connected", "cli_missing", "auth_required", "signing_in", "checking", "quota", "timeout", "unavailable", "incompatible", "acp_unsupported"] as const) test(`enabled ${state} row remains just the name and one switch`, async () => {
-	const commands = server({ ...connected, state, allowBackgroundUse: true }, () => assert.fail("must not change account or consent on mount"));
+test("update-required keeps login hidden, and explicit recheck refreshes version and models", async () => {
+	const fixture = server({ ...installation, state: "update-required", version: "1.5.28-rc.1" }, true);
 	await mount(<AntigravityConnection />);
-	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "true");
-	assert.equal(host.textContent, "Antigravity");
-	assert.equal(host.querySelectorAll("button, a").length, 1);
-	assert.deepEqual(commands, []);
+	assert.match(host.textContent!, /Version 1.5.28-rc.1 · update required/);
+	assert.doesNotMatch(host.textContent!, /Sign in with Google/);
+	fixture.status = connected;
+	await click(button("Check again"));
+	assert.ok(fixture.calls.includes("GET /api/antigravity"));
+	assert.match(host.textContent!, /1 model discovered/);
+	assert.deepEqual(fixture.commands, []);
+});
+
+test("explicit Google login, cancellation and another browser completing sign-in refresh the External CLI status", async () => {
+	const fixture = server(signedOut, true);
+	let notify!: (payload: string) => void;
+	const connect = (): NotifySource => ({
+		close() {}, onOpen() {}, onEvent(type, listener) { if (type === "subscriptions-changed") notify = listener; },
+	});
+	await mount(<ServerEventsProvider connect={connect}><AntigravityConnection /></ServerEventsProvider>);
+	assert.deepEqual(fixture.commands, []);
+	await click(button("Sign in with Google"));
+	assert.match(host.textContent!, /Complete Google sign-in/);
+	assert.equal(host.querySelectorAll('[role="switch"]').length, 1);
+	await click(button("Cancel sign-in"));
+	assert.deepEqual(fixture.commands, [{ op: "login" }, { op: "cancel" }]);
+	assert.match(host.textContent!, /Sign in with Google/);
+	fixture.status = connected;
+	await act(async () => notify("{}"));
+	assert.match(host.textContent!, /1 model discovered/);
 });
 
 test("Settings Providers and first-run setup both offer the CLI connection without an API key", async () => {
-	globalThis.fetch = async url => url === "/api/antigravity" ? Response.json(disabled) :
-		Response.json(url === "/api/keys" ? { keys: [], providers: [] } : { settings: null });
+	globalThis.fetch = async url => Response.json(url === "/api/keys" ? { keys: [], providers: [] } : { settings: null });
 	await mount(<InteractionLayersProvider><KeysSection /></InteractionLayersProvider>);
 	for (const name of ["Claude Code", "Antigravity"]) {
 		assert.ok(providerSwitch(name).closest('[data-testid="group-external-cli"]'));
@@ -100,37 +146,43 @@ test("Settings Providers and first-run setup both offer the CLI connection witho
 	}
 });
 
+function pendingResponse() {
+	let resolve!: (response: Response) => void;
+	const promise = new Promise<Response>(done => { resolve = done; });
+	return { promise, resolve };
+}
+
 test("a disconnect on another browser during a connect wins over the older reply to this browser", async () => {
-	const reply = Promise.withResolvers<Response>();
+	const reply = pendingResponse();
 	let saved = disabled;
 	let notify!: (payload: string) => void;
 	const connect = (): NotifySource => ({
 		close() {}, onOpen() {}, onEvent(type, listener) { if (type === "subscriptions-changed") notify = listener; },
 	});
-	globalThis.fetch = async (_url, init) => init?.method === "POST" ? reply.promise : Response.json(saved);
+	globalThis.fetch = async (_url, init) => init?.method === "PUT" ? reply.promise : Response.json(saved);
 	await mount(<ServerEventsProvider connect={connect}><AntigravityConnection /></ServerEventsProvider>);
 	await click(providerSwitch("Antigravity"));
 	await act(async () => {
 		saved = disabled;
 		notify("{}");
-		reply.resolve(Response.json(connected));
+		reply.resolve(Response.json(enabled));
 	});
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "false");
 	assert.equal(host.querySelector('[role="switch"][aria-label="Allow Antigravity background use"]'), null);
 });
 
 test("an in-flight enable cannot be repeated and a rejected connect leaves Antigravity off", async () => {
-	const reply = Promise.withResolvers<Response>();
+	const reply = pendingResponse();
 	let writes = 0;
 	globalThis.fetch = async (_url, init) => {
-		if (init?.method !== "POST") return Response.json(disabled);
+		if (init?.method !== "PUT") return Response.json(disabled);
 		writes++;
 		return reply.promise;
 	};
 	await mount(<AntigravityConnection />);
 	await click(providerSwitch("Antigravity"));
 	assert.equal(providerSwitch("Antigravity").disabled, true);
-	assert.equal(host.textContent, "Antigravity");
+	assert.doesNotMatch(host.textContent!, /Check again/);
 	await act(async () => { reply.resolve(new Response(null, { status: 503 })); });
 	assert.equal(writes, 1);
 	assert.equal(providerSwitch("Antigravity").getAttribute("aria-checked"), "false");
@@ -138,5 +190,5 @@ test("an in-flight enable cannot be repeated and a rejected connect leaves Antig
 	assert.equal(host.querySelectorAll("button, a").length, 1);
 	await act(async () => { window.dispatchEvent(new window.Event("online")); });
 	assert.equal(writes, 1, "reconnect reads status without enabling or starting sign-in");
-	assert.equal(host.textContent, "Antigravity");
+	assert.doesNotMatch(host.textContent!, /Check again/);
 });
