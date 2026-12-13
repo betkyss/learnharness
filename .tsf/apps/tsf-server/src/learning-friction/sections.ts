@@ -50,6 +50,15 @@ function exchanges(events: Event[]) {
   return units;
 }
 
+// A side thread can be the only recent activity. Bring its public teaching
+// segment along, even when the explanation and check were in different steps.
+function withAnchors(lesson: Lesson, included: Set<string>) {
+  const anchors = new Set<string>();
+  for (const e of lesson.events) if (e.anchor && included.has(e.ref)) anchors.add(e.anchor.message);
+  return lesson.events.filter(e => included.has(e.ref) ||
+    (!e.side && (anchors.has(e.message) || (e.segment && anchors.has(e.segment)))));
+}
+
 export function split(lesson: Lesson, cfg: Options): Section[] {
   const units = exchanges(lesson.events);
   const first = units.findIndex(u => u.some(e => e.active));
@@ -60,9 +69,8 @@ export function split(lesson: Lesson, cfg: Options): Section[] {
     const until = Math.min(units.length, from + cfg.sectionSize);
     const core = units.slice(from, until).flat();
     const prefix = from === first ? units.slice(Math.max(0, first - cfg.context), first).flat() : [];
-    const anchors = new Set(core.map(e => e.anchor?.message).filter(Boolean));
     const refs = new Set([...core, ...prefix].map(e => e.ref));
-    const events = lesson.events.filter(e => refs.has(e.ref) || (!e.side && anchors.has(e.message)));
+    const events = withAnchors(lesson, refs);
     sections.push({ id: hash(lesson.id, core.map(e => e.ref)), index: sections.length, events, topics: topicsOf(core) });
     if (until === units.length) break;
     from = until - cfg.overlap;
@@ -92,13 +100,16 @@ export function investigations(lesson: Lesson, sections: Section[], decisions: M
     // Follow the same concept through later checks even if triage declined those sections.
     // In a transcript without node ids, include the ending and any later discussion in the same side thread.
     const threads = new Set(group.flatMap(s => s.events.map(e => e.side).filter(Boolean)));
-    const anchors = new Set(group.flatMap(s => s.events.map(e => e.anchor?.message ?? e.message)));
+    const anchors = new Set(group.flatMap(s => s.events.flatMap(e => e.segment ? [e.segment, e.message] : [e.anchor?.message ?? e.message])));
     for (const s of sections.slice(last + 1)) {
       if (s.topics.some(t => topics.has(t)) || (!topics.size && s === sections.at(-1))) {
         for (const e of s.events) included.add(e.ref);
       }
     }
-    const context = lesson.events.filter(e => included.has(e.ref) || (e.side && threads.has(e.side)) || (e.anchor && anchors.has(e.anchor.message)));
+    for (const e of lesson.events) {
+      if ((e.side && threads.has(e.side)) || (e.anchor && anchors.has(e.anchor.message))) included.add(e.ref);
+    }
+    const context = withAnchors(lesson, included);
     return { id: hash(lesson.id, ids), lesson, sections: ids, focus, context, signals: ids.map(id => decisions.get(id)!) };
   });
 }
@@ -111,7 +122,7 @@ export function payload(lesson: Lesson, events: Event[], focus?: Set<string>) {
     events: events.map(e => ({
       ref: e.ref, message: hash(e.message), author: e.author, kind: e.kind, text: e.text,
       focus: e.active && (!focus || focus.has(e.ref)), side: e.side ? hash(e.side) : undefined,
-      anchor: e.anchor ? hash(e.anchor.message) : undefined,
+      anchor: e.anchor ? hash(e.anchor.resolvedMessage ?? e.anchor.message) : undefined,
       pair: e.pair ? hash(e.pair) : undefined, topic: e.topic ? hash(e.topic) : undefined,
       check: e.check, correct: e.correct, confidence: e.confidence, unknown: e.unknown,
       dismissed: e.dismissed, partial: e.partial,

@@ -12,6 +12,7 @@ export const list = (value: unknown): unknown[] => Array.isArray(value) ? value 
 const str = (v: unknown) => typeof v === "string" ? v : "";
 const time = (v: unknown) => typeof v === "number" ? v : Date.parse(str(v));
 const questions = new Set(["quiz", "probe", "recall", "explain", "ask_user_question"]);
+const practiceInputs = new Set(["practice-thinking", "practice-next", "plugin-problem-submission"]);
 const checkType = (value: unknown) => {
   const type = str(value).replaceAll('"', "");
   return type === "predict" || type === "check" ? type : undefined;
@@ -23,7 +24,8 @@ export interface Event {
   chat: string;
   message: string;
   side?: string;
-  anchor?: { message: string; part: string; block?: number };
+  segment?: string;
+  anchor?: { message: string; resolvedMessage?: string; part: string; block?: number };
   pos: number;
   at: number;
   active: boolean;
@@ -61,24 +63,30 @@ export function project(raw: unknown, end: number, errors: string[] = []): Lesso
   const chat = str(c.id);
   const title = str(c.title);
   const events: Event[] = [];
-  const issue = (what: string) => errors.push(`${hash(chat)} — ${what}`);
+  const start = end - DAY;
+  const issue = (what: string, at?: number) => {
+    // Undated and unreadable records can still hide activity in the window.
+    if (at !== undefined && (at <= start || at > end)) return;
+    errors.push(`${hash(chat)} — ${what}`);
+  };
   const failed = new Set(c.messages.map(row).filter(m => m.role === "toolResult" && m.isError).map(m => m.toolCallId));
   const delivered = new Set(c.messages.map(row).filter(m => m.role === "toolResult" && !m.isError).map(m => m.toolCallId));
   let practice: { id: string; message: string; field: string; solution: unknown } | undefined;
   const calls = new Map<string, { args: Row; path: string; owner: Row; kind: string; topic?: string; tool: string }>();
   const seen = new Set<string>();
-  const start = end - DAY;
+  const firstVisible = new Map<string, string>();
+  let segment: string | undefined;
   const visit = (value: unknown, pos: number, thread?: Row) => {
     const m = row(value);
     const d = row(m.details);
     const side = thread && str(thread.id);
     const a = row(thread?.anchor);
     const message = str(m.id) || "part-" + hash(chat, side, pos, m.timestamp ?? m.at);
+    const at = time(thread ? m.at : m.role === "toolResult" && Number.isFinite(time(d.answeredAt)) ? d.answeredAt : m.timestamp);
     const key = hash(side, message);
-    if (seen.has(key)) return issue("повтор ID сообщения");
+    if (seen.has(key)) return issue("повтор ID сообщения", at);
     seen.add(key);
     const model = str(m.model);
-    const at = time(thread ? m.at : m.role === "toolResult" && Number.isFinite(time(d.answeredAt)) ? d.answeredAt : m.timestamp);
     let pair: string | undefined;
     let topic: string | undefined;
     let check: string | undefined;
@@ -87,12 +95,17 @@ export function project(raw: unknown, end: number, errors: string[] = []): Lesso
       if (!Number.isFinite(at)) return issue("нет времени события");
       if (at > end) return;
       // Never forward the rest of a field containing credentials as a verbatim quotation.
-      if (sensitive(text) || /\btsf_[\w-]{20,}/.test(text)) return issue("поле с возможным секретом исключено");
+      if (sensitive(text) || /\btsf_[\w-]{20,}/.test(text)) return issue("поле с возможным секретом исключено", at);
       const source = extra.message ?? message;
+      const teaching = !thread && author === "tutor" && source === message ? segment : undefined;
+      if (teaching && !firstVisible.has(teaching)) firstVisible.set(teaching, message);
       events.push({
         chat, message: source, side, pos, at, active: at > start, author, kind, field, text,
         ref: hash(chat, side, source, field), pair, topic, check,
-        ...(thread ? { anchor: { message: str(a.messageId), part: str(a.partId), block: typeof a.blockIndex === "number" ? a.blockIndex : undefined } } : {}),
+        ...(thread ? { anchor: {
+          message: str(a.messageId), resolvedMessage: firstVisible.get(str(a.messageId)),
+          part: str(a.partId), block: typeof a.blockIndex === "number" ? a.blockIndex : undefined,
+        } } : { segment: teaching }),
         ...(model && m.role === "assistant" ? { modelGroup: hash(m.provider, model) } : {}), ...extra,
       });
     };
@@ -103,6 +116,7 @@ export function project(raw: unknown, end: number, errors: string[] = []): Lesso
     }
     if (m.role === "custom") {
       // side-question, side-question-told, compactions, graph context and steers are never evidence.
+      if (practiceInputs.has(str(m.customType))) segment = undefined;
       if (m.customType === "practice-thinking") {
         pair = str(d.problemCallId);
         add("learner", "thinking", "details.text", d.text);
@@ -115,6 +129,10 @@ export function project(raw: unknown, end: number, errors: string[] = []): Lesso
       return;
     }
     if (m.role === "user" || m.role === "assistant") {
+      // Like LearnHarness sideSegmentId, start at the first assistant step
+      // even if the first visible explanation comes several steps later.
+      if (m.role === "user") segment = undefined;
+      else segment ??= message;
       const author = m.role === "user" ? "learner" : "tutor";
       add(author, "text", "content", m.content);
       for (const [i, block] of list(m.content).entries()) {
@@ -167,7 +185,9 @@ export function project(raw: unknown, end: number, errors: string[] = []): Lesso
     }
     pair = str(m.toolCallId);
     const call = calls.get(pair);
-    if (!questions.has(str(m.toolName)) && !(d.kind === "plugin-question" && call?.tool === m.toolName)) return;
+    const pluginResult = call && call.tool === m.toolName && (d.kind === "plugin-question" || d.kind === "plugin-question-cancelled");
+    if (!questions.has(str(m.toolName)) && !pluginResult) return;
+    segment = undefined;
     if (d.kind === "plugin-question-cancelled" || !Object.keys(d).length) return;
     check = checkType(d.questionType) ?? call?.kind ?? str(m.toolName);
     topic = call?.topic;

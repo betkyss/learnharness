@@ -24,6 +24,10 @@ const t = Date.now() - 10_000;
 const msg = (i: number, content: string, role = i % 2 ? "assistant" : "user") =>
   ({ id: "m" + i, timestamp: t + i * 10, role, content });
 const sample = [msg(0, "Почему? <script>alert(1)</script>"), msg(1, "Продолжим урок.")];
+const oldWarnings = [
+  ...Array.from({ length: 5 }, (_, i) => ({ ...msg(i, "password=HIDDEN"), timestamp: t - DAY })),
+  ...Array.from({ length: 2 }, () => ({ id: "dup", role: "custom", customType: "side-question", timestamp: t - DAY })),
+];
 const modelRequests: string[] = [];
 const reset = () => {
   rmSync(dir, { recursive: true, force: true });
@@ -89,6 +93,7 @@ async function run(f: Factory, input = {} as Row, expected = "done") {
 
 test("single manual run, untrusted input, authentic quotes, limited tools, isolated synthesis and restart-safe history", async () => {
   reset();
+  write("old", oldWarnings);
   write("one", [...sample, { role: "system", content: "SYSTEM-CANARY" },
     { role: "custom", customType: "compaction", content: "COMPACTION-CANARY", timestamp: t }], { title: "TITLE-CANARY" });
   const f = await boot(undefined, { jobsDir });
@@ -102,7 +107,7 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
     assert.equal(f.factory.pages.pages().length, 1);
     assert.equal(f.factory.pages.pages()[0].made?.jobRunId, r.id);
     assert.match(html, /Почему\? &lt;script&gt;/);
-    assert.doesNotMatch(html, /<script>|ФАЛЬШИВАЯ ЦИТАТА/);
+    assert.doesNotMatch(html, /<script>|ФАЛЬШИВАЯ ЦИТАТА|Частичный анализ|HIDDEN/);
     assert.match(html, /Сначала стоит ответить/);
     assert.ok(html.indexOf("Почему?") < html.indexOf("Продолжим урок."));
     const sub = f.factory.subagents.list()[0];
@@ -136,6 +141,10 @@ test("zero activity, unreadable directory, no candidates, ordinary mistake and n
     const empty = await run(f);
     assert.equal(empty.r.steps.every(s => s.kind === "code"), true);
     assert.equal(empty.html, "");
+    write("old", oldWarnings);
+    const inactive = await run(f);
+    assert.equal(inactive.html, "");
+    assert.ok(inactive.r.steps.every(s => s.kind === "code"));
     rmSync(dir, { recursive: true });
     const error = await run(f, {}, "failed");
     assert.match(error.r.error!, /недоступна/);

@@ -50,6 +50,83 @@ test("side-only activity anchors to a much older paragraph, never replays snapsh
   assert.doesNotMatch(JSON.stringify(s), /Дубль/);
 });
 
+test("a Side Chat anchored on a tool step links to visible teaching and its check, up to the learner's answer", () => {
+  const l = project({ id: "s", messages: [
+    { role: "assistant", id: "technical", timestamp: t - 8, content: [{ type: "toolCall", name: "read", id: "r", arguments: { path: "HIDDEN" } }] },
+    { role: "toolResult", toolCallId: "r", toolName: "read", timestamp: t - 7, content: "HIDDEN" },
+    { role: "assistant", id: "visible", timestamp: t - 6, content: "Начало объяснения" },
+    { role: "custom", customType: "side-question-told", timestamp: t - 5, content: "HIDDEN" },
+    question,
+    { ...answer, details: { answeredAt: t - 3, correct: true } },
+    { role: "assistant", id: "next", timestamp: t - 2, content: "Другая тема" },
+  ], sideChats: [{ id: "side", anchor: { messageId: "technical", partId: "technical-t0", blockText: "HIDDEN" },
+    messages: [{ id: "sq", role: "user", at: end, text: "Почему?" }] }] }, end);
+  const opts = { ...cfg, context: 0 };
+  const [s] = split(l, opts);
+  const wire = payload(l, s.events);
+  const visible = wire.events.find(e => e.text === "Начало объяснения");
+  assert.ok(visible);
+  assert.equal(wire.events.find(e => e.side)?.anchor, visible.message);
+  assert.ok(wire.events.some(e => e.kind === "question" && e.text === "Знак?"));
+  assert.doesNotMatch(JSON.stringify(wire), /technical|HIDDEN|Другая тема/);
+  assert.equal(wire.events.filter(e => e.focus).length, 1);
+});
+
+test("a technical step cannot point across a learner turn, even if it has no visible text", () => {
+  for (const boundary of [
+    { role: "user", content: "Ответ" },
+    { role: "custom", customType: "practice-thinking", details: { text: "Ответ" } },
+    { role: "custom", customType: "practice-next" },
+  ]) {
+    const l = project({ id: "s", messages: [
+      { role: "assistant", id: "tech", timestamp: t - 8, content: [] }, { ...boundary, timestamp: t - 6 }, question,
+    ], sideChats: [{ id: "side", anchor: { messageId: "tech" },
+      messages: [{ id: "sq", role: "user", at: end, text: "Почему?" }] }] }, end);
+    const [s] = split(l, { ...cfg, context: 0 });
+    assert.deepEqual(s.events.map(e => e.text), ["Почему?"]);
+  }
+});
+
+test("investigating a check includes its later Side Chat and the visible explanation outside the selected section", () => {
+  const l = project({ id: "s", messages: [
+    { role: "assistant", id: "technical", timestamp: t + 1, content: [] },
+    { role: "assistant", id: "intro", timestamp: t + 2, content: "Введение" },
+    { ...question, timestamp: t + 3 },
+    { ...answer, timestamp: t + 4, details: { answeredAt: t + 4, correct: true } },
+    { role: "assistant", id: "next", timestamp: t + 5, content: "Другая тема" },
+  ], sideChats: [{ id: "side", anchor: { messageId: "technical" },
+    messages: [{ id: "sq", role: "user", at: end, text: "Почему?" }] }] }, end);
+  const opts = { ...cfg, context: 0 };
+  const sections = split(l, opts);
+  const check = sections.find(s => s.topics.includes("n"))!;
+  const [g] = investigations(l, sections, new Map([[check.id, { section: check.id, selected: true }]]), opts);
+  const wire = payload(l, g.context, g.focus);
+  const side = wire.events.find(e => e.side);
+  assert.ok(side && !side.focus);
+  assert.equal(side.anchor, wire.events.find(e => e.text === "Введение")?.message);
+  assert.ok(!wire.events.some(e => e.text === "Другая тема"));
+});
+
+test("only in-window exclusions affect completeness, including in an active chat", () => {
+  const errors: string[] = [];
+  const secret = { role: "user", content: "password=HIDDEN" };
+  const l = project({ id: "s", messages: [
+    { ...secret, id: "past", timestamp: t }, { ...secret, id: "past", timestamp: t },
+    { role: "user", id: "now", timestamp: t + 1, content: "Вопрос" },
+    { ...secret, id: "now", timestamp: end + 1 },
+  ], sideChats: [{ id: "side", messages: [{ id: "old", role: "user", at: new Date(t).toISOString(), text: secret.content }] }] }, end, errors);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(l.events.map(e => e.text), ["Вопрос"]);
+  project({ id: "s", messages: [
+    { ...secret, id: "now", timestamp: t + 1 }, { ...secret, id: "now", timestamp: end }, { ...secret, id: "missing" },
+  ] }, end, errors);
+  assert.equal(errors.length, 3);
+  assert.match(errors[0], /секрет/);
+  assert.match(errors[1], /повтор ID/);
+  assert.match(errors[2], /нет времени/);
+  assert.doesNotMatch(JSON.stringify(errors), /HIDDEN/);
+});
+
 test("practice, public tools and legacy notes are projected by allowlist", () => {
   const l = project({ id: "pr", kind: "practice", messages: [
     { role: "assistant", id: "m", timestamp: end, content: [
