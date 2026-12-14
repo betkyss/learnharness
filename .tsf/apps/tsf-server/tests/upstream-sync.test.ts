@@ -159,6 +159,68 @@ test("upstream-sync job: quiet run costs $0, new commits trigger conflict/overla
   }
 });
 
+test("upstream choices keep their origin across storage, Telegram and a pending question update", async () => {
+  const tg = makeFakeTelegram();
+  const f = await boot(undefined, { rootDir: tempDir("tsf-choices-"), telegramApi: tg.api });
+  try {
+    const owner = 123456789;
+    await f.api.call("settingsPatch", { body: { telegram: { enabled: true, userId: owner } } });
+    const { tickets, telegram } = f.factory;
+    const { id } = tickets.create({ id: "upstream-sync-cafe123", title: "Plan" });
+    const request = {
+      kind: "question" as const, commit: "aaaa11112222",
+      questions: [{ prompt: "Легенда?", options: [
+        { label: "Оставить", origin: "fork" as const },
+        { label: "Убрать", origin: "upstream" as const },
+        { label: "По кнопке", description: "Новый вариант" },
+      ] }],
+    };
+    const regular = tickets.create({ title: "Other" });
+    assert.throws(() => tickets.askGate(regular.id, request), /upstream-sync/);
+    const asked = tickets.askGate(id, request);
+    assert.deepEqual(asked.gate?.questions?.[0].options.map((o) => o.origin), ["fork", "upstream", undefined]);
+    await telegram.notifyAskApproval(id);
+    assert.match(tg.sent.at(-1)!.text, /A\) .*Наше.*Оставить\n  B\) .*Из оригинала.*Убрать\n  C\) По кнопке — Новый вариант/);
+
+    // A previous request was sent before badges were available. Keep its reply button usable.
+    const before = tickets.askGate(id, { kind: "question", commit: request.commit, questions: [
+      { prompt: "Фон?", options: ["Сплошной", "Прозрачный"] },
+      { prompt: "Закрытие?", options: ["Кнопка", "Клик по фону"] },
+    ] });
+    await telegram.notifyAskApproval(id);
+    const button = tg.sent.at(-1)!.buttons![0][0].data;
+    const sent = tg.sent.length;
+    const askedAt = before.gate!.askedAt;
+    const patch = (origins: unknown[], at = askedAt) =>
+      f.api.call<Ticket>("ticketOptionOrigins", { params: { id }, body: { askedAt: at, origins } });
+    const local = { questionId: "q1", optionId: "o1", origin: "fork" };
+    const incoming = { questionId: "q2", optionId: "o1", origin: "upstream" };
+    const badRequest = (e: TsfError) => e.status === 400;
+    await assert.rejects(patch([local], askedAt - 1), badRequest);
+    await assert.rejects(patch([local, { ...incoming, origin: "unknown" }]), badRequest);
+    await assert.rejects(patch([local, { ...incoming, optionId: "missing" }]), badRequest);
+    await assert.rejects(patch([local, local]), badRequest);
+    assert.deepEqual(tickets.get(id), before);
+    const updated = await patch([local, incoming]);
+    const expected = structuredClone(before);
+    expected.gate!.questions![0].options[0].origin = "fork";
+    expected.gate!.questions![1].options[0].origin = "upstream";
+    assert.deepEqual(updated, { ...expected, updatedAt: updated.updatedAt });
+    await telegram.reconcileGateMessages();
+    assert.equal(tg.sent.length, sent);
+    tg.pushCallback(owner, button);
+    await telegram.pollOnce();
+    assert.match(tg.sent.at(-1)!.text, /Наше.*Сплошной/);
+    assert.match(tg.sent.at(-1)!.text, /Из оригинала.*Кнопка/);
+    tg.pushMessage(owner, "1A, 2B");
+    await telegram.pollOnce();
+    assert.equal(tickets.get(id)?.gate?.status, "answered");
+    await assert.rejects(patch([local]), badRequest);
+  } finally {
+    await f.close();
+  }
+});
+
 test("upstream auto-deploy enforces upstream-only + ancestor guardrails and notifies Telegram; question gate blocks Approve", async () => {
   const tg = makeFakeTelegram();
   const OWNER = 485386061;

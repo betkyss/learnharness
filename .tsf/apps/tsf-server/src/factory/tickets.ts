@@ -5,8 +5,10 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   COMMAND_OUTCOMES,
   LEARNING_JOB,
+  OPTION_ORIGINS,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
+  UPSTREAM_TICKET_PREFIX,
   formatGateAnswers,
   formatGateQuestions,
   isActionableTicket,
@@ -16,6 +18,7 @@ import {
   type CommandOutcome,
   type GateDecision,
   type LocalCommitRequest,
+  type OptionOrigin,
   type Ticket,
   type TicketCommand,
   type TicketGate,
@@ -152,7 +155,13 @@ function sanitizePlan(raw: unknown): TicketSubtask[] {
   });
 }
 
-function sanitizeQuestions(raw: unknown): TicketQuestion[] {
+function optionOrigin(value: unknown): OptionOrigin {
+  const origin = OPTION_ORIGINS.find((item) => item === value);
+  if (!origin) throw new TicketError("Option origin must be upstream or fork.");
+  return origin;
+}
+
+function sanitizeQuestions(raw: unknown, upstreamSync: boolean): TicketQuestion[] {
   if (!Array.isArray(raw) || raw.length === 0) throw new TicketError("questions must be a non-empty array.");
   if (raw.length > 12) throw new TicketError("At most 12 questions per request.");
   const seenQ = new Set<string>();
@@ -180,14 +189,19 @@ function sanitizeQuestions(raw: unknown): TicketQuestion[] {
         return { id: optId, label };
       }
       if (!rawOpt || typeof rawOpt !== "object") throw new TicketError(`Question "${prompt}" option ${oi + 1} must be a string or object.`);
-      const orec = rawOpt as { id?: unknown; label?: unknown; description?: unknown };
+      const orec = rawOpt as { id?: unknown; label?: unknown; description?: unknown; origin?: unknown };
       const label = typeof orec.label === "string" ? orec.label.trim().slice(0, 160) : "";
       if (!label) throw new TicketError(`Question "${prompt}" option ${oi + 1} needs a non-empty label.`);
       let optId = typeof orec.id === "string" && orec.id.trim() ? orec.id.trim().slice(0, 32) : `o${oi + 1}`;
       while (seenOpt.has(optId)) optId = `o${oi + 1}-${SHORT_ID().slice(0, 4)}`;
       seenOpt.add(optId);
       const description = typeof orec.description === "string" && orec.description.trim() ? orec.description.trim().slice(0, 240) : undefined;
-      return { id: optId, label, ...(description ? { description } : {}) };
+      const option: TicketQuestionOption = { id: optId, label, ...(description ? { description } : {}) };
+      if (orec.origin !== undefined) {
+        if (!upstreamSync) throw new TicketError("Option origins are only available on upstream-sync tickets.");
+        option.origin = optionOrigin(orec.origin);
+      }
+      return option;
     });
 
     const multiSelect = rec.multiSelect === true || rec.multi_select === true;
@@ -231,7 +245,7 @@ function sanitizeAnswers(questions: readonly TicketQuestion[], raw: unknown): Ti
 export interface AskGateQuestionInput {
   id?: string;
   prompt: string;
-  options: (string | { id?: string; label: string; description?: string })[];
+  options: (string | { id?: string; label: string; description?: string; origin?: OptionOrigin })[];
   multiSelect?: boolean;
   multi_select?: boolean;
 }
@@ -473,7 +487,7 @@ export class TicketStore {
     }
     const kind: TicketGateKind = input.command ? "command" : input.kind === "question" ? "question" : "approval";
     const question = (input.question ?? "").trim();
-    const questions = input.questions?.length ? sanitizeQuestions(input.questions) : undefined;
+    const questions = input.questions?.length ? sanitizeQuestions(input.questions, id.startsWith(UPSTREAM_TICKET_PREFIX)) : undefined;
     if (kind === "approval" && !question) throw new TicketError("An approval request needs a summary question.");
     if (kind === "question" && !question && !questions?.length) {
       throw new TicketError("A question gate needs structured questions or question text.");
@@ -498,6 +512,31 @@ export class TicketStore {
     this.db
       .prepare("UPDATE tickets SET status = 'review', gate = ?, local_commit = NULL, notes = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(gate), JSON.stringify(notes), Date.now(), id);
+    return this.changed(id);
+  }
+
+  /** Annotate an existing request without asking again, changing its options or answering it. */
+  setOptionOrigins(id: string, askedAt: number, origins: unknown): Ticket {
+    const ticket = this.get(id);
+    const gate = ticket?.gate;
+    if (!id.startsWith(UPSTREAM_TICKET_PREFIX) || ticket?.status !== "review" || gate?.kind !== "question" ||
+        gate.status !== "pending" || gate.askedAt !== askedAt || !gate.questions?.length) {
+      throw new TicketError("Expected the current pending upstream-sync questions.");
+    }
+    if (!Array.isArray(origins) || !origins.length) throw new TicketError("Provide option origins to update.");
+    const previous = JSON.stringify(gate);
+    const seen = new Set<TicketQuestionOption>();
+    for (const entry of origins) {
+      const question = gate.questions.find((q) => q.id === entry?.questionId);
+      const option = question?.options.find((o) => o.id === entry.optionId);
+      if (!option || seen.has(option)) throw new TicketError("Unknown or duplicate question option.");
+      seen.add(option);
+      if (entry.origin === null) delete option.origin;
+      else option.origin = optionOrigin(entry.origin);
+    }
+    const result = this.db.prepare("UPDATE tickets SET gate = ?, updated_at = ? WHERE id = ? AND status = 'review' AND gate = ?")
+      .run(JSON.stringify(gate), Date.now(), id, previous);
+    if (!result.changes) throw new TicketError("The question request has changed.");
     return this.changed(id);
   }
 

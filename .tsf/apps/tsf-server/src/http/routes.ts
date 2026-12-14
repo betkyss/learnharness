@@ -330,6 +330,11 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
     ticketProofDelete: (req, res) => {
       res.json(factory.tickets.deleteProof(param(req.params.id), param(req.params.proofId)));
     },
+    ticketOptionOrigins: (req, res) => {
+      const b = body(req);
+      if (!Number.isSafeInteger(b.askedAt)) throw invalid("askedAt must identify the pending request");
+      res.json(factory.tickets.setOptionOrigins(param(req.params.id), b.askedAt as number, b.origins));
+    },
     ticketAnswer: async (req, res) => {
       const b = body(req);
       const decision = str(b, "decision", 32);

@@ -22,6 +22,7 @@ import {
   X,
 } from "@lucide/vue";
 import {
+  OPTION_ORIGIN_LABELS,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
   TICKET_STATUS_LABELS,
@@ -86,7 +87,7 @@ const proofInput = ref<HTMLInputElement>();
 const lightboxUrl = ref<string | null>(null);
 
 watch(
-  () => [active.value?.id, active.value?.gate?.askedAt] as const,
+  [() => active.value?.id, () => active.value?.gate?.askedAt],
   ([id], [prevId]) => {
     if (id !== prevId) {
       editingTitle.value = false;
@@ -458,7 +459,14 @@ async function workNow() {
                   </span>
                   <span class="option-letter mono">{{ optionLetter(oi) }}</span>
                   <span class="option-body">
-                    <span class="option-label">{{ opt.label }}</span>
+                    <span class="option-label">
+                      {{ opt.label }}
+                      <span v-if="opt.origin" class="option-origin">
+                        <GitCommitHorizontal v-if="opt.origin === 'upstream'" :size="14" aria-hidden="true" />
+                        <GitBranch v-else :size="14" aria-hidden="true" />
+                        {{ OPTION_ORIGIN_LABELS[opt.origin] }}
+                      </span>
+                    </span>
                     <span v-if="opt.description" class="option-desc">{{ opt.description }}</span>
                   </span>
                 </button>

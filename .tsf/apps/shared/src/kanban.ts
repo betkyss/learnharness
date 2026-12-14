@@ -67,10 +67,19 @@ export const COMMAND_OUTCOMES: Record<CommandOutcome, string> = {
   interrupted: "Выполнение прервано, проверьте результат",
 };
 
+export const OPTION_ORIGINS = ["upstream", "fork"] as const;
+export type OptionOrigin = (typeof OPTION_ORIGINS)[number];
+export const OPTION_ORIGIN_LABELS: Record<OptionOrigin, string> = {
+  upstream: "Из оригинала",
+  fork: "Наше",
+};
+
 export interface TicketQuestionOption {
   id: string;
   label: string;
   description?: string;
+  /** Dominant implementation in an upstream sync. Omitted for independent or evenly mixed solutions. */
+  origin?: OptionOrigin;
 }
 
 export interface TicketQuestion {
@@ -232,7 +241,7 @@ const OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 export const optionLetter = (index: number): string => OPTION_LETTERS[index] ?? String(index + 1);
 
 /** Format a question gate's summary and structured questions for plain-text surfaces (notes, Telegram, CLI, agent). */
-export function formatGateQuestions(gate: Pick<TicketGate, "question" | "questions">): string {
+export function formatGateQuestions(gate: Pick<TicketGate, "question" | "questions">, showOrigins = true): string {
   const blocks: string[] = [];
   const intro = gate.question.trim();
   if (intro) blocks.push(intro);
@@ -240,7 +249,10 @@ export function formatGateQuestions(gate: Pick<TicketGate, "question" | "questio
     gate.questions.forEach((q, qi) => {
       const lines = [`Q${qi + 1}: ${q.prompt}${q.multiSelect ? " (можно несколько)" : ""}`];
       q.options.forEach((opt, oi) => {
-        lines.push(`  ${optionLetter(oi)}) ${opt.label}${opt.description ? ` — ${opt.description}` : ""}`);
+        const badge = showOrigins && opt.origin
+          ? `[${opt.origin === "upstream" ? "─●─" : "⎇"} ${OPTION_ORIGIN_LABELS[opt.origin]}] `
+          : "";
+        lines.push(`  ${optionLetter(oi)}) ${badge}${opt.label}${opt.description ? ` — ${opt.description}` : ""}`);
       });
       blocks.push(lines.join("\n"));
     });

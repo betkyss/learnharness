@@ -14,6 +14,23 @@ const PAGE_HTML = `<div class="stack">
 
 export const FAUX_RULES: FauxRule[] = [
   (turn) => {
+    if (turn.lastUser !== "Ask the test upstream questions") return undefined;
+    if (turn.results.length) return say(turn.results[0].text);
+    return call("kanban_ask_questions", {
+      ticket_id: "upstream-sync-test",
+      questions: [
+        { prompt: "Как показывать легенду?", options: [
+          { label: "Оставить поверх холста", origin: "fork" },
+          { label: "Показывать по кнопке" },
+          { label: "Убрать легенду", origin: "upstream" },
+        ] },
+        { prompt: "Что ещё сохранить?", multi_select: true, options: [
+          { label: "Сплошной фон" }, { label: "Закрытие по фону" },
+        ] },
+      ],
+    });
+  },
+  (turn) => {
     if (turn.lastUser !== "Test an unsolicited suggestion") return undefined;
     if (turn.results.length) return say(turn.results[0].text);
     return call("jobs_run", { id: "analyze-learning-friction", input: { period: "3w", source: "local", budget: 0 } });

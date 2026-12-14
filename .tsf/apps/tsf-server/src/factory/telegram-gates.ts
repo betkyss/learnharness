@@ -8,8 +8,12 @@ export const TELEGRAM_DELETE_LIMIT_MS = 48 * 60 * 60 * 1000;
 // Twelve ASCII characters leave enough room for the full ticket ID in callback_data.
 export function telegramGateKey(gate: TicketGate): string {
   if (gate.command) return gate.command.key;
+  // Origin badges may be added after delivery. Existing reply buttons still refer to the same options.
+  const questions = gate.questions?.map((q) => ({
+    ...q, options: q.options.map(({ origin, ...option }) => option),
+  }));
   return createHash("sha256")
-    .update(JSON.stringify([gate.askedAt, gate.commit, gate.kind ?? "approval", gate.question, gate.questions]))
+    .update(JSON.stringify([gate.askedAt, gate.commit, gate.kind ?? "approval", gate.question, questions]))
     .digest("base64url")
     .slice(0, 12);
 }

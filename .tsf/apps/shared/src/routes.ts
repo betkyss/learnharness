@@ -51,6 +51,7 @@ export const ROUTES = {
   ticketNote: { method: "POST", path: "/v1/tickets/:id/notes" },
   ticketProof: { method: "POST", path: "/v1/tickets/:id/proofs" },
   ticketProofDelete: { method: "DELETE", path: "/v1/tickets/:id/proofs/:proofId" },
+  ticketOptionOrigins: { method: "PATCH", path: "/v1/tickets/:id/option-origins" },
   ticketAnswer: { method: "POST", path: "/v1/tickets/:id/answer" },
   ticketMerge: { method: "POST", path: "/v1/tickets/:id/merge" },
   ticketLocalDiff: { method: "GET", path: "/v1/tickets/:id/local-commit/:key" },

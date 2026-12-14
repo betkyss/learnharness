@@ -1076,7 +1076,8 @@ export class TelegramService {
     const body = text.slice(text.indexOf("\n") + 1);
     const card = text.startsWith(`${ticket.id}\n`) ? text.split("\n\nПоследние заметки:\n", 1)[0] : "";
     if (gate.kind === "question") {
-      const questions = formatGateQuestions(gate);
+      // These older buttons predate option badges, even if the request has since been annotated.
+      const questions = formatGateQuestions(gate, false);
       return (text.startsWith("Ждёт ответа: ") && body === `${ticket.id}\n\n${questions.slice(0, 3500)}`) ||
         card.endsWith(`\nЖдёт ответа:\n${questions.slice(0, 1800)}`);
     }

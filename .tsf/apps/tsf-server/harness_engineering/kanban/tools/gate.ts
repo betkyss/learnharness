@@ -1,6 +1,7 @@
 // Human gate and deploy tools: non-blocking kanban_ask_approval, commit-pinned kanban_merge_deploy, and
 // kanban_deploy_pending for draining tickets queued while MacBook was offline.
 import { StringEnum, Type } from "@earendil-works/pi-ai";
+import { OPTION_ORIGINS } from "@tsf/shared";
 import { defineAppTool, toolError, toolText } from "#durable";
 import type { FactoryDeps } from "../../../src/factory/deps.ts";
 import { gitHead, worktreeStatus } from "../../../src/factory/worktree.ts";
@@ -69,6 +70,9 @@ export function askQuestionsTool(deps: FactoryDeps) {
   const OptionSchema = Type.Object({
     id: Type.Optional(Type.String({ description: "Short stable option id (optional; defaults to o1, o2, ...)." })),
     label: Type.String({ description: "Concise option label shown as a selectable choice." }),
+    origin: Type.Optional(StringEnum(OPTION_ORIGINS, {
+      description: "For upstream-sync-* only, mark the implementation this choice mostly uses: upstream for incoming changes, fork for our existing logic. Omit for independent, evenly mixed or unclear choices. The UI supplies the badge.",
+    })),
     description: Type.Optional(Type.String({ description: "Optional short trade-off or detail for this option." })),
   });
   const QuestionSchema = Type.Object({

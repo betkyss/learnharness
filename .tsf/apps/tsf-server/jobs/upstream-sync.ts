@@ -263,6 +263,7 @@ export default defineJob({
         "3. **Duplicate functionality → upstream wins**: if upstream implemented the exact same feature or bug fix that the fork previously added, choose upstream's implementation and cleanly remove the fork's redundant implementation, workarounds, and obsolete tests.",
         "4. **Never guess on ambiguity**: if there is a non-trivial conflict, competing UX/architecture choice, or uncertainty about whether to keep vs replace a fork feature, STOP and ask the developer with `kanban_ask_questions`.",
         "5. **Never show calendar dates** anywhere in notes, questions, or summaries.",
+        "6. For every question option, set `origin` to `upstream` if it mostly adopts incoming logic or `fork` if it mostly keeps our implementation. Omit it for independent, evenly mixed, uncertain or procedural choices. The interface adds the badges.",
         "",
         "## Workflow",
         "",
