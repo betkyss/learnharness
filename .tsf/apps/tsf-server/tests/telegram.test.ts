@@ -9,15 +9,21 @@ import { TsfError, type FactoryState, type Settings } from "@tsf/shared";
 import type { DeployExecutor } from "../src/factory/deploy.ts";
 import { createWorktree, git, gitHead, mergePinnedCommit } from "../src/factory/worktree.ts";
 import { GATE_REFRESH_MS } from "../src/factory/telegram-gates.ts";
-import type { TelegramApi, TelegramKeyboard, TelegramSentMessage, TelegramUpdate } from "../src/factory/telegram.ts";
+import { createTelegramApi, type TelegramApi, type TelegramKeyboard, type TelegramSentMessage, type TelegramUpdate } from "../src/factory/telegram.ts";
 import { boot, tempDir, TOKEN } from "./boot.ts";
 
 const USER = 42;
+type Reply = Parameters<TelegramApi["sendMessage"]>[3];
+const dataFor = (message: { buttons?: TelegramKeyboard }, text: RegExp) => {
+  const button = message.buttons?.flat().find(b => text.test(b.text));
+  assert.ok(button, "Missing " + text + " in " + JSON.stringify(message.buttons));
+  return button.data;
+};
 
 /** A stand-in Bot API: tests push updates in, read messages out, and no network is touched. */
 class FakeTelegram implements TelegramApi {
   updates: TelegramUpdate[] = [];
-  sent: (TelegramSentMessage & { chatId: number; text: string; buttons?: TelegramKeyboard })[] = [];
+  sent: (TelegramSentMessage & { chatId: number; text: string; buttons?: TelegramKeyboard; reply?: Reply })[] = [];
   answered: { id: string; text?: string }[] = [];
   deleted: number[] = [];
   edited: { messageId: number; text: string; buttons?: TelegramKeyboard }[] = [];
@@ -28,8 +34,8 @@ class FakeTelegram implements TelegramApi {
     return this.updates.filter((u) => u.update_id >= offset);
   }
 
-  async sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard): Promise<TelegramSentMessage> {
-    const message = { chatId, text, buttons, message_id: this.seq++, date: Math.floor(this.now() / 1000) };
+  async sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard, reply?: Reply): Promise<TelegramSentMessage> {
+    const message = { chatId, text, buttons, reply, message_id: this.seq++, date: Math.floor(this.now() / 1000) };
     this.sent.push(message);
     return message;
   }
@@ -164,9 +170,13 @@ test("local commit review refreshes stale snapshots, survives restart and resume
     assert.match(diff, /\+final/);
     assert.doesNotMatch(diff, /staged|live settings|private draft/);
     await f.factory.telegram.settle();
-    assert.ok(fake.last.includes(request.message));
-    assert.ok(fake.last.includes("новый.ts"));
-    assert.doesNotMatch(fake.last, /\+final|settings.json|notes.tmp/);
+    assert.doesNotMatch(fake.last, /новый\.ts/);
+    fake.callback(dataFor(fake.sent[0], /Проверить/), USER, fake.sent[0]);
+    await f.factory.telegram.pollOnce();
+    const preview = fake.edited.at(-1)!;
+    assert.ok(preview.text.includes(request.message));
+    assert.ok(preview.text.includes("новый.ts"));
+    assert.doesNotMatch(preview.text, /\+final|settings.json|notes.tmp/);
     write("local file.ts", "changed after preview");
     await f.api.call("ticketLocalCommit", { params, body: { decision: "commit" } });
     assert.equal(await gitHead(root), base);
@@ -218,7 +228,9 @@ test("upstream waits for a separate Telegram decision, honours deferral and rech
     await telegram.settle();
     const first = tickets.get(id)!.localCommit!;
     assert.equal(first.upstreamCommit, head);
-    assert.ok(fake.last.includes("отправит оба коммита"));
+    fake.callback(dataFor(fake.sent[0], /Проверить/), USER, fake.sent[0]);
+    await telegram.pollOnce();
+    assert.ok(fake.edited.at(-1)!.text.includes("отправит оба коммита"));
     assert.deepEqual(tickets.actionable(), []);
     fake.callback(fake.sent[0].buttons![1][0].data);
     await telegram.pollOnce();
@@ -230,7 +242,10 @@ test("upstream waits for a separate Telegram decision, honours deferral and rech
     await telegram.settle();
     const request = fake.sent.at(-1)!;
     assert.notEqual(tickets.get(id)?.localCommit?.key, first.key);
-    fake.callback(request.buttons![0][0].data, USER, request);
+    fake.callback(dataFor(request, /Проверить/), USER, request);
+    await telegram.pollOnce();
+    assert.equal(executor.deploys, 0);
+    fake.callback(dataFor(fake.edited.at(-1)!, /Закоммитить/), USER, request);
     await telegram.pollOnce();
     await telegram.settle();
     assert.equal(tickets.get(id)?.status, "done", fake.last);
@@ -314,63 +329,54 @@ test("telegram bootstrap, allowlist, board commands and the create wizard", asyn
     await f.factory.telegram.pollOnce();
     assert.equal(fake.sent.length, before, "a stranger is ignored");
 
-    // /start opens an interactive menu with inline buttons (no wall of slash commands).
-    fake.message("/start", USER);
+    fake.message("/start");
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /LearnHarness Factory/);
-    assert.match(fake.last, /Ждёт ответа:/);
-    const menuData = fake.sent.at(-1)?.buttons?.flat().map((b) => b.data) ?? [];
-    assert.ok(menuData.includes("m:board"));
-    assert.ok(menuData.includes("m:tickets"));
-    assert.ok(menuData.includes("m:new"));
-    assert.ok(menuData.includes("m:deploy"));
-    assert.ok(menuData.includes("m:probe"));
-
-    // The create wizard: title, details, priority button.
-    fake.callback("m:new", USER);
+    assert.equal(fake.sent.at(-1)!.reply, "menu");
+    fake.message("➕ Тикет");
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Как назвать/);
-    fake.message("Fix login", USER);
+    assert.equal(fake.sent.at(-1)!.reply, "remove");
+    fake.message("Fix login\nКнопка входа пропадает");
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Опиши задачу/);
-    fake.message("Кнопка входа пропадает", USER);
+    const draft = fake.sent.at(-1)!;
+    assert.equal(fake.sent.at(-2)!.reply, "menu");
+    assert.match(draft.text, /Кнопка входа/);
+    assert.deepEqual(draft.buttons!.slice(0, 2).flat().map(b => b.text), ["Низкий", "✓ Обычный", "Высокий", "Срочный"]);
+    fake.callback(dataFor(draft, /Высокий/), USER, draft);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Приоритет/);
-    assert.deepEqual(
-      fake.sent.at(-1)?.buttons?.[0].map((b) => b.data),
-      ["prio:low", "prio:normal", "prio:high"],
-    );
-    fake.callback("prio:high", USER);
+    assert.equal(f.factory.tickets.list().length, 0);
+    fake.callback(dataFor(draft, /Создать/), USER, draft);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Тикет создан/);
-    const ticket = f.factory.tickets.get("fix-login");
-    assert.ok(ticket, "the wizard created the ticket");
+    assert.equal(f.factory.tickets.list().length, 0, "old revision of the draft was ignored");
+    const create = dataFor(fake.edited.at(-1)!, /Создать/);
+    fake.callback(create, USER, draft);
+    fake.callback(create, USER, draft);
+    await f.factory.telegram.pollOnce();
+    assert.equal(f.factory.tickets.list().length, 1);
+    const ticket = f.factory.tickets.get("fix-login")!;
     assert.equal(ticket.status, "queue");
     assert.equal(ticket.priority, "high");
     assert.equal(ticket.description, "Кнопка входа пропадает");
 
-    // Board, interactive status picker, clickable ticket card, and slash commands still work.
-    fake.callback("m:board", USER);
+    fake.message("📋 Доска");
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Очередь: 1/);
-    assert.match(fake.last, /Ждёт ответа: 0/);
-    assert.match(fake.last, /MacBook:/);
-
-    fake.callback("m:tickets", USER);
+    const board = fake.sent.at(-1)!;
+    assert.match(board.text, /MacBook/);
+    assert.ok(dataFor(board, /Решения +0/));
+    fake.callback(dataFor(board, /Очередь +1/), USER, board);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Выбери колонку доски/);
-    fake.callback("m:s:queue", USER);
+    const list = fake.edited.at(-1)!;
+    assert.doesNotMatch(list.text, /Fix login/);
+    fake.callback(dataFor(list, /Fix login/), USER, board);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /- fix-login \[высокий\] Fix login/);
-    assert.ok(fake.sent.at(-1)?.buttons?.flat().some((b) => b.data === "m:open:fix-login"));
-    fake.callback("m:open:fix-login", USER);
+    assert.match(fake.edited.at(-1)!.text, /Очередь/);
+    fake.callback(dataFor(fake.edited.at(-1)!, /Данные/), USER, board);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /Статус: Очередь/);
-    assert.match(fake.last, /Приоритет: высокий/);
+    assert.match(fake.edited.at(-1)!.text, /Высокий/);
 
     fake.message("/tickets готово", USER);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /тикетов нет/);
+    assert.match(fake.last, /нет тикетов/);
     fake.message("/ticket missing", USER);
     await f.factory.telegram.pollOnce();
     assert.match(fake.last, /Нет тикета missing/);
@@ -401,9 +407,12 @@ test("telegram gate buttons queue approval or send the ticket back with a reason
     await f.factory.telegram.notifyAskApproval("fix-login");
     const request = fake.sent.at(-1);
     assert.ok(request);
-    assert.match(request.text, /Нужен апрув: Fix login/);
-    assert.deepEqual(request.buttons?.flat().map((button) => button.text), ["Approve", "Needs work"]);
-    const approveButton = request.buttons![0][0].data;
+    assert.match(request.text, /Готово к слиянию: Fix login/);
+    fake.callback(dataFor(request, /Проверить/), USER, request);
+    await f.factory.telegram.pollOnce();
+    assert.equal(f.factory.tickets.get("fix-login")!.gate?.status, "pending");
+    assert.match(fake.edited.at(-1)!.text, /111111111.*main-fork/);
+    const approveButton = dataFor(fake.edited.at(-1)!, /Слить и выложить/);
     fake.callback(approveButton, USER, request);
     await f.factory.telegram.pollOnce();
     await f.factory.telegram.settle();
@@ -454,8 +463,8 @@ test("telegram gate buttons queue approval or send the ticket back with a reason
     await f.factory.telegram.notifyAskApproval("redesign-modal");
     assert.match(fake.last, /Ждёт ответа: Redesign modal/);
     const questionNotice = fake.sent.at(-1)!;
-    assert.equal(questionNotice.buttons![0][0].text, "Ответить");
-    fake.callback(questionNotice.buttons![0][0].data, USER, questionNotice);
+    assert.doesNotMatch(questionNotice.text, /Где кнопка/);
+    fake.callback(dataFor(questionNotice, /на всё текстом/), USER, questionNotice);
     await f.factory.telegram.pollOnce();
     const questionPrompt = fake.sent.at(-1)!;
     assert.match(questionPrompt.text, /Где кнопка\?/);
@@ -476,8 +485,8 @@ test("telegram gate buttons queue approval or send the ticket back with a reason
     f.factory.tickets.markDeployed(["redesign-modal"], "4444444444444444444444444444444444444444");
     fake.message("/tickets готово", USER);
     await f.factory.telegram.pollOnce();
-    assert.match(fake.last, /- redesign-modal Redesign modal/);
-    assert.doesNotMatch(fake.last, /правки/);
+    assert.ok(dataFor(fake.sent.at(-1)!, /Redesign modal/));
+    assert.doesNotMatch(JSON.stringify(fake.sent.at(-1)!.buttons), /правки/);
 
     // A stale button (the gate is already answered) changes nothing and does not crash the poll loop.
     const settled = fake.sent.length;
@@ -512,6 +521,9 @@ test("telegram accepts a matching pre-upgrade approval and retires a stale one",
     assert.ok(fake.deleted.includes(stale.message_id));
 
     fake.callback(button, USER, { ...current, text: currentText });
+    await f.factory.telegram.pollOnce();
+    assert.equal(f.factory.tickets.get(ticket.id)?.gate?.status, "pending");
+    fake.callback(dataFor(fake.edited.at(-1)!, /Слить/), USER, current);
     await f.factory.telegram.pollOnce();
     await f.factory.telegram.settle();
     assert.equal(f.factory.tickets.get(ticket.id)?.gate?.status, "approved");
@@ -550,14 +562,18 @@ test("telegram accepts consecutive approvals while a deployment is building", as
       f.factory.tickets.askGate(ticket.id, { question: "Ready?", commit });
       await f.factory.telegram.notifyAskApproval(ticket.id);
       const notice = fake.sent.at(-1)!;
-      fake.callback(notice.buttons![0][0].data, USER, notice);
+      fake.callback(dataFor(notice, /Проверить/), USER, notice);
+      await f.factory.telegram.pollOnce();
       accepted.push(ticket.id);
+    }
+    for (const preview of fake.edited) {
+      fake.callback(dataFor(preview, /Слить/), USER, fake.sent.find(m => m.message_id === preview.messageId));
     }
     fake.message("/board");
 
     assert.equal(await f.factory.telegram.pollOnce(), 3);
-    assert.equal(fake.answered.length, 2);
-    assert.match(fake.last, /Ждёт ответа/);
+    assert.equal(fake.answered.length, 4);
+    assert.match(fake.last, /Доска/);
     assert.equal(fake.sent.length, 3, "no duplicate deploy attempt or error goes to Telegram");
     assert.equal(f.factory.deploy.status().deploying, true);
     assert.equal(executor.merges, 1);
@@ -646,7 +662,7 @@ test("telegram announces a MacBook that returns, reports a board deploy, and the
     // Repeated notifyBoardDeploy with the same pending state is deduplicated (no 2-minute cron spam).
     await f.factory.telegram.notifyBoardDeploy();
     const afterFirstWarn = fake.sent.length;
-    assert.match(fake.last, /Деплой не завершён: ждут 1\./);
+    assert.match(fake.last, /Ждут выкладки — 1/);
     await f.factory.telegram.notifyBoardDeploy();
     await f.factory.telegram.notifyBoardDeploy();
     assert.equal(fake.sent.length, afterFirstWarn, "identical pending deploy alerts must not repeat");
@@ -658,7 +674,7 @@ test("telegram announces a MacBook that returns, reports a board deploy, and the
     const res = await f.factory.deploy.deployPending();
     assert.equal(res.status, "deployed");
     await f.factory.telegram.notifyBoardDeploy();
-    assert.match(fake.last, /Деплой готов/);
+    assert.match(fake.last, /Выкладка завершена/);
     assert.equal(f.factory.tickets.get("pending-one")!.status, "done");
     const afterSuccess = fake.sent.length;
     await f.factory.telegram.notifyBoardDeploy();
@@ -692,18 +708,22 @@ test("private command buttons show the complete script and consume the same requ
     const ask = async () => {
       const t = await commands.ask(id, { directory: "worktree", purpose: "Проверка", impact: "Создаст файл", script });
       await telegram.settle();
+      const notice = fake.sent.at(-1)!;
+      assert.doesNotMatch(notice.text, /printf/);
+      fake.callback(dataFor(notice, /Посмотреть команду/), USER, notice);
+      await telegram.pollOnce();
       return t.gate!.command!.key;
     };
     const key = await ask();
     assert.ok(fake.sent.length > 1);
-    assert.ok(fake.sent.slice(0, -1).every((m) => !m.buttons));
+    assert.ok(fake.sent.slice(1, -1).every((m) => !m.buttons));
     assert.ok(fake.sent.every((m) => m.chatId === USER && m.text.length <= 4096));
-    const text = fake.sent.map((m) => m.text.replace(/^Часть \d+ из \d+\n/, "")).join("");
+    const text = fake.sent.slice(1).map((m) => m.text.replace(/^Часть \d+ из \d+\n/, "")).join("");
     assert.ok(text.endsWith(script));
     assert.ok(text.includes("Создаст файл"));
     assert.ok(text.includes(wt.path));
     const [run, decline] = fake.sent.at(-1)!.buttons![0];
-    assert.deepEqual([run.text, decline.text], ["Выполнить один раз", "Отклонить"]);
+    assert.deepEqual([run.text, decline.text], ["▶ Выполнить один раз", "✖ Отклонить"]);
     assert.ok(Buffer.byteLength(run.data) <= 64);
     fake.callback(run.data, USER + 1);
     fake.callback(run.data);
@@ -758,11 +778,309 @@ test("learning notifications point to the ticket and old Telegram buttons cannot
     const ticket = tickets.list().find(t => t.learningRunId === run.id)!;
     assert.ok(request.text.includes(ticket.id));
     assert.match(request.text, /Запрос к человеку/);
-    assert.ok(!request.buttons);
+    assert.ok(request.buttons?.flat().every(b => /^(details:|m:open:|m:home)/.test(b.data)));
     fake.callback("learn:" + run.id + ":yes");
     await telegram.pollOnce();
     assert.equal(tickets.get(ticket.id)?.status, "review");
     assert.ok(!jobs.getRun(run.id)?.steps.some(s => s.key === "collect"));
     await jobs.stop(run.id);
+  } finally { await f.close(); }
+});
+
+test("Telegram sends one native four-button keyboard, hides it for typing and keeps inline controls separate", async (t) => {
+  const calls: { reply_markup: Record<string, unknown> }[] = [];
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)));
+    return Response.json({ ok: true, result: { message_id: 1, date: 1 } });
+  });
+  const api = createTelegramApi("offline");
+  await api.sendMessage(USER, "Домой", undefined, "menu");
+  await api.sendMessage(USER, "Введите текст", undefined, "remove");
+  await api.sendMessage(USER, "Выбор", [[{ text: "Далее", data: "next" }]]);
+  assert.deepEqual(calls.map(c => c.reply_markup), [
+    { keyboard: [[{ text: "📥 Решения" }, { text: "📋 Доска" }], [{ text: "➕ Тикет" }, { text: "💻 MacBook" }]], resize_keyboard: true, is_persistent: false },
+    { remove_keyboard: true },
+    { inline_keyboard: [[{ text: "Далее", callback_data: "next" }]] },
+  ]);
+});
+
+test("question steps survive restart, allow multiple and custom answers, review, edit and submit once", async () => {
+  const fake = new FakeTelegram();
+  const options = { telegramApi: fake };
+  let f = await boot(undefined, options);
+  try {
+    await enable(f, USER);
+    const id = "upstream-sync-" + "x".repeat(34);
+    const { tickets, telegram } = f.factory;
+    tickets.create({ id, title: "Слияние" });
+    tickets.askGate(id, { kind: "question", commit: "abcdef123", questions: [
+      { prompt: "Как показывать легенду?", options: [
+        { id: "keep", label: "Оставить", description: "Видна сразу", origin: "fork" },
+        { id: "toggle", label: "По кнопке" },
+        { id: "omit", label: "Убрать", origin: "upstream" },
+      ] },
+      { prompt: "Что сохранить?", multi_select: true, options: [
+        { label: "Очень длинный вариант ответа, который должен быть виден целиком" }, "Фон", "Оверлей",
+      ] },
+    ] });
+    await telegram.notifyAskApproval(id);
+    const source = fake.sent.at(-1)!;
+    const press = async (data: string, message: TelegramSentMessage = source) => {
+      fake.callback(data, USER, message);
+      assert.equal(await f.factory.telegram.pollOnce(), 1);
+    };
+    const screen = () => fake.edited.at(-1)!;
+    await press(dataFor(source, /по шагам/));
+    assert.match(screen().text, /Вопрос 1 из 2/);
+    assert.doesNotMatch(screen().text, /Что сохранить|Видна сразу/);
+    assert.ok(dataFor(screen(), /Оставить.*Наше/));
+    assert.ok(dataFor(screen(), /Убрать.*Из оригинала/));
+    await press(dataFor(screen(), /Пояснения/));
+    assert.match(screen().text, /Видна сразу/);
+    const first = dataFor(screen(), /По кнопке/);
+    await press(first);
+    const second = screen();
+    assert.match(second.text, /Вопрос 2 из 2/);
+    assert.match(second.text, /который должен быть виден целиком/);
+    assert.ok(!second.buttons!.flat().some(b => /Далее/.test(b.text)));
+    await press(first);
+    assert.equal(screen(), second, "double tap does not pick the next answer");
+    await press(dataFor(second, /☐ A/));
+    await f.close();
+    f = await boot(f.data, options);
+    await press(dataFor(screen(), /☐ B/));
+    assert.ok(dataFor(screen(), /✓ A/));
+    assert.ok(dataFor(screen(), /✓ B/));
+    fake.message("/menu");
+    await f.factory.telegram.pollOnce();
+    await press(dataFor(screen(), /Свой ответ/));
+    fake.message("И масштаб");
+    await f.factory.telegram.pollOnce();
+    const custom = fake.sent.at(-1)!;
+    assert.match(custom.text, /И масштаб/);
+    await press(dataFor(custom, /Далее/), custom);
+    assert.match(screen().text, /Проверьте ответы/);
+    assert.match(screen().text, /По кнопке/);
+    await press(dataFor(screen(), /✎ 1/), custom);
+    await press(dataFor(screen(), /Оставить/), custom);
+    await press(dataFor(screen(), /Далее/), custom);
+    await press(dataFor(screen(), /Комментарий/), custom);
+    fake.message("Без анимации");
+    await f.factory.telegram.pollOnce();
+    const review = fake.sent.at(-1)!;
+    assert.match(review.text, /Без анимации/);
+    const submit = dataFor(review, /Отправить ответы/);
+    assert.equal(f.factory.tickets.get(id)?.gate?.status, "pending");
+    await press(submit, review);
+    await press(submit, review);
+    await f.factory.telegram.settle();
+    const result = f.factory.tickets.get(id)!;
+    assert.equal(result.status, "queue");
+    assert.equal(result.notes.filter(n => n.by === "user").length, 1);
+    assert.deepEqual(result.gate?.answers, [
+      { questionId: "q1", selected: ["keep"] },
+      { questionId: "q2", selected: ["o1", "o2"], custom: "И масштаб" },
+    ]);
+    assert.equal(result.gate?.note, "Без анимации");
+    assert.ok(fake.deleted.includes(review.message_id));
+    const receipts = fake.sent.filter(m => m.text.includes("Сохранено в черновике"));
+    assert.equal(receipts.length, 2);
+    assert.ok(receipts.every(m => fake.deleted.includes(m.message_id)));
+    for (const msg of [...fake.sent, ...fake.edited]) {
+      for (const b of msg.buttons?.flat() ?? []) assert.ok(Buffer.byteLength(b.data) <= 64, b.data);
+    }
+    await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
+  } finally { await f.close(); }
+});
+
+test("Telegram draft cannot submit over a replaced request or a web answer", async () => {
+  const fake = new FakeTelegram();
+  const f = await boot(undefined, { telegramApi: fake });
+  try {
+    await enable(f, USER);
+    const { tickets, telegram } = f.factory;
+    const { id } = tickets.create({ title: "Shared ticket" });
+    async function draft(commit: string) {
+      tickets.askGate(id, { commit, kind: "question", questions: [{ prompt: "Выбор?", options: ["Да", "Нет"] }] });
+      await telegram.notifyAskApproval(id);
+      const msg = fake.sent.at(-1)!;
+      fake.callback(dataFor(msg, /по шагам/), USER, msg);
+      await telegram.pollOnce();
+      fake.callback(dataFor(fake.edited.at(-1)!, /Да/), USER, msg);
+      await telegram.pollOnce();
+      return dataFor(fake.edited.at(-1)!, /Отправить/);
+    }
+    const old = await draft("123456789");
+    const fresh = await draft("abcdef123");
+    fake.callback(old);
+    await telegram.pollOnce();
+    assert.equal(tickets.get(id)?.gate?.status, "pending");
+    await f.api.call("ticketAnswer", { params: { id }, body: { decision: "answered", note: "Через TSF" } });
+    await telegram.settle();
+    fake.callback(fresh);
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /обновлён/);
+    assert.equal(tickets.get(id)?.gate?.note, "Через TSF");
+    await f.factory.agent().conversation.waitForIdle(f.factory.durable.ctx);
+  } finally { await f.close(); }
+});
+
+test("board shows five titles per page, returns to the same page and counts only open decisions", async () => {
+  const fake = new FakeTelegram();
+  const f = await boot(undefined, { telegramApi: fake });
+  try {
+    await enable(f, USER);
+    const { telegram, tickets } = f.factory;
+    for (let i = 0; i < 13; i++) {
+      tickets.create({ id: "x".repeat(46) + String(i).padStart(2, "0"), title: "Тикет " + i, description: "Детальное описание", status: "done" });
+    }
+    const commit = "abc123456";
+    for (const title of ["Approved", "Waiting"]) {
+      const t = tickets.create({ title });
+      tickets.askGate(t.id, { question: "Merge?", commit });
+    }
+    tickets.answerGate("approved", "approved");
+    fake.message("📋 Доска");
+    await telegram.pollOnce();
+    const board = fake.sent.at(-1)!;
+    assert.ok(dataFor(board, /На проверке +2/));
+    assert.ok(dataFor(board, /Решения +1/));
+    const press = async (label: RegExp) => {
+      const data = dataFor(fake.edited.at(-1) ?? board, label);
+      assert.ok(Buffer.byteLength(data) <= 64);
+      fake.callback(data, USER, board);
+      assert.equal(await telegram.pollOnce(), 1);
+      return fake.edited.at(-1)!;
+    };
+    const first = await press(/Готово +13/);
+    assert.equal(first.buttons!.flat().filter(b => b.text.includes("Тикет ")).length, 5);
+    assert.match(first.text, /1–5 из 13/);
+    const second = await press(/Ещё/);
+    assert.match(second.text, /6–10 из 13/);
+    const ticket = await press(/Тикет /);
+    assert.doesNotMatch(ticket.text, /Детальное описание/);
+    assert.match((await press(/Описание/)).text, /Детальное описание/);
+    assert.deepEqual(await press(/Назад/), ticket);
+    assert.deepEqual(await press(/Назад/), second);
+    assert.match((await press(/Ещё/)).text, /11–13 из 13/);
+    assert.deepEqual(await press(/Предыдущие/), second);
+    fake.message("📥 Решения");
+    await telegram.pollOnce();
+    const inbox = fake.sent.at(-1)!;
+    assert.ok(dataFor(inbox, /Waiting/));
+    assert.ok(!inbox.buttons!.flat().some(b => b.text.includes("Approved")));
+  } finally { await f.close(); }
+});
+
+test("Russian ticket titles survive editing, cancellation and explicit creation with urgent priority", async () => {
+  const fake = new FakeTelegram();
+  const f = await boot(undefined, { telegramApi: fake });
+  try {
+    await enable(f, USER);
+    const { telegram, tickets } = f.factory;
+    fake.message("➕ Тикет");
+    fake.message("/cancel");
+    fake.message("Не создавать");
+    fake.message("/new");
+    fake.message("Я".repeat(121));
+    await telegram.pollOnce();
+    assert.match(fake.last, /120 символов/);
+    fake.message("Исправить фон");
+    await telegram.pollOnce();
+    const initial = fake.sent.at(-1)!;
+    fake.callback(dataFor(initial, /Срочный/), USER, initial);
+    await telegram.pollOnce();
+    fake.callback(dataFor(fake.edited.at(-1)!, /Изменить/), USER, initial);
+    fake.message("Исправить легенду");
+    await telegram.pollOnce();
+    const edited = fake.sent.at(-1)!;
+    assert.ok(dataFor(edited, /✓ Срочный/));
+    assert.equal(tickets.list().length, 0);
+    fake.callback(dataFor(edited, /Создать/), USER, edited);
+    await telegram.pollOnce();
+    assert.deepEqual(tickets.list().map(t => [t.title, t.priority]), [["Исправить легенду", "urgent"]]);
+  } finally { await f.close(); }
+});
+
+test("short notices keep full details after restart and one typing prompt hides the native keyboard", async () => {
+  const fake = new FakeTelegram();
+  const options = { telegramApi: fake };
+  let f = await boot(undefined, options);
+  try {
+    await enable(f, USER);
+    fake.message("/menu");
+    await f.factory.telegram.pollOnce();
+    const text = "Обновление\n" + "Важные подробности. ".repeat(30);
+    await f.factory.telegram.sendToOwner(text);
+    const notice = fake.sent.at(-1)!;
+    assert.ok(notice.text.length <= 180);
+    await f.close();
+    f = await boot(f.data, options);
+    const { tickets, telegram } = f.factory;
+    fake.callback(dataFor(notice, /Подробнее/), USER, notice);
+    await telegram.pollOnce();
+    assert.equal(fake.last, text);
+    const { id } = tickets.create({ title: "Test" });
+    tickets.askGate(id, { kind: "question", commit: "abcdef123", question: "Какая тема?" });
+    await telegram.notifyAskApproval(id);
+    const request = fake.sent.at(-1)!;
+    const before = fake.sent.length;
+    fake.callback(dataFor(request, /Ответить/), USER, request);
+    await telegram.pollOnce();
+    assert.equal(fake.sent.length, before + 1);
+    assert.equal(fake.sent.at(-1)!.reply, "remove");
+    assert.match(fake.last, /Какая тема\?[\s\S]*\/cancel/);
+    fake.message("/cancel");
+    await telegram.pollOnce();
+    assert.equal(fake.sent.at(-1)!.reply, "menu");
+    assert.equal(tickets.get(id)?.gate?.status, "pending");
+    fake.callback(dataFor(request, /Ответить/), USER, request);
+    fake.message("/board");
+    fake.message("Обычный текст после перехода на доску");
+    await telegram.pollOnce();
+    assert.equal(tickets.get(id)?.gate?.status, "pending");
+    assert.equal(fake.sent.at(-1)!.reply, "menu");
+  } finally { await f.close(); }
+});
+
+test("manual deployment requires a fresh review of the queue and build and ignores double taps", async () => {
+  const fake = new FakeTelegram();
+  const executor = fakeExecutor(() => true);
+  const f = await boot(undefined, { rootDir: tempDir("tsf-telegram-deploy-"), telegramApi: fake, deployExecutor: executor });
+  try {
+    await enable(f, USER);
+    const { telegram, tickets } = f.factory;
+    const add = (title: string) => tickets.markMergedPendingDeploy(tickets.create({ title }).id, "1".repeat(40), "offline");
+    const preview = async () => {
+      fake.message("/deploy");
+      assert.equal(await telegram.pollOnce(), 1);
+      const prompt = fake.sent.at(-1)!;
+      assert.match(prompt.text, /Pending one/);
+      assert.equal(executor.deploys, 0);
+      return () => fake.callback(dataFor(prompt, /Выложить на MacBook/), USER, prompt);
+    };
+    add("Pending one");
+    const stale = await preview();
+    add("Pending two");
+    stale();
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /обновлён/);
+    const moved = await preview();
+    executor.gitHead = async () => "2".repeat(40);
+    moved();
+    await telegram.pollOnce();
+    await telegram.settle();
+    assert.equal(executor.deploys, 0);
+    assert.equal(tickets.pendingDeploy().length, 2);
+    assert.match(fake.last, /не выполнена/);
+    const confirm = await preview();
+    assert.match(fake.last, /222222222[\s\S]*Pending two/);
+    confirm();
+    confirm();
+    await telegram.pollOnce();
+    await telegram.settle();
+    assert.equal(executor.deploys, 1);
+    assert.equal(tickets.pendingDeploy().length, 0);
+    assert.match(fake.edited.at(-1)!.text, /установлена сборка 222222222/);
   } finally { await f.close(); }
 });

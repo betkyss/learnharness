@@ -1,20 +1,10 @@
-// TelegramService: the board in a phone. A single-user bot with an interactive inline menu, text answers to gate requests,
-// flows, English action buttons, deduplicated deploy alerts, and full slash-command parity. The token lives only in the
-// root .env as TELEGRAM_BOT_TOKEN; settings.telegram holds whether it runs and who may use it.
+// TelegramService connects the private board chat to TSF. Views and draft transitions are independent of transport.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  COMMAND_OUTCOMES,
-  TICKET_STATUSES,
-  formatGateQuestions,
-  localCommitNextStep,
-  type DeployTargetStatus,
-  type LocalCommitRequest,
-  type Ticket,
-  type TicketMeta,
-  type TicketPriority,
-  type TicketStatus,
+  TICKET_PRIORITIES, formatGateQuestions, slug,
+  type DeployTargetStatus, type Ticket, type TicketPriority, type TicketStatus,
 } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
 import type { AgentService } from "./agent.ts";
@@ -22,7 +12,12 @@ import type { Bus } from "./bus.ts";
 import type { CommandService } from "./commands.ts";
 import type { DeployService } from "./deploy.ts";
 import type { SettingsStore } from "./settings.ts";
-import { GATE_REFRESH_MS, TELEGRAM_DELETE_LIMIT_MS, TelegramGateStore, telegramGateKey, type TelegramGateRef } from "./telegram-gates.ts";
+import { GATE_REFRESH_MS, TELEGRAM_DELETE_LIMIT_MS, TelegramGateStore, newKey, telegramGateKey, type TelegramGateRef } from "./telegram-gates.ts";
+import {
+  back, board, button, clipButton, gateActions, home, localCommitPreview, macActions, macCard, macStatus, mainMenu,
+  newTicketCard, open, shortcutCommands, shortcuts, ticketCard, ticketList, type Card, type TicketDraft,
+} from "./telegram-views.ts";
+import { addText, changeDraft, questionCard, startDraft, type InputMode, type QuestionDraft } from "./telegram-questions.ts";
 import type { TicketStore } from "./tickets.ts";
 
 export const TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
@@ -34,6 +29,7 @@ export interface TelegramButton {
 
 /** Rows of inline buttons; Telegram caps `callback_data` at 64 bytes. */
 export type TelegramKeyboard = TelegramButton[][];
+type ReplyKeyboard = "menu" | "remove";
 
 export interface TelegramUser {
   id: number;
@@ -83,7 +79,7 @@ export interface TelegramBotCommand {
 /** The Bot API surface the service uses; tests inject a fake. */
 export interface TelegramApi {
   getUpdates(offset: number, timeoutSec: number, signal: AbortSignal): Promise<TelegramUpdate[]>;
-  sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard): Promise<TelegramSentMessage>;
+  sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard, reply?: ReplyKeyboard): Promise<TelegramSentMessage>;
   deleteMessage(chatId: number, messageId: number): Promise<void>;
   editMessage?(chatId: number, messageId: number, text: string, buttons?: TelegramKeyboard): Promise<void>;
   setMyCommands?(commands: TelegramBotCommand[]): Promise<void>;
@@ -91,11 +87,15 @@ export interface TelegramApi {
 }
 
 const BOT_COMMANDS: TelegramBotCommand[] = [
+  { command: "menu", description: "🏠 Показать кнопки" },
+  { command: "decisions", description: "📥 Что ждёт решения" },
+  { command: "macbook", description: "💻 Состояние MacBook" },
+  { command: "cancel", description: "✖ Отменить ввод" },
   { command: "start", description: "Открыть главное меню" },
   { command: "board", description: "Сводка по доске и MacBook" },
   { command: "tickets", description: "Список тикетов по статусам" },
   { command: "new", description: "Создать новый тикет" },
-  { command: "deploy", description: "Задеплоить ожидающие тикеты" },
+  { command: "deploy", description: "Проверить очередь перед выкладкой" },
   { command: "probe", description: "Проверить доступность MacBook" },
   { command: "help", description: "Справка по командам" },
 ];
@@ -136,14 +136,17 @@ export function createTelegramApi(token: string): TelegramApi {
       );
       return Array.isArray(res) ? (res as TelegramUpdate[]) : [];
     },
-    async sendMessage(chatId, text, buttons) {
+    async sendMessage(chatId, text, buttons, reply) {
       return await post(
         "sendMessage",
         {
           chat_id: chatId,
           text,
           link_preview_options: { is_disabled: true },
-          ...replyMarkup(buttons),
+          // Telegram accepts just one reply_markup per message.
+          ...(reply ? { reply_markup: reply === "remove" ? { remove_keyboard: true } :
+            { keyboard: shortcuts.map(row => row.map(text => ({ text }))), resize_keyboard: true, is_persistent: false } }
+            : replyMarkup(buttons)),
         },
         AbortSignal.timeout(15_000),
       ) as TelegramSentMessage;
@@ -178,22 +181,6 @@ export function createTelegramApi(token: string): TelegramApi {
   };
 }
 
-const STATUS_RU: Record<TicketStatus, string> = {
-  queue: "Очередь",
-  plan: "План",
-  in_progress: "В работе",
-  review: "Ждёт ответа",
-  pending_deploy: "Ждёт деплоя",
-  done: "Готово",
-};
-
-const PRIORITY_RU: Record<TicketPriority, string> = {
-  low: "низкий",
-  normal: "обычный",
-  high: "высокий",
-  urgent: "срочный",
-};
-
 const STATUS_ALIASES: Record<string, TicketStatus> = {
   queue: "queue",
   очередь: "queue",
@@ -213,22 +200,21 @@ const STATUS_ALIASES: Record<string, TicketStatus> = {
 };
 
 const HELP = [
-  "Команды бота доски LearnHarness:",
-  "",
-  "/start или /menu — интерактивное меню",
-  "/board — сводка по доске",
-  "/tickets [статус] — тикеты (очередь, план, работа, ответ, деплой, готово)",
-  "/ticket <id> — карточка тикета",
-  "/new — создать тикет",
-  "/deploy — задеплоить ожидающие тикеты",
+  "📥 /decisions — запросы к вам",
+  "📋 /board — доска и статусы",
+  "/tickets [статус] — активные или колонка",
+  "/ticket <id> — открыть тикет",
+  "➕ /new — заголовок и описание одним сообщением",
+  "💻 /macbook — очередь и связь",
   "/probe — проверить MacBook",
-  "/cancel — отменить текущее действие",
+  "/deploy — просмотр перед выкладкой",
+  "/cancel — отменить ввод",
+  "/start или /menu — показать кнопки",
 ].join("\n");
 
-type Wizard =
-  | { step: "title" }
-  | { step: "details"; title: string }
-  | { step: "priority"; title: string; description: string };
+type Wizard = { step: "text"; priority: TicketPriority } | { step: "review"; draft: TicketDraft };
+type Pending = Ticket & { gate: NonNullable<Ticket["gate"]> };
+const STALE = "Запрос уже закрыт или обновлён";
 
 interface TelegramServiceOptions {
   settings: SettingsStore;
@@ -255,6 +241,7 @@ function chunks(text: string, size = 4000): string[] {
     let cut = rest.lastIndexOf("\n", size);
     if (cut < size / 2) cut = rest.lastIndexOf(" ", size);
     if (cut < size / 2) cut = size;
+    if (/[\ud800-\udbff]/.test(rest[cut - 1])) cut--;
     out.push(rest.slice(0, cut));
     rest = rest.slice(cut).trimStart();
   }
@@ -275,45 +262,6 @@ function commandParts(text: string): string[] {
   return parts.length === 1 ? parts : parts.map((part, i) => `Часть ${i + 1} из ${parts.length}\n${part}`);
 }
 
-function clipButton(text: string, max = 42): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-}
-
-/** A clock relative to now, never a calendar date. */
-function ago(ts: number): string {
-  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (sec < 60) return "меньше минуты";
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} мин`;
-  const hours = Math.floor(min / 60);
-  if (hours < 24) return `${hours} ч`;
-  return `${Math.floor(hours / 24)} д`;
-}
-
-function localCommitNotice(ticket: Ticket, request: LocalCommitRequest) {
-  const text = [
-    `Слияние заблокировано — ${ticket.title}`, ticket.id, "", request.summary,
-    ...request.files.map((path) => path.replace(/[\x00-\x1f]/g, " ")),
-    "", `Коммит в ${request.branch}`, request.message, "", localCommitNextStep(request),
-  ].join("\n");
-  const buttons = [
-    [{ text: "Закоммитить и продолжить", data: `lc:${ticket.id}:${request.key}` }],
-    [{ text: "Отложить", data: `ld:${ticket.id}:${request.key}` }],
-  ];
-  return { text, buttons };
-}
-
-function gateLabelForList(t: Pick<TicketMeta, "status" | "gateStatus" | "gateKind" | "localCommitStatus">): string {
-  if (t.status === "done" || t.status === "pending_deploy") return "";
-  if (t.localCommitStatus) return t.localCommitStatus === "pending" ? " (локальные правки)" : " (слияние приостановлено)";
-  if (t.gateKind === "command") return t.gateStatus === "pending" ? " (подтвердить команду)" : t.gateStatus === "running" ? " (команда выполняется)" : "";
-  if (t.gateStatus === "pending") return t.gateKind === "question" ? " (нужны ответы)" : " (нужен апрув)";
-  if (t.gateStatus === "answered" || (t.gateKind === "question" && t.gateStatus === "needs_work")) return " (ответы отправлены)";
-  if (t.gateStatus === "needs_work") return " (правки)";
-  return "";
-}
-
 export class TelegramService {
   private readonly settings: SettingsStore;
   private readonly tickets: TicketStore;
@@ -327,7 +275,7 @@ export class TelegramService {
   private readonly gates: TelegramGateStore;
   private readonly unsubscribeTickets: () => void;
   private gateWork = Promise.resolve();
-  private readonly localDecisions = new Set<Promise<void>>();
+  private readonly pendingDecisions = new Set<Promise<void>>();
   private stopped = false;
   private client?: TelegramApi;
   private offset = 0;
@@ -337,6 +285,9 @@ export class TelegramService {
   private commandsRegistered = false;
   private lastBoardDeployKey: string | null = null;
   private readonly wizards = new Map<number, Wizard>();
+  private readonly deployReviews = new Map<number, { key: string; snapshot: string; head: string }>();
+  private keyboardChat?: number;
+  private probing = false;
 
   constructor(opts: TelegramServiceOptions) {
     this.settings = opts.settings;
@@ -372,7 +323,7 @@ export class TelegramService {
   }
 
   async settle(): Promise<void> {
-    await Promise.all(this.localDecisions);
+    await Promise.all(this.pendingDecisions);
     await this.gateWork;
   }
 
@@ -454,52 +405,53 @@ export class TelegramService {
     return this.gateWork;
   }
 
-  private pendingNotice(ref: TelegramGateRef) {
+  private pendingGate(ref: TelegramGateRef): Pending | undefined {
+    const t = this.tickets.get(ref.ticketId);
+    const gate = t?.gate;
+    return t && t.status === "review" && gate?.status === "pending" && telegramGateKey(gate) === ref.key ? { ...t, gate } : undefined;
+  }
+
+  private pendingNotice(ref: TelegramGateRef): Card | undefined {
     const current = this.tickets.get(ref.ticketId);
-    const request = current?.localCommit;
-    if (current && request?.status === "pending" && request.key === ref.key) return localCommitNotice(current, request);
+    const local = current?.localCommit;
+    if (current && local?.status === "pending" && local.key === ref.key) {
+      return { text: `📝 Слияние приостановлено\n${current.title} — локальных файлов ${local.files.length}`, buttons: gateActions(current) };
+    }
     const ticket = this.pendingGate(ref);
     if (!ticket) return;
-    const awaiting = this.gates.awaiting(ref.chatId);
-    const text = awaiting?.key === ref.key && awaiting.ticketId === ref.ticketId
-      ? this.gateInputText(ticket)
-      : this.gateNoticeText(ticket);
-    return { text, buttons: this.gateButtons(ticket) };
-  }
-
-  private pendingGate(ref: TelegramGateRef): (Ticket & { gate: NonNullable<Ticket["gate"]> }) | undefined {
-    const ticket = this.tickets.get(ref.ticketId);
-    const gate = ticket?.gate;
-    return ticket && gate?.status === "pending" && telegramGateKey(gate) === ref.key ? { ...ticket, gate } : undefined;
-  }
-
-  private gateNoticeText(ticket: Ticket & { gate: NonNullable<Ticket["gate"]> }): string {
     const { gate } = ticket;
-    if (gate.command) {
-      const { script, impact, account, cwd, branch } = gate.command;
-      return [
-        `Выполнить команду один раз?\n${ticket.title}`, ticket.id, "", gate.question, impact, "",
-        account, cwd, `${branch}  ${gate.commit.slice(0, 9)}`, "", "Bash", script,
-      ].join("\n");
+    const awaiting = this.gates.awaiting(ref.chatId);
+    if (awaiting?.key === ref.key && awaiting.ticketId === ref.ticketId) {
+      return this.inputCard(ticket, awaiting.mode ?? (gate.kind === "question" ? "all" : "feedback"));
     }
-    return gate.kind === "question"
-      ? [`Ждёт ответа: ${ticket.title}`, ticket.id, "", formatGateQuestions(gate).slice(0, 3500)].join("\n")
-      : [`Нужен апрув: ${ticket.title}`, `${ticket.id}, коммит ${gate.commit.slice(0, 9)}`, gate.question.slice(0, 1200)].join("\n");
+    const draft = this.gates.draft(ref);
+    if (draft && gate.questions?.length) return questionCard(ticket.id, ticket.title, gate.questions, draft);
+    const title = gate.command ? "⌨️ Запрос команды" : gate.kind === "question" ? "💬 Ждёт ответа" : "🔎 Готово к слиянию";
+    const text = `${title}: ${ticket.title}` + (gate.question ? `\n${clipButton(gate.question, 140)}` : "");
+    return { text, buttons: [...gateActions(ticket), [open(ticket.id), home]] };
   }
 
-  private gateInputText(ticket: Ticket & { gate: NonNullable<Ticket["gate"]> }): string {
-    return ticket.gate.kind === "question"
-      ? [`Вопросы по тикету ${ticket.id}`, "", formatGateQuestions(ticket.gate), "", "Пришли ответы одним сообщением."].join("\n")
-      : `Что поправить в тикете ${ticket.id}? Пришли текст.`;
+  private inputCard(ticket: Pending, mode: InputMode): Card {
+    const { gate, id } = ticket;
+    const key = telegramGateKey(gate);
+    const prompts = {
+      feedback: `Что поправить в тикете ${id}?`,
+      all: `${formatGateQuestions(gate)}\n\nПришли ответы одним сообщением.`,
+      custom: "✍️ Напишите свой ответ на этот вопрос.",
+      note: "💬 Напишите общий комментарий к ответам.",
+    };
+    return { text: prompts[mode], buttons: [[button("✖ Отмена", `gc:${id}:${key}`)]] };
   }
 
-  private async sendGateText(ref: TelegramGateRef, text: string, buttons: TelegramKeyboard): Promise<number> {
+  private async sendGateText(ref: TelegramGateRef, text: string, buttons: TelegramKeyboard, hideKeyboard = false): Promise<number> {
     const api = this.api();
     if (!api) throw new Error("Telegram unavailable");
     const parts = this.pendingGate(ref)?.gate.command ? commandParts(text) : chunks(text);
     let firstSentAt: number | undefined;
     for (const [index, part] of parts.entries()) {
-      const message = await api.sendMessage(ref.chatId, part, index === parts.length - 1 ? buttons : undefined);
+      const last = index === parts.length - 1;
+      const message = await api.sendMessage(ref.chatId, part, last && !hideKeyboard ? buttons : undefined,
+        last && hideKeyboard ? "remove" : undefined);
       const sentAt = message.date * 1000;
       this.gates.track(ref, message.message_id, sentAt);
       firstSentAt ??= sentAt;
@@ -526,84 +478,75 @@ export class TelegramService {
     }
   }
 
-  /** After an upstream-sync auto-merge and deploy attempt: send a concise changelog and deploy status. */
+  /** Keep the original text reachable even after a restart. Short messages need no extra storage. */
+  private async notice(chatId: number, summary: string, body: string | undefined, actions: TelegramKeyboard = []): Promise<void> {
+    const buttons = [...actions];
+    if (body && body !== summary) {
+      const key = this.gates.saveDetails(chatId, body);
+      buttons.unshift([button("ℹ️ Подробнее", `details:${key}`)]);
+    }
+    await this.send(chatId, summary, buttons.length ? buttons : undefined);
+  }
+
+  private async notifyTicketDeploy(ticketId: string, upstream: boolean, summary?: string): Promise<void> {
+    const target = this.notifyTarget();
+    const ticket = this.tickets.get(ticketId);
+    if (!target || !ticket || (ticket.status !== "done" && ticket.status !== "pending_deploy")) return;
+    const done = ticket.status === "done";
+    const title = upstream ? "Обновление оригинала" : ticket.title;
+    const first = done ? `✅ ${title} — на MacBook` : `📦 ${title} — ждёт выкладки на MacBook`;
+    const full = [summary?.trim(), ticket.deployError].filter(Boolean).join("\n\n");
+    const text = full ? `${first}\n${clipButton(full, 130)}` : first;
+    const key = done ? `deployed:${ticket.deployedCommit ?? ticketId}` : `pending:${ticketId}:${ticket.mergedCommit}`;
+    if (this.lastBoardDeployKey === key) return;
+    await this.safely(async () => {
+      await this.notice(target, text, full && !text.includes(full) ? full : undefined, [[open(ticketId), button("💻 MacBook", "m:mac")]]);
+      this.lastBoardDeployKey = key;
+    });
+  }
+
   async notifyUpstreamAutoDeploy(ticketId: string, summary?: string): Promise<void> {
-    const target = this.notifyTarget();
-    if (!target) return;
-    const ticket = this.tickets.get(ticketId);
-    if (!ticket) return;
-    const note = summary?.trim();
-    const lines: string[] = [];
-    if (ticket.status === "done") {
-      this.lastBoardDeployKey = ticket.deployedCommit ? `deployed:${ticket.deployedCommit}` : null;
-      lines.push(`Upstream-синк завершён и задеплоен на MacBook${ticket.deployedCommit ? ` (${ticket.deployedCommit.slice(0, 9)})` : ""}.`);
-      if (note) lines.push("", note.slice(0, 2500));
-    } else if (ticket.status === "pending_deploy") {
-      this.lastBoardDeployKey = null;
-      lines.push(`Upstream-синк смержен${ticket.mergedCommit ? ` (${ticket.mergedCommit.slice(0, 9)})` : ""}, деплой ждёт MacBook.`);
-      if (note) lines.push("", note.slice(0, 2000));
-      if (ticket.deployError) lines.push("", `Причина: ${ticket.deployError.slice(0, 400)}`);
-    }
-    if (lines.length) await this.safely(() => this.send(target, lines.join("\n")));
+    await this.notifyTicketDeploy(ticketId, true, summary);
   }
 
-  /** After an approved ticket's merge and deploy attempt: say where it landed. */
   async notifyMergeDeploy(ticketId: string): Promise<void> {
-    const target = this.notifyTarget();
-    if (!target) return;
-    const ticket = this.tickets.get(ticketId);
-    if (!ticket) return;
-    let text: string | undefined;
-    if (ticket.status === "done") {
-      this.lastBoardDeployKey = ticket.deployedCommit ? `deployed:${ticket.deployedCommit}` : null;
-      text = `Тикет ${ticket.id} задеплоен${ticket.deployedCommit ? `, коммит ${ticket.deployedCommit.slice(0, 9)}` : ""}.`;
-    } else if (ticket.status === "pending_deploy") {
-      this.lastBoardDeployKey = null;
-      text = `Тикет ${ticket.id} смержен, но деплой ждёт MacBook.${ticket.deployError ? ` Причина: ${ticket.deployError.slice(0, 300)}` : ""}`;
-    }
-    if (text && ticket.gate?.status !== "approved") await this.safely(() => this.send(target, text));
+    await this.notifyTicketDeploy(ticketId, false);
   }
 
-  /** After a board deploy: report once per state change so repeated cron retries never spam identical alerts. */
   async notifyBoardDeploy(): Promise<void> {
     const target = this.notifyTarget();
     if (!target) return;
     const st = this.deploy.status();
-    let key: string | undefined;
-    let text: string | undefined;
-    if (!st.pendingCount && st.lastDeployedCommit) {
-      key = `deployed:${st.lastDeployedCommit}`;
-      text = `Деплой готов: на MacBook коммит ${st.lastDeployedCommit.slice(0, 9)}.`;
-    } else if (st.pendingCount) {
-      const reason = st.lastError?.trim().slice(0, 300) ?? "";
-      key = `pending:${st.pendingCount}:${st.reachable ? 1 : 0}:${reason}`;
-      text = `Деплой не завершён: ждут ${st.pendingCount}.${st.reachable ? "" : " MacBook офлайн."}${reason ? `\nПричина: ${reason}` : ""}`;
-    }
-    if (!text || !key) return;
+    if (!st.pendingCount && !st.lastDeployedCommit) return;
+    const key = st.pendingCount ? `pending:${st.pendingCount}:${st.reachable}:${st.lastError ?? ""}` : `deployed:${st.lastDeployedCommit}`;
     if (this.lastBoardDeployKey === key) return;
-    this.lastBoardDeployKey = key;
-    await this.safely(() => this.send(target, text));
+    const text = st.pendingCount
+      ? `${macStatus(st)}\n${st.lastError && st.reachable ? "⚠️ Выкладка не прошла. " : ""}Ждут выкладки — ${st.pendingCount}`
+      : `✅ Выкладка завершена\nMacBook обновлён до ${st.lastDeployedCommit!.slice(0, 9)}`;
+    await this.safely(async () => {
+      await this.notice(target, text, st.lastError ?? undefined, [macActions()]);
+      this.lastBoardDeployKey = key;
+    });
   }
 
-  /** MacBook went online or offline: say so, and how much is waiting. */
   async notifyReachability(st: DeployTargetStatus): Promise<void> {
     const target = this.notifyTarget();
-    if (!target) return;
-    const text = st.reachable ? "MacBook снова онлайн." : `MacBook офлайн.${st.pendingCount ? ` Ждут деплоя: ${st.pendingCount}.` : ""}`;
-    await this.safely(() => this.send(target, text));
+    if (!target || this.probing) return;
+    const text = st.reachable ? "🟢 MacBook снова онлайн" : "💻 MacBook офлайн";
+    await this.safely(() => this.send(target, text + (st.pendingCount ? `\nЖдут выкладки — ${st.pendingCount}` : ""), [macActions()]));
   }
 
   async requestLearningApproval(ticketId: string, description: string) {
     const target = this.notifyTarget();
     if (!target) return;
-    await this.safely(() => this.send(target, description + "\nОткрой тикет " + ticketId + " в колонке «Запрос к человеку» в TSF."));
+    await this.safely(() => this.notice(target, `📚 Анализ уроков\nОткройте ${ticketId} в TSF → Запрос к человеку.`, description, [[open(ticketId), home]]));
   }
 
-  /** `telegram_send`: the agent says something to the engineer in Telegram, through the same bot. */
   async sendToOwner(text: string): Promise<void> {
     const target = this.notifyTarget();
     if (!target) throw new Error("Telegram is off: enable telegram.enabled in settings and set TELEGRAM_BOT_TOKEN in the root .env.");
-    await this.send(target, text);
+    const short = text.length <= 180 && text.split("\n").length <= 2 ? text : clipButton(text, 180);
+    await this.notice(target, short, text);
   }
 
   /** Whether anything would be sent: the bot runs and the engineer is known. */
@@ -695,375 +638,314 @@ export class TelegramService {
     if (update.message) return this.onMessage(update.message);
   }
 
+  private async show(chatId: number, card: Card, message?: TelegramCallbackQuery["message"], ref?: TelegramGateRef) {
+    await this.render(chatId, card.text, card.buttons, message?.message_id, ref, message?.date);
+  }
+
+  private async keyboard(chatId: number, text: string, mode: ReplyKeyboard) {
+    const message = await this.api()!.sendMessage(chatId, text, undefined, mode);
+    if (mode === "menu" && this.keyboardChat !== chatId) {
+      this.keyboardChat = chatId;
+      this.saveOffset();
+    }
+    return message;
+  }
+
+  private async showMenu(chatId: number, message?: TelegramCallbackQuery["message"]) {
+    const card = mainMenu(this.tickets.list(), this.deploy.status());
+    if (!message || this.keyboardChat !== chatId) {
+      await this.keyboard(chatId, card.text + "\n/help — справка", "menu");
+      return;
+    }
+    await this.show(chatId, card, message);
+  }
+
   private async onMessage(msg: TelegramMessage): Promise<void> {
     const from = msg.from?.id;
-    if (from === undefined) return;
     const chatId = msg.chat.id;
+    if (from === undefined) return;
     const text = (msg.text ?? "").trim();
     const owner = this.settings.get().telegram.userId;
     if (owner === null) {
-      // Bootstrap: before the allowlist is set, the only thing the bot says is the sender's own id.
       if (/^\/start(@\w+)?$/.test(text)) {
         await this.send(chatId, `Это бот доски LearnHarness.\nТвой Telegram id: ${from}\nВпиши его в settings.json в telegram.userId.`);
       }
       return;
     }
-    if (from !== owner) return; // a stranger: silence
-    if (!text) {
-      await this.send(chatId, "Понимаю только текст и кнопки. Нажми /start для меню.");
-      return;
-    }
-    if (text === "/skip") {
-      const wizard = this.wizards.get(chatId);
-      if (wizard) return this.feedWizard(wizard, text, chatId);
-    }
+    if (from !== owner || chatId !== owner || msg.chat.type !== "private") return;
+    if (!text) return this.send(chatId, "Пришлите текст или выберите действие.", [[home]]);
     const ref = this.gates.awaiting(chatId);
-    if (text.startsWith("/")) {
-      const [raw, ...rest] = text.split(/\s+/);
-      const command = raw.replace(/@\w+$/, "");
-      if (!ref || command === "/menu" || command === "/cancel" || BOT_COMMANDS.some((item) => `/${item.command}` === command)) {
-        return this.onCommand(command, rest.join(" ").trim(), chatId);
-      }
-    }
     const wizard = this.wizards.get(chatId);
-    if (wizard) return this.feedWizard(wizard, text, chatId);
+    const shortcut = shortcutCommands.get(text);
+    const [raw, ...rest] = (shortcut ?? text).split(/\s+/);
+    const cmd = raw.replace(/@\w+$/, "");
+    if (cmd.startsWith("/") && ((!ref && !wizard) || cmd === "/ticket" || BOT_COMMANDS.some(c => "/" + c.command === cmd))) {
+      // A navigation command ends text entry. The next ordinary message must never answer an old request.
+      if (ref) this.gates.setAwaiting(chatId);
+      this.wizards.delete(chatId);
+      if ((ref || wizard?.step === "text") && !["/cancel", "/menu", "/start", "/new"].includes(cmd) && this.keyboardChat === chatId) {
+        await this.keyboard(chatId, "Ввод отменён", "menu");
+      }
+      return this.onCommand(cmd, rest.join(" "), chatId);
+    }
+    if (wizard?.step === "text") {
+      const [first, ...lines] = text.split(/\r?\n/);
+      if (first.trim().length > 120) return this.send(chatId, "Сократите первую строку до 120 символов и пришлите задачу ещё раз.");
+      const draft = { key: newKey(), title: first.trim(), description: lines.join("\n").trim(), priority: wizard.priority };
+      this.wizards.set(chatId, { step: "review", draft });
+      await this.keyboard(chatId, "📋 Проверьте тикет и приоритет", "menu");
+      return this.show(chatId, newTicketCard(draft));
+    }
     if (ref) return this.feedGateInput(ref, msg, text);
-    await this.showMainMenu(chatId);
+    if (wizard?.step === "review") return this.show(chatId, newTicketCard(wizard.draft));
+    await this.showMenu(chatId);
   }
 
-  private async onCommand(cmd: string, arg: string, chatId: number): Promise<void> {
+  private async onCommand(cmd: string, arg: string, chatId: number, message?: TelegramCallbackQuery["message"]) {
+    const show = (view: Card) => this.show(chatId, view, message);
     switch (cmd) {
       case "/start":
       case "/menu":
-        return this.showMainMenu(chatId);
-      case "/help":
-        return this.send(chatId, HELP, [[{ text: "Меню", data: "m:home" }]]);
-      case "/board":
-        return this.showBoard(chatId);
-      case "/tickets":
-        return this.showTicketsByStatus(chatId, arg || "active");
-      case "/ticket":
-        return this.ticketCard(chatId, arg);
-      case "/new":
-        this.gates.setAwaiting(chatId);
-        this.wizards.set(chatId, { step: "title" });
-        return this.send(chatId, "Новый тикет.\nКак назвать? Пришли название.", [[{ text: "Cancel", data: "wiz:cancel" }]]);
-      case "/cancel": {
-        const had = this.wizards.delete(chatId) || Boolean(this.gates.awaiting(chatId));
-        this.gates.setAwaiting(chatId);
-        return this.send(chatId, had ? "Отменил." : "Нечего отменять.", [[{ text: "Меню", data: "m:home" }]]);
-      }
-      case "/deploy":
-        return this.deployNow(chatId);
-      case "/probe":
-        return this.probeNow(chatId);
-      default:
-        return this.send(chatId, `Не знаю команду ${cmd}.`, [[{ text: "Меню", data: "m:home" }]]);
+      case "/cancel": return this.showMenu(chatId, message);
+      case "/help": return show({ text: HELP, buttons: [[home]] });
+      case "/board": return show(board(this.tickets.list(), this.deploy.status()));
+      case "/decisions": return show(ticketList(this.tickets.list(), "decisions"));
+      case "/tickets": return show(ticketList(this.tickets.list(), STATUS_ALIASES[arg.toLowerCase()] ?? (arg || "active")));
+      case "/ticket": return this.openTicket(chatId, arg, "card", "", message);
+      case "/new": return this.askTicket(chatId, "normal");
+      case "/macbook": return show(macCard(this.deploy.status()));
+      case "/deploy": return this.reviewDeploy(chatId, message);
+      case "/probe": return this.probeNow(chatId, message);
+      default: return show({ text: `Не знаю команду ${cmd}.`, buttons: [[home, button("❔ Справка", "m:help")]] });
     }
   }
 
-  // ---------------------------------------------------------------- menus
-
-  private mainMenuPayload(): { text: string; buttons: TelegramKeyboard } {
-    const list = this.tickets.list();
-    const waiting = list.filter((t) => t.status === "review").length;
-    const queue = list.filter((t) => t.status === "queue").length;
-    const working = list.filter((t) => t.status === "plan" || t.status === "in_progress").length;
-    const st = this.deploy.status();
-
-    const lines = [
-      "LearnHarness Factory",
-      "",
-      `Ждёт ответа: ${waiting}`,
-      `Очередь: ${queue}`,
-      `В работе: ${working}`,
-      `Ждёт деплоя: ${st.pendingCount}`,
-      st.checkedAt === null
-        ? "MacBook: ещё не проверялся"
-        : `MacBook: ${st.reachable ? "онлайн" : "офлайн"} (проверен ${ago(st.checkedAt)} назад)`,
-    ];
-
-    const buttons: TelegramKeyboard = [
-      [
-        { text: "Доска", data: "m:board" },
-        { text: "Тикеты", data: "m:tickets" },
-      ],
-      [
-        ...(waiting > 0 ? [{ text: `Ждёт ответа (${waiting})`, data: "m:s:review" }] : []),
-        { text: "Новый тикет", data: "m:new" },
-      ],
-      [
-        { text: st.pendingCount ? `Деплой (${st.pendingCount})` : "Деплой", data: "m:deploy" },
-        { text: "Проверить MacBook", data: "m:probe" },
-      ],
-      [{ text: "Команды", data: "m:help" }],
-    ];
-    return { text: lines.join("\n"), buttons };
+  private async openTicket(chatId: number, id: string, part: string, from: string, message?: TelegramCallbackQuery["message"]) {
+    const ticket = this.tickets.get(id);
+    if (!ticket) return this.send(chatId, id ? `Нет тикета ${id}.` : "Укажите /ticket <id>", [[home]]);
+    const key = ticket.localCommit?.status === "pending" ? ticket.localCommit.key :
+      ticket.gate?.status === "pending" ? telegramGateKey(ticket.gate) : undefined;
+    const ref = key ? { chatId, ticketId: ticket.id, key } : undefined;
+    await this.show(chatId, ticketCard(ticket, part, from), message, ref);
   }
 
-  private async showMainMenu(chatId: number, editMessageId?: number): Promise<void> {
-    const { text, buttons } = this.mainMenuPayload();
-    await this.render(chatId, text, buttons, editMessageId);
+  private async askTicket(chatId: number, priority: TicketPriority) {
+    this.gates.setAwaiting(chatId);
+    this.wizards.set(chatId, { step: "text", priority });
+    await this.keyboard(chatId, "➕ Пришлите задачу одним сообщением.\nПервая строка — заголовок, ниже — описание по желанию.\n/cancel — отменить", "remove");
   }
 
-  private async showBoard(chatId: number, editMessageId?: number): Promise<void> {
-    const list = this.tickets.list();
-    const waiting = list.filter((t) => t.status === "review").length;
-    const buttons: TelegramKeyboard = [
-      [
-        ...(waiting > 0 ? [{ text: `Ждёт ответа (${waiting})`, data: "m:s:review" }] : []),
-        { text: "Тикеты", data: "m:tickets" },
-      ],
-      [
-        { text: "Обновить", data: "m:board" },
-        { text: "Меню", data: "m:home" },
-      ],
-    ];
-    await this.render(chatId, this.boardText(), buttons, editMessageId);
-  }
-
-  private async showTicketStatusPicker(chatId: number, editMessageId?: number): Promise<void> {
-    const list = this.tickets.list();
-    const count = (s: TicketStatus) => list.filter((t) => t.status === s).length;
-    const activeCount = list.filter((t) => t.status !== "done").length;
-    const lines = ["Выбери колонку доски:"];
-    for (const status of TICKET_STATUSES) lines.push(`${STATUS_RU[status]}: ${count(status)}`);
-    const buttons: TelegramKeyboard = [
-      [
-        { text: `Ждёт ответа (${count("review")})`, data: "m:s:review" },
-        { text: `Очередь (${count("queue")})`, data: "m:s:queue" },
-      ],
-      [
-        { text: `План (${count("plan")})`, data: "m:s:plan" },
-        { text: `В работе (${count("in_progress")})`, data: "m:s:in_progress" },
-      ],
-      [
-        { text: `Ждёт деплоя (${count("pending_deploy")})`, data: "m:s:pending_deploy" },
-        { text: `Готово (${count("done")})`, data: "m:s:done" },
-      ],
-      [
-        { text: `Все активные (${activeCount})`, data: "m:s:active" },
-        { text: "Меню", data: "m:home" },
-      ],
-    ];
-    await this.render(chatId, lines.join("\n"), buttons, editMessageId);
-  }
-
-  private async showTicketsByStatus(chatId: number, arg: string, editMessageId?: number): Promise<void> {
-    const key = arg.trim().toLowerCase();
-    const isActive = key === "" || key === "active";
-    let statuses: TicketStatus[] = TICKET_STATUSES.filter((s) => s !== "done");
-    if (!isActive) {
-      const status = STATUS_ALIASES[key];
-      if (!status) {
-        await this.render(
-          chatId,
-          `Не знаю статус "${arg}". Есть: очередь, план, работа, ответ, деплой, готово.`,
-          [[{ text: "Тикеты", data: "m:tickets" }, { text: "Меню", data: "m:home" }]],
-          editMessageId,
-        );
-        return;
-      }
-      statuses = [status];
+  private async onNewTicket(cb: TelegramCallbackQuery, key: string, action: string) {
+    const chatId = cb.from.id;
+    const wizard = this.wizards.get(chatId);
+    if (wizard?.step !== "review" || key !== wizard.draft.key) return this.answer(cb.id, "Черновик уже изменён или закрыт");
+    const { draft } = wizard;
+    const priority = TICKET_PRIORITIES.find(p => p === action);
+    if (priority) {
+      draft.priority = priority;
+      draft.key = newKey();
+      await this.answer(cb.id);
+      return this.show(chatId, newTicketCard(draft), cb.message);
     }
-    const list = this.tickets.list().filter((t) => statuses.includes(t.status));
-    const text = this.formatTicketsList(statuses, list, isActive ? "" : arg);
-    const buttons: TelegramKeyboard = list.slice(0, 10).map((t) => [
-      { text: clipButton(`${t.title}${gateLabelForList(t)}`, 48), data: `m:open:${t.id}` },
-    ]);
-    buttons.push([
-      { text: "Колонки", data: "m:tickets" },
-      { text: "Меню", data: "m:home" },
-    ]);
-    await this.render(chatId, text, buttons, editMessageId);
-  }
-
-  // ---------------------------------------------------------------- wizards
-
-  private async feedWizard(wizard: Wizard, text: string, chatId: number): Promise<void> {
-    switch (wizard.step) {
-      case "title": {
-        const title = text.slice(0, 160).trim();
-        if (!title) return this.send(chatId, "Название не пустое. Пришли название тикета.");
-        this.wizards.set(chatId, { step: "details", title });
-        return this.send(chatId, "Опиши задачу. Пришли текст или нажми Skip.", [
-          [
-            { text: "Skip", data: "wiz:skip" },
-            { text: "Cancel", data: "wiz:cancel" },
-          ],
-        ]);
-      }
-      case "details": {
-        const description = text === "/skip" ? "" : text.slice(0, 4000);
-        this.wizards.set(chatId, { step: "priority", title: wizard.title, description });
-        return this.send(chatId, "Приоритет?", [
-          [
-            { text: "Низкий", data: "prio:low" },
-            { text: "Обычный", data: "prio:normal" },
-            { text: "Высокий", data: "prio:high" },
-          ],
-          [{ text: "Cancel", data: "wiz:cancel" }],
-        ]);
-      }
-      case "priority":
-        return this.send(chatId, "Выбери приоритет кнопкой.");
+    if (action === "create") {
+      const { title, description, priority } = draft;
+      // The shared slugger strips Cyrillic. A Russian title must remain usable without a manual ID.
+      const id = slug(title) ? undefined : `ticket-${draft.key.toLowerCase().replace(/[^a-z0-9]/g, "")}`;
+      const ticket = this.tickets.create({ id, title, description, priority, status: "queue" });
+      this.wizards.delete(chatId);
+      await this.answer(cb.id);
+      return this.show(chatId, { text: `✅ В очереди\n${ticket.title}`, buttons: [[open(ticket.id), home]] }, cb.message);
     }
+    await this.answer(cb.id);
+    if (action === "edit") return this.askTicket(chatId, draft.priority);
+    this.wizards.delete(chatId);
+    return this.showMenu(chatId, cb.message);
   }
 
   private async onCallback(cb: TelegramCallbackQuery): Promise<void> {
-    const owner = this.settings.get().telegram.userId;
-    const chatId = cb.message?.chat.id ?? cb.from.id;
-    const msgId = cb.message?.message_id;
-    if (owner === null || cb.from.id !== owner) {
-      await this.answer(cb.id);
-      return;
+    const chatId = cb.from.id;
+    const msg = cb.message;
+    if (chatId !== this.settings.get().telegram.userId || msg?.chat.id !== chatId || msg.chat.type !== "private") {
+      return this.answer(cb.id);
     }
     const raw = cb.data ?? "";
-    const [kind, first, second] = raw.split(":");
-
-    if (kind === "learn") {
-      // Old messages must not answer a migrated ticket.
-      await this.answer(cb.id, "Открой тикет в колонке «Запрос к человеку» в TSF.");
+    const [kind, first, second, third] = raw.split(":");
+    if (kind === "learn") return this.answer(cb.id, "Решение принимается в TSF → Запрос к человеку.");
+    if (kind === "new") return this.onNewTicket(cb, first, second);
+    if (kind === "q") return this.onQuestion(cb, first, second, Number(third));
+    if (kind === "dp") return this.confirmDeploy(cb, first);
+    if (["cv", "cr", "cd", "lv", "lc", "ld"].includes(kind)) return this.onReview(cb, kind, first, second);
+    if (["ga", "gn", "gq", "gt", "gc", "ok", "gate"].includes(kind)) return this.onGateCallback(cb, chatId, kind, first, second);
+    if (kind === "qa" || kind === "prio" || kind === "wiz") {
+      await this.answer(cb.id, "Откройте запрос заново");
+      if (kind === "qa") await this.retireCallbackMessage(msg);
       return;
     }
-
-    // Menu navigation
-    if (kind === "m") {
-      await this.answer(cb.id);
-      if (first === "home") return this.showMainMenu(chatId, msgId);
-      if (first === "board") return this.showBoard(chatId, msgId);
-      if (first === "tickets") return this.showTicketStatusPicker(chatId, msgId);
-      if (first === "s" && second) return this.showTicketsByStatus(chatId, second, msgId);
-      if (first === "open") {
-        const ticketId = raw.slice("m:open:".length);
-        return this.ticketCard(chatId, ticketId, msgId, cb.message?.date);
-      }
-      if (first === "new") {
-        this.gates.setAwaiting(chatId);
-        this.wizards.set(chatId, { step: "title" });
-        return this.send(chatId, "Новый тикет.\nКак назвать? Пришли название.", [[{ text: "Cancel", data: "wiz:cancel" }]]);
-      }
-      if (first === "deploy") return this.deployNow(chatId);
-      if (first === "probe") return this.probeNow(chatId);
-      if (first === "help") return this.render(chatId, HELP, [[{ text: "Меню", data: "m:home" }]], msgId);
-    }
-
-    // Wizard utility buttons
-    if (kind === "wiz") {
-      if (first === "cancel") {
-        this.wizards.delete(chatId);
-        await this.answer(cb.id, "Cancelled");
-        return this.showMainMenu(chatId, msgId);
-      }
-      if (first === "skip") {
-        const wizard = this.wizards.get(chatId);
-        if (wizard?.step === "details") {
-          await this.answer(cb.id);
-          return this.feedWizard(wizard, "/skip", chatId);
-        }
-        await this.answer(cb.id);
-        return;
-      }
-    }
-
-    // Priority selection for /new wizard
-    if (kind === "prio" && (first === "low" || first === "normal" || first === "high")) {
-      return this.createFromWizard(chatId, first, cb.id);
-    }
-
-    if (kind === "cr" || kind === "cd") {
-      const gate = first && this.tickets.get(first)?.gate;
-      if (chatId !== owner || cb.message?.chat.type !== "private" || !gate || gate.status !== "pending" ||
-          !gate.command || gate.command.key !== second) {
-        return this.answer(cb.id, "Запрос уже закрыт или обновлён");
-      }
-      this.commands.answer(first, second, kind === "cr" ? "run" : "decline");
-      return this.answer(cb.id, kind === "cr" ? "Проверяю условия запуска" : "Команда отклонена");
-    }
-
-    if (kind === "lc" || kind === "ld") {
-      const request = first && this.tickets.get(first)?.localCommit;
-      if (chatId !== owner || !request || request.status !== "pending" || request.key !== second) {
-        return this.answer(cb.id, "Запрос уже закрыт или обновлён");
-      }
-      await this.safely(() => this.answer(cb.id));
-      // Keep polling while the build runs. The deploy service serializes web and Telegram decisions.
-      const work = this.safely(async () => {
-        try {
-          const result = await this.deploy.answerLocalCommit(first, second, kind === "lc" ? "commit" : "defer");
-          if (result.status !== "blocked" || this.tickets.get(first)?.localCommit?.status !== "pending") {
-            await this.send(chatId, result.message);
-          }
-        } catch (error) {
-          await this.send(chatId, `Слияние приостановлено. ${this.redact((error as Error).message).slice(0, 1000)}`);
-        }
-      });
-      this.localDecisions.add(work);
-      void work.finally(() => this.localDecisions.delete(work));
-      return;
-    }
-
-    if (kind === "ga" || kind === "gn" || kind === "gq" || kind === "gc" || kind === "gate") {
-      return this.onGateCallback(cb, chatId, kind, first, second);
-    }
-    if (kind === "qa") {
-      await this.answer(cb.id, "Открой запрос заново");
-      if (cb.message) await this.retireCallbackMessage(cb.message);
-      return;
-    }
-
     await this.answer(cb.id);
-    await this.send(chatId, "Не понял кнопку.");
+    if (kind === "details") {
+      const text = this.gates.details(chatId, first);
+      return this.send(chatId, text ?? "Подробности недоступны.", [[home]]);
+    }
+    this.gates.setAwaiting(chatId);
+    this.wizards.delete(chatId);
+    if (kind === "t") return this.openTicket(chatId, second, first, third, msg);
+    if (kind === "l") return this.show(chatId, ticketList(this.tickets.list(), first), msg);
+    if (kind === "m") {
+      if (first === "open") return this.openTicket(chatId, second, "card", "", msg);
+      if (first === "s") return this.onCommand("/tickets", second, chatId, msg);
+      if (first === "error") return this.show(chatId, {
+        text: this.deploy.status().lastError || "Ошибок нет.", buttons: [back("m:mac")],
+      }, msg);
+      const routes: Record<string, string> = {
+        home: "/menu", board: "/board", tickets: "/board", decisions: "/decisions", new: "/new",
+        mac: "/macbook", probe: "/probe", deploy: "/deploy", help: "/help",
+      };
+      if (routes[first]) return this.onCommand(routes[first], "", chatId, msg);
+    }
+    await this.send(chatId, "Выберите действие в меню.", [[home]]);
   }
 
-  private async onGateCallback(cb: TelegramCallbackQuery, chatId: number, kind: string, ticketId?: string, value?: string): Promise<void> {
-    const message = cb.message;
-    const ticket = ticketId ? this.tickets.get(ticketId) : undefined;
+  private async onReview(cb: TelegramCallbackQuery, kind: string, id: string, key: string) {
+    const chatId = cb.from.id;
+    const ticket = this.tickets.get(id);
+    if (!ticket || ticket.status !== "review") return this.answer(cb.id, STALE);
+    const ref = { chatId, ticketId: id, key };
+    if (kind.startsWith("c")) {
+      const gate = ticket.gate;
+      const command = gate?.command;
+      if (!command || gate?.status !== "pending" || key !== command.key) return this.answer(cb.id, STALE);
+      if (kind === "cv") {
+        await this.answer(cb.id);
+        const { script, impact, account, cwd, branch } = command;
+        const text = [
+          "Выполнить команду один раз?", ticket.title, "", gate.question, impact, "",
+          account, cwd, `${branch}  ${gate.commit.slice(0, 9)}`, "", "Bash", script,
+        ].join("\n");
+        const buttons = [[button("▶ Выполнить один раз", `cr:${id}:${key}`), button("✖ Отклонить", `cd:${id}:${key}`)], [open(id)]];
+        return this.show(chatId, { text, buttons }, cb.message, ref);
+      }
+      this.commands.answer(id, key, kind === "cr" ? "run" : "decline");
+      return this.answer(cb.id, kind === "cr" ? "Проверяю условия запуска" : "Команда отклонена");
+    }
+    const request = ticket.localCommit;
+    if (request?.status !== "pending" || request.key !== key) return this.answer(cb.id, STALE);
+    await this.answer(cb.id);
+    if (kind === "lv") return this.show(chatId, localCommitPreview(ticket, request), cb.message, ref);
+    // Keep polling while the deploy service serializes web and Telegram decisions.
+    this.runDecision(async () => {
+      try {
+        const result = await this.deploy.answerLocalCommit(id, key, kind === "lc" ? "commit" : "defer");
+        if (result.status !== "blocked" || this.tickets.get(id)?.localCommit?.status !== "pending") {
+          await this.notice(chatId, clipButton(result.message, 150), result.message, [[open(id), home]]);
+        }
+      } catch (error) {
+        await this.notice(chatId, "⚠️ Слияние приостановлено", this.redact((error as Error).message), [[open(id), home]]);
+      }
+    });
+  }
+
+  private runDecision(fn: () => Promise<void>) {
+    const work = this.safely(fn);
+    this.pendingDecisions.add(work);
+    void work.finally(() => this.pendingDecisions.delete(work));
+  }
+
+  private async onGateCallback(cb: TelegramCallbackQuery, chatId: number, kind: string, id: string, value: string) {
+    const ticket = this.tickets.get(id);
     const gate = ticket?.gate;
-    const isLegacy = kind === "gate";
-    const action = isLegacy
-      ? value === "approve" ? "ga" : value === "answer" || gate?.kind === "question" ? "gq" : "gn"
-      : kind;
-    const currentKey = gate && telegramGateKey(gate);
-    const valid = ticket && gate?.status === "pending" && !gate.command && currentKey && (
-      isLegacy ? this.legacyGateMatches(ticket, message) : value === currentKey
-    );
-    if (!valid || !ticket || !currentKey) {
-      await this.answer(cb.id, "Запрос уже закрыт или обновлён");
-      if (message && isLegacy) await this.retireCallbackMessage(message);
+    const legacy = kind === "gate";
+    const action = legacy ? value === "approve" ? "ga" : value === "answer" || gate?.kind === "question" ? "gq" : "gn" : kind;
+    if (!ticket || ticket.status !== "review" || gate?.status !== "pending" || gate.command ||
+        !(legacy ? this.legacyGateMatches(ticket, cb.message) : value === telegramGateKey(gate))) {
+      await this.answer(cb.id, STALE);
+      if (legacy && cb.message) await this.retireCallbackMessage(cb.message);
       return;
     }
-
-    const isQuestion = gate.kind === "question";
-    const ref = { chatId, ticketId: ticket.id, key: currentKey };
+    const key = telegramGateKey(gate);
+    const ref = { chatId, ticketId: id, key };
+    const pending = { ...ticket, gate };
     if (action === "gc") {
-      if (this.gates.awaiting(chatId)?.key === ref.key) this.gates.setAwaiting(chatId);
-      await this.answer(cb.id, "Cancelled");
-      if (message) await this.retireCallbackMessage(message);
-      return;
+      const awaiting = this.gates.awaiting(chatId);
+      if (awaiting?.key !== key || awaiting.ticketId !== id) return this.answer(cb.id, STALE);
+      this.gates.setAwaiting(chatId);
+      await this.answer(cb.id, "Ввод отменён");
+      const draft = this.gates.draft(ref);
+      if (draft) return this.showDraft(ref, pending, draft, cb.message);
+      return this.openTicket(chatId, id, "card", "", cb.message);
     }
-    if ((isQuestion && action !== "gq") || (!isQuestion && action !== "ga" && action !== "gn")) {
-      await this.answer(cb.id);
-      return;
-    }
-
+    if ((gate.kind === "question") !== (action === "gq" || action === "gt")) return this.answer(cb.id, STALE);
     this.gates.ensure(ref);
-    if (message && isLegacy) {
-      const sentAt = (message.date ?? 0) * 1000;
-      this.gates.track(ref, message.message_id, sentAt);
+    if (legacy && cb.message) {
+      const sentAt = (cb.message.date ?? 0) * 1000;
+      this.gates.track(ref, cb.message.message_id, sentAt);
       if (this.gates.request(ref)?.refreshAt === null) this.gates.refreshAt(ref, sentAt + GATE_REFRESH_MS);
     }
-    if (action === "ga") return this.approve(ref, cb.id);
-
-    this.wizards.delete(chatId);
-    this.gates.setAwaiting(chatId, ref);
-    await this.safely(() => this.answer(cb.id, action === "gn" ? "Send feedback" : undefined));
-    const pending = this.pendingGate(ref);
-    if (!pending) return;
-    const refreshAt = this.gates.request(ref)?.refreshAt;
-    if (refreshAt == null || refreshAt > Date.now()) {
-      await this.sendGateText(ref, this.gateInputText(pending), [[{ text: "Cancel", data: `gc:${ticket.id}:${ref.key}` }]]);
+    if (action === "ok") {
+      const updated = this.tickets.answerGate(id, "approved");
+      await this.safely(() => this.answer(cb.id));
+      await this.agent().sendAnswer(updated, "approved");
+      return;
     }
+    this.wizards.delete(chatId);
+    this.gates.setAwaiting(chatId);
+    await this.answer(cb.id);
+    if (!this.pendingGate(ref)) return;
+    if (action === "ga") {
+      const cfg = this.settings.get().kanban;
+      const push = cfg.pushOnMerge ? `, отправит изменения в ${cfg.remote}` : "";
+      const text = `🔎 ${ticket.title}\n\n${gate.question}\n\nTSF сольёт ${gate.commit.slice(0, 9)} в ${cfg.baseBranch}${push} и выложит сборку на MacBook, когда он доступен.`;
+      return this.show(chatId, { text, buttons: [
+        [button("✅ Слить и выложить", `ok:${id}:${key}`)],
+        [button("✍️ На доработку", `gn:${id}:${key}`), open(id)],
+      ] }, cb.message, ref);
+    }
+    if (action === "gq" && gate.questions?.length) {
+      return this.showDraft(ref, pending, this.gates.draft(ref) ?? startDraft(gate.questions), cb.message);
+    }
+    await this.askText(ref, pending, action === "gn" ? "feedback" : "all");
+  }
+
+  private async showDraft(ref: TelegramGateRef, ticket: Pending, draft: QuestionDraft, message?: TelegramCallbackQuery["message"]) {
+    if (!this.pendingGate(ref)) return;
+    this.gates.saveDraft(ref, draft);
+    await this.show(ref.chatId, questionCard(ticket.id, ticket.title, ticket.gate.questions!, draft), message, ref);
+  }
+
+  private async onQuestion(cb: TelegramCallbackQuery, token: string, action: string, index: number) {
+    const chatId = cb.from.id;
+    const ref = this.gates.byDraft(chatId, token);
+    const ticket = ref && this.pendingGate(ref);
+    const questions = ticket?.gate.questions;
+    const draft = ref && this.gates.draft(ref);
+    if (!ref || ticket?.gate.kind !== "question" || !questions?.length || !draft) return this.answer(cb.id, STALE);
+    this.wizards.delete(chatId);
+    this.gates.setAwaiting(chatId);
+    const summary = draft.index === questions.length;
+    if (action === "submit" && summary) {
+      const updated = this.tickets.answerGate(ticket.id, "answered", draft.note, draft.answers);
+      await this.safely(() => this.answer(cb.id, "Ответы отправлены"));
+      await this.agent().sendAnswer(updated, "answered", draft.note);
+      return;
+    }
+    if ((action === "custom" && !summary) || (action === "note" && summary)) {
+      this.gates.saveDraft(ref, draft);
+      await this.answer(cb.id);
+      return this.askText(ref, ticket, action);
+    }
+    if (!changeDraft(questions, draft, action, index)) return this.answer(cb.id, STALE);
+    await this.answer(cb.id);
+    await this.showDraft(ref, ticket, draft, cb.message);
+  }
+
+  private async askText(ref: TelegramGateRef, ticket: Pending, mode: InputMode) {
+    if (!this.pendingGate(ref)) return;
+    const { chatId } = ref;
+    this.gates.setAwaiting(chatId, ref, mode);
+    const card = this.inputCard(ticket, mode);
+    // Telegram can remove the native keyboard or show inline controls in a single prompt.
+    const hideKeyboard = this.keyboardChat === chatId;
+    const prompt = card.text + (hideKeyboard ? "\n/cancel — отменить" : "");
+    await this.sendGateText(ref, prompt, card.buttons, hideKeyboard);
     await this.reconcileGateMessages();
   }
 
@@ -1096,161 +978,97 @@ export class TelegramService {
     });
   }
 
-  private async feedGateInput(ref: TelegramGateRef, message: TelegramMessage, text: string): Promise<void> {
+  private async feedGateInput(ref: TelegramGateRef & { mode: InputMode | null }, msg: TelegramMessage, text: string) {
     const ticket = this.pendingGate(ref);
-    this.gates.setAwaiting(ref.chatId);
-    if (!ticket) return;
+    if (!ticket) {
+      this.gates.setAwaiting(ref.chatId);
+      return;
+    }
+    const { chatId, mode } = ref;
+    if (mode === "custom" || mode === "note") {
+      const draft = this.gates.draft(ref);
+      const questions = ticket.gate.questions;
+      if (!draft || !questions?.length) return;
+      if (mode === "custom" && text.length > 1500) {
+        return this.send(chatId, "Сократите свой ответ до 1500 символов.", this.inputCard(ticket, mode).buttons);
+      }
+      addText(questions, draft, mode, text);
+      this.gates.setAwaiting(chatId);
+      this.gates.saveDraft(ref, draft);
+      this.gates.track(ref, msg.message_id, msg.date * 1000, true);
+      if (this.keyboardChat === chatId) {
+        const receipt = await this.keyboard(chatId, "✓ Сохранено в черновике", "menu");
+        this.gates.track(ref, receipt.message_id, receipt.date * 1000);
+      }
+      if (this.pendingGate(ref)) await this.show(chatId, questionCard(ticket.id, ticket.title, questions, draft), undefined, ref);
+      return;
+    }
     const decision = ticket.gate.kind === "question" ? "answered" : "needs_work";
     const updated = this.tickets.answerGate(ticket.id, decision, text);
-    // The text is retained by the factory before the user's message becomes eligible for deletion.
-    if (message.chat.type === "private") this.gates.track(ref, message.message_id, message.date * 1000, true);
+    this.gates.setAwaiting(chatId);
+    this.gates.track(ref, msg.message_id, msg.date * 1000, true);
     await this.agent().sendAnswer(updated, decision, text);
     await this.reconcileGateMessages();
+    if (this.keyboardChat === chatId) await this.showMenu(chatId);
   }
 
-  // ---------------------------------------------------------------- board actions
-
-  private async createFromWizard(chatId: number, priority: TicketPriority, callbackId: string): Promise<void> {
-    const wizard = this.wizards.get(chatId);
-    if (!wizard || wizard.step !== "priority") {
-      await this.answer(callbackId);
-      return this.send(chatId, "Сначала /new.");
-    }
-    this.wizards.delete(chatId);
-    const ticket = this.tickets.create({ title: wizard.title, description: wizard.description, priority, status: "queue" });
-    await this.answer(callbackId, "Created");
-    return this.send(
-      chatId,
-      `Тикет создан: ${ticket.id}\n${ticket.title}\nСтатус: ${STATUS_RU[ticket.status]}, приоритет: ${PRIORITY_RU[ticket.priority]}.`,
-      [[{ text: "Открыть тикет", data: `m:open:${ticket.id}` }, { text: "Меню", data: "m:home" }]],
-    );
-  }
-
-  /** Queue the approval like the web UI so the poll loop can receive the next button during a deploy. */
-  private async approve(ref: TelegramGateRef, callbackId: string): Promise<void> {
-    const updated = this.tickets.answerGate(ref.ticketId, "approved");
-    await this.safely(() => this.answer(callbackId));
-    await this.agent().sendAnswer(updated, "approved");
-  }
-
-  private async deployNow(chatId: number): Promise<void> {
+  private async probeNow(chatId: number, message?: TelegramCallbackQuery["message"]) {
+    this.probing = true;
     try {
-      const res = await this.deploy.deployPending();
-      if (res.status === "noop") return this.send(chatId, "Нет тикетов в ожидании деплоя.", [[{ text: "Меню", data: "m:home" }]]);
-      if (res.status === "deployed") {
-        this.lastBoardDeployKey = res.commit ? `deployed:${res.commit}` : null;
-        return this.send(chatId, `Задеплоено: ${res.deployedTicketIds.join(", ") || "последняя сборка"}.`, [[{ text: "Меню", data: "m:home" }]]);
-      }
-      if (res.status === "offline") return this.send(chatId, "MacBook офлайн. Тикеты остаются в ожидании деплоя.", [[{ text: "Меню", data: "m:home" }]]);
-      return this.send(chatId, `Деплой не прошёл: ${res.message.slice(0, 800)}`, [[{ text: "Меню", data: "m:home" }]]);
+      await this.show(chatId, macCard(await this.deploy.probe()), message);
     } catch (error) {
-      return this.send(chatId, `Деплой не прошёл: ${(error as Error).message.slice(0, 800)}`, [[{ text: "Меню", data: "m:home" }]]);
+      await this.notice(chatId, "⚠️ Не удалось проверить MacBook", this.redact((error as Error).message), [macActions()]);
+    } finally {
+      this.probing = false;
     }
   }
 
-  private async probeNow(chatId: number): Promise<void> {
-    try {
-      const st = await this.deploy.probe();
-      return this.send(chatId, st.reachable ? "MacBook онлайн." : "MacBook офлайн.", [[{ text: "Меню", data: "m:home" }]]);
-    } catch (error) {
-      return this.send(chatId, `Проверка не прошла: ${(error as Error).message.slice(0, 800)}`, [[{ text: "Меню", data: "m:home" }]]);
-    }
+  private deploySnapshot() {
+    return JSON.stringify([this.deploy.status().host, this.tickets.pendingDeploy().map(t => [t.id, t.mergedCommit, t.title])]);
   }
 
-  private boardText(): string {
-    const list = this.tickets.list();
-    const lines = ["Доска"];
-    for (const status of TICKET_STATUSES) lines.push(`${STATUS_RU[status]}: ${list.filter((t) => t.status === status).length}`);
+  private async reviewDeploy(chatId: number, message?: TelegramCallbackQuery["message"]) {
+    this.deployReviews.delete(chatId);
     const st = this.deploy.status();
-    lines.push("");
-    lines.push(
-      st.checkedAt === null
-        ? `MacBook: ещё не проверялся, ждут деплоя: ${st.pendingCount}.`
-        : `MacBook: ${st.reachable ? "онлайн" : "офлайн"}, проверен ${ago(st.checkedAt)} назад, ждут деплоя: ${st.pendingCount}.`,
-    );
-    return lines.join("\n");
+    if (!st.pendingCount || st.deploying) return this.show(chatId, macCard(st), message);
+    let head: string;
+    try {
+      head = await this.deploy.pendingHead();
+    } catch (error) {
+      return this.notice(chatId, "⚠️ Не удалось проверить сборку", this.redact((error as Error).message), [macActions()]);
+    }
+    const pending = this.tickets.pendingDeploy();
+    if (!pending.length) return this.show(chatId, macCard(this.deploy.status()), message);
+    const key = newKey();
+    this.deployReviews.set(chatId, { key, head, snapshot: this.deploySnapshot() });
+    const text = [
+      `🚀 Выложить сборку ${head.slice(0, 9)} на MacBook?`,
+      "После успешной установки закроются тикеты", ...pending.map(t => `• ${t.title}`),
+    ].join("\n");
+    await this.show(chatId, { text, buttons: [[button("🚀 Выложить на MacBook", `dp:${key}`)], back("m:mac")] }, message);
   }
 
-  private formatTicketsList(statuses: TicketStatus[], list: TicketMeta[], arg: string): string {
-    if (!list.length) return arg ? `Статус "${arg}": тикетов нет.` : "Тикетов нет.";
-    const out: string[] = [];
-    for (const status of statuses) {
-      const group = list.filter((t) => t.status === status);
-      if (!group.length) continue;
-      out.push(STATUS_RU[status]);
-      for (const t of group.slice(0, 12)) {
-        const priority = t.priority === "normal" ? "" : ` [${PRIORITY_RU[t.priority]}]`;
-        out.push(`- ${t.id}${priority} ${t.title.slice(0, 80)}${gateLabelForList(t)}`);
+  private async confirmDeploy(cb: TelegramCallbackQuery, key: string) {
+    const chatId = cb.from.id;
+    const review = this.deployReviews.get(chatId);
+    if (!review || key !== review.key || this.deploySnapshot() !== review.snapshot) return this.answer(cb.id, STALE);
+    this.deployReviews.delete(chatId);
+    await this.answer(cb.id, "Проверяю условия выкладки");
+    this.runDecision(async () => {
+      try {
+        if (this.deploySnapshot() !== review.snapshot) throw new Error(STALE);
+        const res = await this.deploy.deployPending({ expectedHead: review.head });
+        if (res.status === "deployed") this.lastBoardDeployKey = `deployed:${res.commit}`;
+        const text = res.status === "deployed" ? `✅ На MacBook установлена сборка ${review.head.slice(0, 9)}` :
+          res.status === "offline" ? "💻 MacBook офлайн. Тикеты остались в очереди." :
+          res.status === "noop" ? "Выкладки не ожидаются." : "⚠️ Выкладка не прошла";
+        const buttons = [macActions(), [home]];
+        if (res.status === "failed") buttons.unshift([button("ℹ️ Подробнее", "m:error")]);
+        await this.show(chatId, { text, buttons }, cb.message);
+      } catch (error) {
+        await this.notice(chatId, "⚠️ Выкладка не выполнена", this.redact((error as Error).message), [macActions()]);
       }
-      if (group.length > 12) out.push(`…и ещё ${group.length - 12}`);
-    }
-    return out.join("\n");
-  }
-
-  private async ticketCard(chatId: number, id: string, editMessageId?: number, messageDate?: number): Promise<void> {
-    const clean = id.trim();
-    if (!clean) return this.send(chatId, "Укажи id: /ticket <id>");
-    const ticket = this.tickets.get(clean);
-    if (!ticket) return this.send(chatId, `Нет тикета ${clean}.`);
-    if (ticket.gate?.command) {
-      if (chatId !== this.notifyTarget()) return this.send(chatId, "Откройте запрос в личном чате с ботом.");
-      const gate = ticket.gate;
-      if (gate.status === "pending") {
-        const ref = { chatId, ticketId: ticket.id, key: telegramGateKey(gate) };
-        return this.render(chatId, this.gateNoticeText({ ...ticket, gate }), this.gateButtons({ id: ticket.id, gate }), editMessageId, ref, messageDate);
-      }
-    }
-    if (ticket.localCommit?.status === "pending" && chatId === this.notifyTarget()) {
-      const { text, buttons } = localCommitNotice(ticket, ticket.localCommit);
-      const ref = { chatId, ticketId: ticket.id, key: ticket.localCommit.key };
-      return this.render(chatId, text, buttons, editMessageId, ref, messageDate);
-    }
-    const lines = [ticket.id, ticket.title, `Статус: ${STATUS_RU[ticket.status]}`, `Приоритет: ${PRIORITY_RU[ticket.priority]}`];
-    if (ticket.planTotal) lines.push(`План: ${ticket.planDone} из ${ticket.planTotal}`);
-    if (ticket.proofCount) lines.push(`Доказательств: ${ticket.proofCount}`);
-    if (ticket.branch) lines.push(`Ветка: ${ticket.branch}`);
-    if (ticket.mergedCommit) lines.push(`Коммит: ${ticket.mergedCommit.slice(0, 9)}`);
-    if (ticket.deployedCommit) lines.push(`Задеплоено: ${ticket.deployedCommit.slice(0, 9)}`);
-    if (ticket.deployError) lines.push(`Деплой: ${ticket.deployError.slice(0, 300)}`);
-    if (ticket.gate?.command) lines.push(ticket.gate.command.outcome ? COMMAND_OUTCOMES[ticket.gate.command.outcome] : "Команда выполняется");
-    if (ticket.gate?.status === "pending") {
-      const label = ticket.gate.kind === "question" ? "Ждёт ответа" : `Нужен апрув на коммит ${ticket.gate.commit.slice(0, 9)}`;
-      const body = ticket.gate.kind === "question" ? formatGateQuestions(ticket.gate) : ticket.gate.question;
-      lines.push("", `${label}:\n${body.slice(0, 1800)}`);
-    }
-    const notes = ticket.notes.slice(-3);
-    if (notes.length) {
-      lines.push("", "Последние заметки:");
-      for (const note of notes) lines.push(`- ${note.text.slice(0, 300)}`);
-    }
-    const buttons: TelegramKeyboard = [];
-    const gate = ticket.gate?.status === "pending" ? ticket.gate : undefined;
-    if (gate) buttons.push(...this.gateButtons({ id: ticket.id, gate }));
-    buttons.push([
-      { text: "Тикеты", data: "m:tickets" },
-      { text: "Меню", data: "m:home" },
-    ]);
-    const ref = gate ? { chatId, ticketId: ticket.id, key: telegramGateKey(gate) } : undefined;
-    return this.render(chatId, lines.join("\n"), buttons, editMessageId, ref, messageDate);
-  }
-
-  private gateButtons(ticket: { id: string; gate: NonNullable<Ticket["gate"]> }): TelegramKeyboard {
-    const key = telegramGateKey(ticket.gate);
-    if (ticket.gate.command) {
-      return [[
-        { text: "Выполнить один раз", data: `cr:${ticket.id}:${key}` },
-        { text: "Отклонить", data: `cd:${ticket.id}:${key}` },
-      ]];
-    }
-    if (ticket.gate.kind === "question") {
-      return [[{ text: "Ответить", data: `gq:${ticket.id}:${key}` }]];
-    }
-    return [
-      [
-        { text: "Approve", data: `ga:${ticket.id}:${key}` },
-        { text: "Needs work", data: `gn:${ticket.id}:${key}` },
-      ],
-    ];
+    });
   }
 
   private async render(chatId: number, text: string, buttons?: TelegramKeyboard, editMessageId?: number, gate?: TelegramGateRef, messageDate?: number): Promise<void> {
@@ -1308,7 +1126,8 @@ export class TelegramService {
   private loadOffset(): void {
     if (!existsSync(this.offsetFile)) return;
     try {
-      const raw = JSON.parse(readFileSync(this.offsetFile, "utf8")) as { offset?: unknown };
+      const raw = JSON.parse(readFileSync(this.offsetFile, "utf8")) as { offset?: unknown; keyboardChat?: unknown };
+      if (typeof raw.keyboardChat === "number") this.keyboardChat = raw.keyboardChat;
       if (typeof raw.offset === "number" && Number.isInteger(raw.offset) && raw.offset >= 0) this.offset = raw.offset;
     } catch {
       // Ignore a corrupt file: updates replay once, and the next batch rewrites it.
@@ -1317,7 +1136,7 @@ export class TelegramService {
 
   private saveOffset(): void {
     try {
-      writeFileSync(this.offsetFile, JSON.stringify({ offset: this.offset }) + "\n");
+      writeFileSync(this.offsetFile, JSON.stringify({ offset: this.offset, keyboardChat: this.keyboardChat }) + "\n");
     } catch {
       // Non-fatal.
     }

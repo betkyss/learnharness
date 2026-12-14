@@ -1,18 +1,15 @@
 # Telegram
 
-The engineer can work the board from a Telegram bot. The bot is deterministic: commands and buttons, no free chat, no model behind it. It is a second interface on the same tickets and the same deploy target.
+The engineer can work the same tickets and deploy target in a private Telegram chat. Commands and buttons are deterministic and use no model calls.
 
-One-time command requests from `kanban_ask_command` appear automatically in the owner's private chat. Only the engineer can run or decline them. Do not send duplicate instructions.
+- `/menu` and `/start` show shortcuts for decisions, the board, a new ticket and MacBook. `/cancel` exits text entry.
+- `/decisions` lists requests awaiting the engineer. Learning reports still require a decision in TSF.
+- `/board`, `/tickets [status]` and `/ticket <id>` open the board, paginated lists and ticket details.
+- `/new` takes the title on the first line and an optional description below. The engineer reviews the priority and confirms creation in Queue.
+- `/macbook` shows the deploy queue and reachability. `/probe` checks the MacBook. `/deploy` shows the build and affected tickets before confirmation.
+- The engineer can answer questions step by step, see option origins and explanations, add a custom answer or comment, edit the draft and submit it. The alternative is one free-text reply to the entire request.
+- The engineer reviews a command, local commit or merge and deploy before confirming. They can also decline a command, defer a local commit or request changes with a comment.
 
-What the bot does, so you know what the engineer already sees:
+The bot automatically sends and refreshes pending requests and clears the exchange when the engineer decides in Telegram or TSF. Deploy results and changes in MacBook reachability while tickets wait are automatic. Avoid duplicate instructions.
 
-- `/board` — counts per status and the MacBook's reachability.
-- `/tickets [status]` and `/ticket <id>` — the same cards you work.
-- `/new` — a step wizard that creates a ticket in Queue with a priority.
-- `/deploy` and `/probe` — drain Pending Deploy or check the MacBook.
-- Approve and Needs work buttons on a Review card call the same human gate you asked for. Needs work asks for the engineer's comment and passes it to you and the ticket.
-- «Ответить» shows the questions. The engineer sends a single message, delivered verbatim as the ticket's answer.
-
-Notifications are automatic and cost nothing. The bot sends and refreshes the requests from `kanban_ask_approval` and `kanban_ask_questions`, and clears the exchange when the engineer decides in Telegram or the factory. `kanban_upstream_auto_deploy` and `kanban_deploy_pending` report their outcome. A MacBook that comes back online or drops offline is announced while tickets wait for deploy.
-
-`telegram_send` is your own channel: a short message to the engineer when something needs their eyes outside the board. Use it sparingly, for a blocker or a question that cannot wait for the board. When it fails, Telegram is off — say so in your answer and continue on the board.
+Use `telegram_send` sparingly for a blocker or question that cannot wait for the board. Put the key point first. Longer messages have a short preview with a button to open the full text. If sending fails, say so and continue on the board.

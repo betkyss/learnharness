@@ -229,6 +229,13 @@ const MIGRATIONS = [
    CREATE TABLE learning_schedules (id TEXT PRIMARY KEY, schedule TEXT NOT NULL, since INTEGER NOT NULL);`,
   `ALTER TABLE tickets ADD COLUMN learning_run_id INTEGER REFERENCES learning_consents(run_id);
    CREATE UNIQUE INDEX learning_ticket ON tickets(learning_run_id) WHERE learning_run_id IS NOT NULL;`,
+  `ALTER TABLE telegram_gate_requests ADD COLUMN draft TEXT;
+   ALTER TABLE telegram_gate_requests ADD COLUMN input_mode TEXT;
+   CREATE TABLE telegram_details (
+     id TEXT PRIMARY KEY,
+     chat_id INTEGER NOT NULL,
+     body TEXT NOT NULL
+   );`,
 ];
 
 export function openDb(path: string): DatabaseSync {

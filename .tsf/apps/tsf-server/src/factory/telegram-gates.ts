@@ -1,7 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { TicketGate } from "@tsf/shared";
+import type { InputMode, QuestionDraft } from "./telegram-questions.ts";
 
+export const newKey = () => randomBytes(9).toString("base64url");
 export const GATE_REFRESH_MS = 47 * 60 * 60 * 1000;
 export const TELEGRAM_DELETE_LIMIT_MS = 48 * 60 * 60 * 1000;
 
@@ -63,17 +65,45 @@ export class TelegramGateStore {
       .run(at, ref.chatId, ref.ticketId, ref.key);
   }
 
-  awaiting(chatId: number): TelegramGateRef | undefined {
-    return this.db.prepare(`SELECT ${requestColumns} FROM telegram_gate_requests WHERE chat_id = ? AND awaiting = 1`)
-      .get(chatId) as TelegramGateRequest | undefined;
+  awaiting(chatId: number) {
+    return this.db.prepare(`SELECT ${requestColumns}, input_mode AS mode FROM telegram_gate_requests WHERE chat_id = ? AND awaiting = 1`)
+      .get(chatId) as (TelegramGateRequest & { mode: InputMode | null }) | undefined;
   }
 
-  setAwaiting(chatId: number, ref?: TelegramGateRef): void {
-    this.db.prepare("UPDATE telegram_gate_requests SET awaiting = 0 WHERE chat_id = ? AND awaiting = 1").run(chatId);
+  setAwaiting(chatId: number, ref?: TelegramGateRef, mode?: InputMode): void {
+    this.db.prepare("UPDATE telegram_gate_requests SET awaiting = 0, input_mode = NULL WHERE chat_id = ? AND awaiting = 1").run(chatId);
     if (ref) {
-      this.db.prepare("UPDATE telegram_gate_requests SET awaiting = 1 WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?")
-        .run(chatId, ref.ticketId, ref.key);
+      this.db.prepare("UPDATE telegram_gate_requests SET awaiting = 1, input_mode = ? WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?")
+        .run(mode ?? null, chatId, ref.ticketId, ref.key);
     }
+  }
+
+  draft(ref: TelegramGateRef): QuestionDraft | undefined {
+    const row = this.db.prepare("SELECT draft FROM telegram_gate_requests WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?")
+      .get(ref.chatId, ref.ticketId, ref.key) as { draft: string | null } | undefined;
+    return row?.draft ? JSON.parse(row.draft) : undefined;
+  }
+
+  byDraft(chatId: number, token: string): TelegramGateRef | undefined {
+    return this.db.prepare(`SELECT ${requestColumns} FROM telegram_gate_requests WHERE chat_id = ? AND json_extract(draft, '$.token') = ?`)
+      .get(chatId, token) as TelegramGateRef | undefined;
+  }
+
+  saveDraft(ref: TelegramGateRef, draft: QuestionDraft): void {
+    draft.token = newKey();
+    this.db.prepare("UPDATE telegram_gate_requests SET draft = ? WHERE chat_id = ? AND ticket_id = ? AND gate_key = ?")
+      .run(JSON.stringify(draft), ref.chatId, ref.ticketId, ref.key);
+  }
+
+  saveDetails(chatId: number, text: string): string {
+    const id = newKey();
+    this.db.prepare("INSERT INTO telegram_details (id, chat_id, body) VALUES (?, ?, ?)").run(id, chatId, text);
+    return id;
+  }
+
+  details(chatId: number, id: string): string | undefined {
+    const row = this.db.prepare("SELECT body FROM telegram_details WHERE chat_id = ? AND id = ?").get(chatId, id);
+    return row?.body as string | undefined;
   }
 
   messages(ref: TelegramGateRef): TelegramGateMessage[] {

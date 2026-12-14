@@ -552,7 +552,11 @@ export class DeployService {
     this.saveState();
   }
 
-  async deployPending(options: { forceRebuild?: boolean; automatic?: boolean } = {}): Promise<PendingDeployOutcome> {
+  pendingHead(): Promise<string> {
+    return this.executor.gitHead(this.rootDir);
+  }
+
+  async deployPending(options: { forceRebuild?: boolean; automatic?: boolean; expectedHead?: string } = {}): Promise<PendingDeployOutcome> {
     if (this.deploying) throw new TicketError("Another merge or deploy is already running. Wait for it to finish.");
     const cfg = this.settings.get().kanban;
     const pending = this.tickets.pendingDeploy();
@@ -574,7 +578,10 @@ export class DeployService {
         return { status: "offline", deployedTicketIds: [], pendingCount: pending.length, message: msg };
       }
 
-      const head = await this.executor.gitHead(this.rootDir);
+      const head = await this.pendingHead();
+      if (options.expectedHead && head !== options.expectedHead) {
+        throw new TicketError("Сборка изменилась. Откройте очередь выкладки заново.");
+      }
       const repairId = deployRepairId(head);
       if (options.automatic && this.tickets.get(repairId)) {
         return { status: "noop", commit: head, deployedTicketIds: [], pendingCount: pending.length, message: `Automatic retries are paused for ${head.slice(0, 9)}. See ${repairId}.` };

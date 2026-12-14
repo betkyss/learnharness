@@ -180,7 +180,13 @@ test("upstream choices keep their origin across storage, Telegram and a pending 
     const asked = tickets.askGate(id, request);
     assert.deepEqual(asked.gate?.questions?.[0].options.map((o) => o.origin), ["fork", "upstream", undefined]);
     await telegram.notifyAskApproval(id);
-    assert.match(tg.sent.at(-1)!.text, /A\) .*Наше.*Оставить\n  B\) .*Из оригинала.*Убрать\n  C\) По кнопке — Новый вариант/);
+    const notice = tg.sent.at(-1)!;
+    tg.pushCallback(owner, notice.buttons![0][0].data);
+    await telegram.pollOnce();
+    const options = tg.sent.at(-1)!.buttons!.slice(0, 3).flat().map(b => b.text);
+    assert.match(options[0], /Оставить.*Наше/);
+    assert.match(options[1], /Убрать.*Из оригинала/);
+    assert.equal(options[2], "C. По кнопке");
 
     // A previous request was sent before badges were available. Keep its reply button usable.
     const before = tickets.askGate(id, { kind: "question", commit: request.commit, questions: [
@@ -188,7 +194,7 @@ test("upstream choices keep their origin across storage, Telegram and a pending 
       { prompt: "Закрытие?", options: ["Кнопка", "Клик по фону"] },
     ] });
     await telegram.notifyAskApproval(id);
-    const button = tg.sent.at(-1)!.buttons![0][0].data;
+    const button = tg.sent.at(-1)!.buttons![1][0].data;
     const sent = tg.sent.length;
     const askedAt = before.gate!.askedAt;
     const patch = (origins: unknown[], at = askedAt) =>
@@ -297,7 +303,7 @@ test("upstream auto-deploy enforces upstream-only + ancestor guardrails and noti
     const questionMsg = tg.sent.at(-1)!;
     assert.match(questionMsg.text, /Ждёт ответа:/);
     const buttons = questionMsg.buttons!.flat();
-    assert.deepEqual(buttons.map((button) => button.text), ["Ответить"]);
+    assert.deepEqual(buttons.map((button) => button.text), ["✍️ Ответить", "📄 К тикету", "🏠 Меню"]);
     const answerButton = buttons[0].data;
 
     // Attempting approve callback on a question gate is safely refused.
@@ -333,7 +339,7 @@ test("upstream auto-deploy enforces upstream-only + ancestor guardrails and noti
 
     await f.factory.telegram.notifyUpstreamAutoDeploy(up.id, "Слито 2 коммита upstream: фикс стриминга и bump версии.");
     const doneMsg = tg.sent.at(-1)!;
-    assert.match(doneMsg.text, /Upstream-синк завершён и задеплоен на MacBook/);
+    assert.match(doneMsg.text, /Обновление оригинала — на MacBook/);
     assert.match(doneMsg.text, /Слито 2 коммита upstream/);
 
     // 5. Offline MacBook: auto-merge succeeds and queues in pending_deploy + notifies Telegram.
@@ -346,7 +352,7 @@ test("upstream auto-deploy enforces upstream-only + ancestor guardrails and noti
     assert.equal(pendingRes.status, "pending_deploy");
     assert.equal(f.factory.tickets.get(up2.id)!.status, "pending_deploy");
     await f.factory.telegram.notifyUpstreamAutoDeploy(up2.id, "Слит 1 фикс редактора.");
-    assert.match(tg.sent.at(-1)!.text, /деплой ждёт MacBook/);
+    assert.match(tg.sent.at(-1)!.text, /ждёт выкладки на MacBook/);
   } finally {
     await f.close();
   }

@@ -14,7 +14,7 @@ export function telegramSendTool(deps: FactoryDeps) {
     description:
       "Send a short message to the engineer in Telegram through the factory bot. Reach for it when something needs the engineer's eyes outside the board: a blocker, a question about scope, a finished piece of work. Keep it short and factual.",
     parameters: Type.Object({
-      text: Type.String({ description: "The message, plain text, up to a few paragraphs. The bot sends it as-is." }),
+      text: Type.String({ description: "Plain text. Lead with the main point. The bot puts longer text behind a Details button." }),
     }),
     example: { text: "Ticket fix-login is merged; the MacBook was offline, so it waits in Pending Deploy." },
     execute: async (args) => {
