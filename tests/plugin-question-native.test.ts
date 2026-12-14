@@ -210,6 +210,9 @@ test("compatibility uses the supplied record, but checks projected native author
 		? { ...message, provider: "antigravity" }
 		: message) };
 	assert(pendingPluginQuestionOf(blocked.messages), "the saved pose alone looks answerable");
+	const { rememberTurnFailure, clearTurnFailure } = await import("../src/server/turn-runs.ts");
+	const { ANTIGRAVITY_POSE_UNSYNCHRONIZED } = await import("../src/core/contracts/antigravity.ts");
+	rememberTurnFailure(initial.id, "unsynchronized", blocked.messages.filter(m => m.role === "assistant").map(m => ({ messageId: m.id, pose: true, errorMessage: ANTIGRAVITY_POSE_UNSYNCHRONIZED })));
 	let record = initial, reads = 0;
 	const store = {
 		...stores.chatStore,
@@ -230,7 +233,7 @@ test("compatibility uses the supplied record, but checks projected native author
 		started();
 		assert.equal(await reconciling, blocked, "return the unchanged canonical record, not its read projection");
 		assert.equal(reads, 1, "recheck the saved record after startup before considering a write");
-	} finally { global.__lhPlugins = previous; }
+	} finally { clearTurnFailure(initial.id); global.__lhPlugins = previous; }
 });
 
 test("chat-handler saves the genuine native answer before teacher construction, rejects duplicate input, and manual dismissal starts no turn", async () => {

@@ -109,11 +109,14 @@ export function MenuShell({
 	anchorTestid,
 	getAnchorRect,
 	testid,
+	menuId,
+	menuLabel,
 	preferredSide,
 	align = "right",
 	menuClass,
 	children,
 	onClose,
+	onTab,
 	ownerId,
 	pending,
 	highlightOptions = true,
@@ -123,6 +126,9 @@ export function MenuShell({
 	getAnchorRect?: Parameters<typeof popupAnchorRect>[0]["getAnchorRect"];
 	/** The menu body's own testid (sites assert it). */
 	testid: string;
+	/** Optional semantic menu identity/name for a menu-button trigger. */
+	menuId?: string;
+	menuLabel?: string;
 	/** Which way the menu opens from the anchor when both sides fit. */
 	preferredSide: MenuSide;
 	/** Which anchor edge the menu's horizontal position keys off. */
@@ -132,6 +138,8 @@ export function MenuShell({
 	menuClass: string;
 	children: ReactNode;
 	onClose?: (reason: CloseReason) => CloseOutcome | void;
+	/** Opt-in local Tab disposition; native Tab never navigates the host. */
+	onTab?: (backwards: boolean) => void;
 	ownerId?: string;
 	/** Option buttons may be disabled temporarily while their value saves. */
 	pending?: boolean;
@@ -190,6 +198,12 @@ export function MenuShell({
 	const onBodyKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
 		if (!controller.isElementEligible(menuRef.current)) return;
 		if (cycleModelPickerFocus(e)) return;
+		if (!e.currentTarget.contains(e.target as Node)) return;
+		if (onTab && e.key === "Tab" && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			e.preventDefault(); e.stopPropagation();
+			onTab(e.shiftKey);
+			return;
+		}
 		walkMenuButtons(e, e.currentTarget);
 	};
 
@@ -201,6 +215,7 @@ export function MenuShell({
 		return createPortal(
 			<InteractionLayerOwner.Provider value={layer.id}><div
 				ref={menuRef}
+				id={menuId} role={menuLabel === undefined ? undefined : "menu"} aria-label={menuLabel}
 				data-testid={testid}
 				data-lh-menu=""
 				data-lh-menu-options={highlightOptions ? "" : undefined}
@@ -215,6 +230,7 @@ export function MenuShell({
 	return createPortal(
 		<InteractionLayerOwner.Provider value={layer.id}><div
 			ref={menuRef}
+			id={menuId} role={menuLabel === undefined ? undefined : "menu"} aria-label={menuLabel}
 			data-testid={testid}
 			data-lh-menu=""
 			data-lh-menu-options={highlightOptions ? "" : undefined}

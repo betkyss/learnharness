@@ -190,6 +190,7 @@ describe("P1-1 & P1-2: mobile Settings plugins access, responsive ThemeCards, an
 					value: {
 						snapshot: {
 							loading: false,
+							communityEnabled: true,
 							plugins: [
 								{
 									info: {

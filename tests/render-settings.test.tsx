@@ -379,11 +379,10 @@ describe("AppearanceSection (thin SSR)", () => {
 				<AppearanceSection appearance={chatWidth ? { chatWidth } : undefined} onSectionChange={() => {}} />,
 			);
 			assert.ok(html.includes("Chat width"));
-			assert.ok(tagOf(html, "select-chat-width").includes('aria-label="Chat width"'));
-			for (const [value, label] of [["comfortable", "Comfortable"], ["wide", "Wide"], ["full", "Full"]]) {
-				const selected = value === (chatWidth ?? "comfortable") ? ' selected=""' : "";
-				assert.ok(html.includes(`<option value="${value}"${selected}>${label}</option>`));
-			}
+			const trigger = parseHTML(html).document.querySelector('[data-testid="select-chat-width"]')!;
+			assert.equal(trigger.getAttribute("aria-label"), "Chat width");
+			assert.equal(trigger.getAttribute("aria-haspopup"), "menu");
+			assert.equal(trigger.firstElementChild?.textContent, { comfortable: "Comfortable", wide: "Wide", full: "Full" }[chatWidth ?? "comfortable"]);
 		}
 	});
 
@@ -392,7 +391,9 @@ describe("AppearanceSection (thin SSR)", () => {
 		assert.ok(tagOf(html, "interface-font-trigger").includes('aria-label="Interface font"'));
 		assert.ok(html.includes("Arial") && html.includes("Georgia"));
 		assert.ok(tagOf(html, "input-corner-radius").includes('value="0"'));
-		assert.ok(html.includes('<option value="high" selected="">High</option>'));
+		const contrast = parseHTML(html).document.querySelector('[data-testid="select-contrast"]')!;
+		assert.equal(contrast.getAttribute("aria-haspopup"), "menu");
+		assert.equal(contrast.firstElementChild?.textContent, "High");
 	});
 
 	it("each preview is outlined in its own theme's border, so a theme matching the page still shows", () => {
