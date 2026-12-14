@@ -35,7 +35,7 @@ import {
 	type CustomModel,
 	type CustomModelOverride,
 } from "@/src/core";
-import { SettingsGroup } from "./controls.tsx";
+import { SettingsGroup, ThinSelect } from "./controls.tsx";
 import { LoadingIndicator } from "@/components/braille-spinner";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
 import { ExternalCliConnections } from "./external-cli-connections";
@@ -1004,19 +1004,19 @@ function CustomEndpointEditor({
 				value={manualModels}
 				onChange={(e) => setManualModels(e.target.value)}
 				placeholder="e.g. model-one, model-two"
-                aria-describedby="custom-models-help"
+				aria-describedby="custom-models-help"
 				aria-label="Custom endpoint model IDs"
 				data-testid="custom-models-input"
 				disabled={busy}
 				className="h-10 md:h-8 min-w-0 rounded-sm border border-control-edge bg-control px-1.5 font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 			/>
- <span id="custom-models-help" className="text-xs leading-relaxed text-muted-foreground">Optional when models can be discovered. Enter comma-separated IDs if the endpoint does not provide a models list.</span>
+				<span id="custom-models-help" className="text-xs leading-relaxed text-muted-foreground">Optional when models can be discovered. Enter comma-separated IDs if the endpoint does not provide a models list.</span>
 			</label>
-			<label className="flex items-center gap-2 text-xs">Authentication
-				<select aria-label="Custom endpoint authentication" data-testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }} className="h-10 md:h-8 rounded-sm border border-control-edge bg-control px-1.5 text-base md:text-xs text-foreground">
-					<option value="keyless">Keyless</option><option value="apiKey">API key</option>
-				</select>
-			</label>
+			<div className="flex items-center gap-2 text-xs">Authentication
+				<ThinSelect ariaLabel="Custom endpoint authentication" testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy}
+					options={[{ value: "keyless", label: "Keyless" }, { value: "apiKey", label: "API key" }]}
+					onChange={value => { setAuthMode(value); setReuseKey(false); }} />
+			</div>
 			{authMode === "apiKey" && keySource === "env" && <p className="text-xs text-muted-foreground" data-testid="custom-env-owned">Environment supplies the effective key. Change the environment to replace it.</p>}
 			{authMode === "apiKey" && keyPresent && (changedTarget || keyReuseRequired) && <label className="text-xs"><input type="checkbox" data-testid="custom-reuse-key" checked={reuseKey} onChange={(e) => setReuseKey(e.target.checked)} /> Allow reuse of the effective existing key for this URL</label>}
 			<div className="flex flex-wrap items-center gap-2">
@@ -1100,18 +1100,9 @@ function CustomEndpointEditor({
 										disabled={pinsBusy}
 										className="h-10 md:h-8 w-24 md:w-20 shrink-0 rounded-sm border border-control-edge bg-control px-1.5 text-right font-mono text-base md:text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-muted-foreground/50"
 									/></label>
-									<select
-										value={d.reasoning}
-										onChange={(e) => setDraft(m, { reasoning: e.target.value as PinDraft["reasoning"] })}
-										aria-label={`${m.id} reasoning effort support`}
-										data-testid={pinTestid("custom-pin-reasoning", m.id)}
-										disabled={pinsBusy}
-										className="h-10 md:h-8 shrink-0 rounded-sm border border-control-edge bg-control px-1 font-ui text-base md:text-xs text-foreground outline-none focus:border-muted-foreground/50"
-									>
-										<option value="">Reasoning effort: Use reported</option>
-										<option value="on">Reasoning effort: Supported</option>
-										<option value="off">Reasoning effort: Not supported</option>
-									</select>
+									<ThinSelect value={d.reasoning} onChange={reasoning => setDraft(m, { reasoning })}
+										ariaLabel={`${m.id} reasoning effort support`} testid={pinTestid("custom-pin-reasoning", m.id)} disabled={pinsBusy} className="shrink-0"
+										options={[{ value: "", label: "Reasoning effort: Use reported" }, { value: "on", label: "Reasoning effort: Supported" }, { value: "off", label: "Reasoning effort: Not supported" }]} />
 								</div>
 							);
 						})}

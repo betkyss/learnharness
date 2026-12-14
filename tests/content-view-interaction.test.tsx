@@ -64,8 +64,7 @@ for (const kind of ["chains", "diagram", "plan"] as const) {
 		const frame = layer.rootRef.current!;
 		assert.equal(frame.hasAttribute("data-page-surface-frame"), true);
 		assert.match(frame.className, /absolute inset-0 z-40/);
-		if (kind === "chains") { assert.match(frame.className, /bg-background\/80/); assert.match(frame.className, /backdrop-blur-sm/); }
-		else { assert.match(frame.className, /bg-background/); assert.doesNotMatch(frame.className, /bg-background\/80/); }
+		assert.match(frame.className, /bg-background\/80 backdrop-blur-sm/);
 		assert.equal(frame.hasAttribute("aria-modal"), false);
 		assert.equal(frame.getAttribute("role"), kind === "chains" ? null : "region");
 		const sidebar = document.querySelector<HTMLElement>('[data-testid="sidebar"]')!;
@@ -92,7 +91,7 @@ for (const kind of ["chains", "diagram", "plan"] as const) {
 		await act(async () => { (frame.firstElementChild as HTMLElement).click(); });
 		assert.equal(closes, 1, "content itself never dismisses the view");
 		await act(async () => { frame.click(); });
-		assert.equal(closes, kind === "plan" ? 2 : 1, "only Plan dismisses on the exact frame backdrop");
+		assert.equal(closes, 1, "clicking the frame never dismisses a content view");
 		const beforeClick = closes;
 		await act(async () => { button.click(); });
 		assert.equal(closes, beforeClick + 1, "the one close control invokes the supplied callback once");

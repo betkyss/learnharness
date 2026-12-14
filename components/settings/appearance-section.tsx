@@ -479,18 +479,12 @@ export function AppearanceSection({
 					ariaLabel="Chat width"
 					testid="select-chat-width"
 					onChange={(value) => onSectionChange({ ...appearance, chatWidth: value as AppearanceSettings["chatWidth"] })}
-				>
-					<option value="comfortable">Comfortable</option>
-					<option value="wide">Wide</option>
-					<option value="full">Full</option>
-				</ThinSelect>
+					options={[{ value: "comfortable", label: "Comfortable" }, { value: "wide", label: "Wide" }, { value: "full", label: "Full" }]} />
 			</SettingsRow>
 			<SettingsRow label="Contrast" testid="row-contrast">
 				<ThinSelect value={appearance?.contrast ?? resolved.contrast} ariaLabel="Contrast" testid="select-contrast"
-					onChange={(value) => onSectionChange({ ...appearance, contrast: value as AppearanceSettings["contrast"] })}>
-					<option value="normal">Normal</option>
-					<option value="high">High</option>
-				</ThinSelect>
+					onChange={(value) => onSectionChange({ ...appearance, contrast: value as AppearanceSettings["contrast"] })}
+					options={[{ value: "normal", label: "Normal" }, { value: "high", label: "High" }]} />
 			</SettingsRow>
 			<SettingsRow label="Interface font"  testid="row-interface-font">
 				<FontPicker family={appearance?.interfaceFontFamily ?? null} label="Interface font" testid="interface-font"

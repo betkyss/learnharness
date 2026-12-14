@@ -7,6 +7,7 @@ import { HostDialog } from "../components/host-dialog.tsx";
 import { InteractionLayersProvider, useInteractionLayers, type CloseOutcome, type InteractionLayersController } from "../components/interaction-layers.tsx";
 import { SettingsDialogProvider, useSettingsDialog } from "../components/settings/settings-dialog.tsx";
 import { installModalDom } from "./modal-dom.ts";
+import { dropdownMenu } from "./helpers/dropdown.ts";
 
 let root: Root | undefined;
 let restore: (() => void) | undefined;
@@ -71,10 +72,10 @@ function fixture() {
 		async open(section = "appearance", row?: string) { await act(async () => settings.open(section, row)); },
 		async child(id: string) { await act(async () => setChildren(previous => [...previous, id])); },
 		async disposeChildren() { await act(async () => setChildren([])); },
-		async escape() {
+		async key(key: string, target: EventTarget = document, shiftKey = false) {
 			const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
-			Object.assign(event, { key: "Escape" });
-			await act(async () => { controller.captureKeyDown(event as unknown as KeyboardEvent); document.dispatchEvent(event); });
+			Object.assign(event, { key, shiftKey });
+			await act(async () => { controller.captureKeyDown(event as unknown as KeyboardEvent); target.dispatchEvent(event); });
 			return event;
 		},
 	};
@@ -97,13 +98,37 @@ it("Settings remains painted, mounted and stateful beneath a child; one Escape r
 	assert.notEqual(frame.style.display, "none"); assert.equal(modal.hasAttribute("inert"), true);
 	assert.equal(content.scrollTop, 47); assert.equal(f.settingsReads(), 1);
 	assert.equal(document.activeElement?.getAttribute("data-testid"), "child-draft");
-	const event = await f.escape();
+	const event = await f.key("Escape");
 	assert.equal(event.defaultPrevented, true); assert.deepEqual(f.closeCalls, ["child"]);
 	assert.ok(byTest("settings-dialog") === frame); assert.equal(modal.hasAttribute("inert"), false);
 	assert.equal(content.scrollTop, 47); assert.equal(f.settingsReads(), 1);
 	await new Promise(resolve => setTimeout(resolve, 5));
 	assert.ok(document.activeElement === invoker, `focus returned to ${document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName}`);
-	await f.escape(); assert.equal(document.querySelector('[data-testid="settings-dialog"]'), null);
+	await f.key("Escape"); assert.equal(document.querySelector('[data-testid="settings-dialog"]'), null);
+});
+
+it("fork Appearance options open an owned app menu and return focus without leaving Settings", async () => {
+	const f = fixture(); await f.mount(); await f.open();
+	const trigger = byTest("select-chat-width");
+	await act(async () => trigger.focus());
+	await f.key("ArrowDown", trigger);
+	const menu = dropdownMenu(trigger);
+	assert.equal(menu.getAttribute("aria-label"), "Chat width");
+	assert.equal(document.activeElement, menu);
+	const options = [...menu.querySelectorAll('[role="menuitemradio"]')];
+	assert.deepEqual(options.map(option => option.getAttribute("value")), ["comfortable", "wide", "full"]);
+	assert.equal(options[0]?.getAttribute("aria-checked"), "true");
+	await f.key("End", menu);
+	assert.equal(document.activeElement, options[2]);
+	assert.equal((await f.key("Tab", options[2]!, true)).defaultPrevented, true);
+	assert.equal(menu.isConnected, false);
+	assert.equal(document.activeElement, trigger);
+	await f.key("ArrowUp", trigger);
+	const reopened = dropdownMenu(trigger);
+	await f.key("Escape", reopened);
+	assert.equal(reopened.isConnected, false);
+	assert.equal(document.activeElement, trigger);
+	assert.ok(byTest("settings-dialog").isConnected);
 });
 
 for (const outcome of ["blocked", "handled-without-close", "pending"] as const) {

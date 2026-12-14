@@ -472,10 +472,11 @@ describe("session-scoped overlays (chrome-melt wave, 2026-09-19)", () => {
 		assert.match(html, /class="[^"]*absolute inset-0[^"]*z-40/, "absolute inset-0 — scoped, not fullscreen");
 		assert.match(html, /style="z-index:100"/, "native view participates in the shared ordered local paint stack");
 		assert.ok(html.includes("pointer-events-auto"), "the frame opts into hit testing inside the transparent stack");
-		assert.ok(!html.includes("bg-background/80"), "opaque focus surface");
+		assert.ok(html.includes("bg-background/80 backdrop-blur-sm"), "dimmed focus surface");
 		assert.ok(!html.includes("fixed inset-0"), "never fixed — the drag bar stays uncovered");
 		assert.ok(html.includes('data-testid="mermaid-overlay-close"'), "the close X is present");
-		assert.match(html, /role="region"/, "nonmodal content-area semantics");
+		assert.match(html, /role="region" aria-label="Diagram focus"/, "named, nonmodal content-area semantics");
+		assert.doesNotMatch(html, />from this lesson</, "the cover no longer renders a title row");
 		assert.ok(!html.includes("aria-modal"), "does not claim viewport-modal isolation");
 	});
 
@@ -487,7 +488,7 @@ describe("session-scoped overlays (chrome-melt wave, 2026-09-19)", () => {
 		assert.match(html, /class="[^"]*absolute inset-0[^"]*z-40/, "absolute inset-0 — scoped, not fullscreen");
 		assert.match(html, /style="z-index:100"/, "plan views share the ordered local paint stack");
 		assert.ok(html.includes("pointer-events-auto"), "the frame remains interactive inside the transparent stack");
-		assert.ok(!html.includes("bg-background/80"), "opaque focus surface");
+		assert.ok(html.includes("bg-background/80 backdrop-blur-sm"), "dimmed focus surface");
 		assert.ok(!html.includes("fixed inset-0"), "never fixed — the drag bar stays uncovered");
 	});
 
@@ -496,6 +497,20 @@ describe("session-scoped overlays (chrome-melt wave, 2026-09-19)", () => {
 		assert.ok(html.includes('data-testid="mermaid-overlay-close"'), "overlay shell renders");
 		assert.ok(html.includes("pele-flowchart"), "overlay renders Pele SVG synchronously");
 		assert.ok(html.includes("opacity:0"), "diagram wrapper stays hidden until fit applies");
+	});
+
+	it("keeps the expanded diagram error and pending states usable without media controls", () => {
+		const invalid = renderToStaticMarkup(<MermaidOverlay chart="not a Mermaid diagram" onClose={() => {}} />);
+		assert.match(invalid, /Diagram failed to render/);
+		assert.match(invalid, />Retry</);
+		assert.match(invalid, /<details[^>]*>.*not a Mermaid diagram.*<\/details>/s);
+		const pending = renderToStaticMarkup(<MermaidOverlay onClose={() => {}} />);
+		assert.match(pending, /Rendering diagram…/);
+		for (const state of [invalid, pending]) {
+			assert.match(state, /aria-label="Diagram focus"/);
+			assert.match(state, /data-testid="mermaid-overlay-close"/);
+			assert.doesNotMatch(state, /aria-label="Zoom in"/);
+		}
 	});
 
 	it("chartSize reads the viewBox from a rendered svg (fallback for degenerate ones)", () => {
