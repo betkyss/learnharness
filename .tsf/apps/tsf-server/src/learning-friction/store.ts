@@ -168,11 +168,21 @@ export class LearningStore {
   // Rebuild the old presentation entirely from persisted steps. Never run a
   // model, edit the original result, or infer membership from similar titles.
   upgrade(root: number, run: number, preview: boolean) {
+    // A published catalogue already contains the authoritative grouping and grades.
+    // Re-render both copies of the page without touching any analysis steps.
+    const saved = this.view(root);
+    if (saved) {
+      if (saved.run !== run || saved.root !== root) throw new TicketError("Открой обновлённый отчёт.");
+      const groups = saved.groups.length;
+      const episodes = saved.groups.reduce((n, g) => n + g.episodes.length, 0);
+      if (!preview) this.refresh(saved);
+      return { preview, groups, episodes, length: renderView(saved, Infinity).length };
+    }
     const row = this.db.prepare(`SELECT j.result,r.record FROM learning_reports r JOIN job_runs j ON j.id=r.run_id
       WHERE r.id=? AND r.run_id=? AND j.job_id=? AND j.status='done' AND r.remaining=0`).get(root,run,JOB);
-    if (!row || this.view(root)) throw new TicketError("Нет подходящего старого отчёта.");
+    if (!row) throw new TicketError("Нет подходящего старого отчёта.");
     if (this.db.prepare("SELECT 1 FROM tickets WHERE json_extract(discussion,'$.report')=?").get(root))
-      throw new TicketError("У отчёта есть обсуждения отдельных эпизодов.");
+      throw new TicketError("У отчёта есть тикеты отдельных эпизодов.");
     const result = JSON.parse(String(row.result));
     const record = JSON.parse(String(row.record)) as RecordSummary;
     const snapshot = this.previous<Snapshot>(run,"collect")!;

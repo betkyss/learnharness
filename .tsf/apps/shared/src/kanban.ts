@@ -1,12 +1,10 @@
 // Kanban SDLC domain types for LearnHarness Factory: tickets, subtasks, notes, proof screenshots, commit-pinned
 // human gates, MacBook deploy configuration and live target status.
 
-export const TICKET_STATUSES = ["queue", "plan", "in_progress", "review", "pending_deploy", "done", "discussion", "cancelled"] as const;
+export const TICKET_STATUSES = ["queue", "plan", "in_progress", "review", "pending_deploy", "done"] as const;
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 
 export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
-  discussion: "Обсуждение",
-  cancelled: "Отменено",
   queue: "Queue",
   plan: "Plan",
   in_progress: "In Progress",
@@ -168,29 +166,7 @@ export interface TicketMeta {
 }
 
 /** Full ticket detail loaded when opened in the center and streamed by `ticket` frames. */
-export interface EpisodeOption {
-  additional?: { change: string; expected: string; check: string }[];
-  change: string;
-  expected: string;
-  check: string;
-  tradeoffs: string;
-}
-
-export interface EpisodeDiscussion {
-  report: number;
-  episode: string;
-  group?: string;
-  episodes?: { id: string; title: string; lesson: string; related: boolean }[];
-  messages: { by: "agent" | "user"; text: string; options?: EpisodeOption[] }[];
-  selected?: EpisodeOption;
-  request?: string;
-  error?: string;
-}
-
-export const discussionOnly = (status: TicketStatus) => status === "discussion" || status === "cancelled";
-
 export interface Ticket extends TicketMeta {
-  discussion?: EpisodeDiscussion;
   description: string;
   plan: TicketSubtask[];
   notes: TicketNote[];

@@ -45,7 +45,7 @@ const results = {
   ongoing: ["Диалог продолжается", "muted"],
   unknown: ["Исход неизвестен", "muted"],
 } as const satisfies Record<Outcome, readonly [string, string]>;
-const labels: Record<Outcome, string> = {
+export const labels: Record<Outcome, string> = {
   unanswered: "Вопрос без ответа", moved: "Перешли дальше слишком рано", unchecked: "Понимание не проверили",
   changed: "Помог другой подход", more: "Помогли подробности", first: "Понятно с первого раза",
   self: "Разобрался сам", ongoing: "Диалог продолжается", unknown: "Исход неизвестен",
@@ -74,7 +74,7 @@ function controls(root: number, g: Group) {
     <button class="report-link" data-past="${groupKey(root,k)}">Прежний тикет ${i+1}</button>
     ${g.review?.includes(k) ? `<button type="button" class="btn" data-bind="${k}">Связать с этой проблемой</button>` : ""}</div>`).join("");
   return past + (g.review ? '<button type="button" class="btn" data-bind="new">Оставить отдельно</button>' :
-    `<button class="btn" type="button" data-discuss disabled>Разобрать с агентом</button>`);
+    `<button class="btn" type="button" data-create-ticket disabled>Создать тикет</button>`);
 }
 
 export function renderView(view: Catalogue, limit = maxHtml, open?: string, inline?: ReportData) {
@@ -84,12 +84,13 @@ export function renderView(view: Catalogue, limit = maxHtml, open?: string, inli
   const rows = order.map(key => ({ key, label: inline?.benchmark ? results[key][0] : labels[key],
     count: episodes.filter(f => f.outcome === key).length })).filter(r => r.count);
   const partial = view.partial ? (view.run ? link("run-" + view.run, "Частичный анализ") : "Частичный анализ") : "";
-  const heading = `<style>${css}</style><div class="friction" lang="ru" data-run="${view.run ?? 0}"><header class="spread">
-    <strong>Уроков — ${view.chats}. Эпизодов — ${episodes.length}</strong>
+  const footer = `<footer class="spread">
     ${partial ? `<span class="badge warn">${partial}</span>` : ""}
     ${view.preliminary ? '<span class="badge warn">Предварительная группировка</span>' : ""}
+    ${root ? link("learning-friction-archive-0", "Архив") : ""}
+    </footer>`;
+  const heading = `<style>${css}</style><div class="friction" lang="ru" data-run="${view.run ?? 0}">
     ${open ? link("learning-friction-" + root,"К отчёту") : ""}
-    ${root ? link("learning-friction-archive-0", "Архив") : ""}</header>
     ${!view.chats ? "<h2>Уроков за этот период не было</h2>" : !episodes.length
       ? view.partial ? "<p>Данных недостаточно для полного разбора</p>" : "<p>Подтверждённых проблем в обработанных данных нет</p>"
       : outcomeFilter(rows, episodes.length)}`;
@@ -97,37 +98,34 @@ export function renderView(view: Catalogue, limit = maxHtml, open?: string, inli
     const level = levelOf(g.severity);
     const { label, color } = levels[level];
     const reason = g.severity?.episode && g.episodes.some(e => e.id === g.severity!.episode)
-      ? `<p class="muted small">${reasons[g.severity.reason].text} ${root
-        ? link("learning-friction-" + root + "-e-" + g.severity.episode, "Почему такая оценка")
-        : ""}</p>` : "";
+      ? ` title="${esc(reasons[g.severity.reason].text)}"` : "";
     const lessons = [...new Set(g.episodes.map(e => e.lesson))];
     const entries = g.episodes.map(e => {
       const [label, color] = results[e.outcome];
       const f = byId.get(e.id);
-      const content = f ? `${line("Что произошло", f.facts)}${line("Что помогло", f.helped)}
-        <p>Уточнений ${f.clarifications.length}, повторных объяснений ${f.repeats.length}</p>${f.evidence.map(quote).join("")}` :
-        `<div data-facts="${esc(e.id)}"></div>${link("learning-friction-" + root + "-e-" + e.id, "Контекст и цитаты")}`;
-      return `<article class="episode" id="e-${esc(e.id)}" data-outcome="${e.outcome}"><details>
-        <summary><span class="badge ${color}">${inline?.benchmark ? label : labels[e.outcome]}</span>
-        <span class="lesson muted">${esc(e.lesson)}</span><strong>${prose(e.title)}</strong></summary>${content}</details></article>`;
+      const heading = `<span class="badge ${color}">${inline?.benchmark ? label : labels[e.outcome]}</span>
+        <span class="lesson muted">${esc(e.lesson)}</span><strong>${prose(e.title)}</strong>`;
+      const body = f ? `<details><summary>${heading}</summary>${line("Что произошло", f.facts)}${line("Что помогло", f.helped)}
+        <p>Уточнений ${f.clarifications.length}, повторных объяснений ${f.repeats.length}</p>${f.evidence.map(quote).join("")}</details>` :
+        `<button type="button" class="episode-link" data-learning="learning-friction-${root}-e-${esc(e.id)}" title="Контекст и цитаты">${heading}</button>`;
+      return `<article class="episode" id="e-${esc(e.id)}" data-outcome="${e.outcome}" data-rate="Эпизод ${esc(e.id)}">${body}</article>`;
     }).join("");
-    const related = g.related.map(e => link("learning-friction-" + root + "-e-" + e.id, e.lesson + " — " + e.title)).join("");
-    const content = `<details class="problem" data-group="${g.id}" ${root ? `data-discussion="${groupKey(root,g.binding)}"` : ""}
+    const content = `<details class="problem" data-group="${g.id}" ${root ? `data-ticket-key="${groupKey(root,g.binding)}"` : ""}
       ${open === g.id ? "open data-current-episode" : ""}>
-      <summary><span class="badge ${color}" data-severity="${level}">${label}</span> ${prose(g.title)}<span class="byline">
+      <summary><span class="badge ${color}" data-severity="${level}"${reason}>${label}</span> ${prose(g.title)}<span class="byline">
         <span data-lessons>${esc(lessons[0])}${lessons.length > 1 ? " и ещё " + (lessons.length-1) : ""}</span>
         <span data-count>${episodeCount(g.episodes.length)}</span>
         ${g.review ? '<span class="warn">Проверить связь</span>' : '<span class="accent" data-status></span>'}</span></summary>
-      ${reason}<p>${prose(g.behavior)}\n${prose(g.effect)}</p>
+      <p>${prose(g.behavior)} ${prose(g.effect)}</p>
       ${root ? controls(root,g) : ""}
       ${entries}<button type="button" class="report-link" data-extra hidden></button>
-      ${related ? `<div class="related"><b>Связанные эпизоды</b>${related}</div>` : ""}</details>`;
+      </details>`;
     return insightCard(g.id, content);
   }).join("");
-  const html = heading + cards + "</div>";
+  const html = heading + cards + footer + "</div>";
   if (html.length <= limit) return html;
   const more = root ? link("learning-friction-" + root, "Открыть все эпизоды") : "Подробности в шагах задания.";
-  const compact = heading + more + "</div>";
+  const compact = heading + more + footer + "</div>";
   return compact.length <= limit ? compact : more;
 }
 

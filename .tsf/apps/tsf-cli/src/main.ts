@@ -79,6 +79,7 @@ const HELP = `tsf: operate this Tiny Software Factory
 
   tickets                                list Kanban tickets
   tickets show <id> | tickets rm <id>
+  tickets from-report <report> <run> <group>  queue a saved problem or return its ticket
   tickets add --title <t> [--file spec.md | --description "<md>"] [--status queue] [--priority normal]
   tickets update <id> [--title <t>] [--status <s>] [--priority <p>] [--file spec.md | --description "<md>"]
   tickets move <id> <status> | tickets note <id> "<text>"
@@ -965,6 +966,12 @@ async function main() {
                 .join("\n")
             : "No tickets.",
         );
+      }
+      if (sub === "from-report") {
+        const [id, run, group] = rest;
+        if (!id || !run || !group) fail("Usage: tsf tickets from-report <report> <run> <group>");
+        const t = await api.call<Ticket>("learningTicket", { params: { id }, body: { run: Number(run), group } });
+        return out(t, () => `${t.id} (${t.status})`);
       }
       if (sub === "show" || sub === "get") {
         const id = rest[0] ?? fail("Usage: tsf tickets show <id>");

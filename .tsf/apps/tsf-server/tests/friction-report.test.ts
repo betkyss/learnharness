@@ -87,7 +87,7 @@ test("147 real-size cards fit, with separate intact quotes and an archive fallba
   const html = render(data);
   assert.ok(html.length <= 400_000);
   assert.equal(ids(html).length, 147);
-  assert.equal(html.match(/data-discuss disabled/g)?.length, 1);
+  assert.equal(html.match(/data-create-ticket disabled/g)?.length, 1);
   assert.equal(html.match(/Контекст и цитаты/g)?.length, 147);
   assert.doesNotMatch(html, /слишком длинный фрагмент|data-send|Сравнение за/);
   assert.ok(details(data).every(e => e.detail.quotes[0].text === large));

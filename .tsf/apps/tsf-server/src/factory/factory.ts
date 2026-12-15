@@ -1,4 +1,3 @@
-import { recoverDiscussions } from "../learning-friction/discussion.ts";
 import { LearningStore } from "../learning-friction/store.ts";
 import { LEARNING_JOB } from "@tsf/shared";
 // openFactory: everything the server runs, opened in order. Settings, tsf.sqlite (pages, cron runs, traces, subagents,
@@ -244,7 +243,6 @@ export async function openFactory(
   durable.harness.resume();
   commands.recover();
   jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
-  recoverDiscussions(deps);
   jobs.resume();
   jobs.watch();
 

@@ -22,7 +22,7 @@ import {
   type WireEntry,
 } from "@tsf/shared";
 import { toQuestions } from "../../harness_engineering/classifier/tools/ask-classifier-model.ts";
-import { discuss, reply } from "../learning-friction/discussion.ts";
+import { createLearningTicket } from "../learning-friction/ticket.ts";
 import type { Factory } from "../factory/factory.ts";
 import type { ThemeInput } from "../factory/themes.ts";
 import { IMAGE_FILE, ImageError, imagesDir, saveUpload } from "../images/index.ts";
@@ -504,12 +504,9 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       const b = body(req);
       res.json(factory.learning.bind(Number(req.params.id), int(b.run,"run") ?? 0, str(b,"group",20) ?? "", str(b,"choice",20) ?? ""));
     },
-    learningDiscuss: (req, res) => {
-      res.json(discuss(factory, Number(req.params.id), str(body(req), "group", 20) ?? ""));
-    },
-    learningReply: (req, res) => {
+    learningTicket: (req, res) => {
       const b = body(req);
-      res.json(reply(factory, param(req.params.id), str(b, "action") ?? "", str(b, "text", 8000), int(b.option, "option"), int(b.turn, "turn")));
+      res.json(createLearningTicket(factory, Number(req.params.id), int(b.run, "run") ?? 0, str(b, "group", 20) ?? ""));
     },
     learningClear: (req, res) => {
       const { reports } = body(req);

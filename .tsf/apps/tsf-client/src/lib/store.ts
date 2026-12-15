@@ -291,12 +291,6 @@ export async function openLearning(id: string, full = false) {
 type ReportPage = Pick<Page, "id" | "html">;
 const learningId = (id: string) => /^learning-friction-(\d+)(?:-[eg]-[a-f0-9]{20})?$/.exec(id)?.[1];
 
-export async function episodeFacts(page: ReportPage, episode: string) {
-  const id = learningId(page.id);
-  if (!id || !/^[a-f0-9]{20}$/.test(episode) || !page.html.includes(`data-facts="${episode}"`)) return;
-  return attempt(() => api.call<Record<string,string>>("learningFacts", { params: { id, episode } }));
-}
-
 export async function groupAction(page: ReportPage, text: string) {
   const id = learningId(page.id);
   const [action, group, choice, run] = text.split("/");
@@ -307,8 +301,8 @@ export async function groupAction(page: ReportPage, text: string) {
     if (existing) return openTicket(existing.id);
     return toast("Тикет удалён.", "warn");
   }
-  if (action !== "bind" && action !== "discuss") return;
-  // Only an unmodified, factory-generated report may request a binding or a paid turn.
+  if (action !== "bind" && action !== "create") return;
+  // Only an unmodified, factory-generated report may link or create a ticket.
   const stored = await attempt(() => api.call<{ html: string }>("learningReport", { params: { id: page.id } }));
   if (!stored || stored.html !== page.html || !stored.html.includes(`data-group="${group}"`))
     return toast("Открой обновлённый отчёт в архиве.", "warn");
@@ -317,18 +311,13 @@ export async function groupAction(page: ReportPage, text: string) {
     if (saved) await openLearning("learning-friction-" + id + "-g-" + group);
     return;
   }
-  const ticket = await attempt(() => api.call<Ticket>("learningDiscuss", { params: { id }, body: { group } }));
+  const ticket = await attempt(() => api.call<Ticket>("learningTicket", { params: { id }, body: { group, run: Number(run) } }));
   if (ticket) {
     cacheTicket(ticket);
     openTicket(ticket.id);
   }
 }
 
-export async function discussionAction(id: string, action: string, args: { text?: string; option?: number; turn?: number } = {}) {
-  const ticket = await attempt(() => api.call<Ticket>("learningReply", { params: { id }, body: { action, ...args } }));
-  if (ticket) cacheTicket(ticket);
-  return ticket;
-}
 function linkedReport() {
   if (!location.hash.startsWith("#learning-friction-") && !/^#run-\d+$/.test(location.hash)) return;
   void openLearning(location.hash.slice(1));

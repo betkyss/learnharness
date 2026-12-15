@@ -1,8 +1,8 @@
 .friction { max-width: 800px; margin: auto; overflow-wrap: anywhere; font-variant-numeric: tabular-nums }
-.friction header, .friction h1, .friction h2 { margin: 16px 0 }
+.friction footer, .friction h1, .friction h2 { margin:16px 0 }
+.friction footer { gap:8px; flex-wrap:wrap }
 .friction .card { padding: 18px 20px; margin-bottom: 12px }
 .friction .episode .badge { white-space: normal; font-size: .85em }
-.friction .episode p { color: var(--text); font-weight: 550; margin: 10px 0 16px }
 .friction .sr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap }
 .friction summary, .friction label { cursor: pointer }
 .friction summary { font-weight: 600; padding-block: 10px }
@@ -20,11 +20,12 @@
 .friction [data-count] { white-space:nowrap }
 .friction .problem > p { line-height:1.55; margin:4px 0 14px }
 .friction .episode { border-top:1px solid var(--line); margin-top:10px }
-.friction .episode strong { display:block; margin:4px 0 0 17px }
+.friction .episode-link { width:100%; padding:10px 98px 6px 0; border:0; text-align:left; background:transparent; color:inherit; font:inherit; cursor:pointer }
+.friction .episode-link:hover strong, .friction .episode-link:focus-visible strong { color:var(--accent); text-decoration:underline; text-underline-offset:3px }
+.friction .episode strong { display:block; margin-top:5px }
+.friction .episode > details > summary { padding-right:98px }
 .friction .lesson { font-size:.91em; font-weight:400; margin-left:6px }
 .friction .episode p { font-weight:400; margin:6px 0 }
-.friction .related { display:grid; gap:4px; padding-top:14px }
-.friction .related .report-link { margin:0 }
 .friction .badge.warn .report-link { color:inherit; padding:0 }
 .friction [data-status]:empty { display: none }
 .friction figure { margin: 6px 0 20px }

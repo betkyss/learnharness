@@ -250,6 +250,13 @@ const MIGRATIONS = [
     report INTEGER PRIMARY KEY REFERENCES learning_reports(id) ON DELETE CASCADE,
     view TEXT NOT NULL, legacy_metrics TEXT
   );`,
+  // Retire unsubmitted lesson drafts without marking their groups as deleted.
+  // Already queued tickets and their previous selections remain intact.
+  `CREATE TABLE archived_lesson_drafts AS
+     SELECT * FROM tickets WHERE status IN ('discussion','cancelled') AND episode_key IS NOT NULL;
+   UPDATE tickets SET episode_key=NULL WHERE id IN (SELECT id FROM archived_lesson_drafts);
+   DELETE FROM tickets WHERE id IN (SELECT id FROM archived_lesson_drafts);
+   ALTER TABLE tickets ADD COLUMN report_context TEXT;`,
 ];
 
 export function openDb(path: string): DatabaseSync {

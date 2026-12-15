@@ -6,7 +6,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { themeById, weightLabel, type Page } from "@tsf/shared";
 import { highlightHtml } from "../lib/highlight";
 import { pageDocument, type PageRatings } from "../lib/page-kit";
-import { episodeFacts, groupAction, factory, openLearning, ratePage, send, toast } from "../lib/store";
+import { groupAction, factory, openLearning, ratePage, send, toast } from "../lib/store";
 
 // Anything with an id, a title and page-kit HTML: a page, or what a configured factory shows instead (a report).
 const props = defineProps<{ page: Pick<Page, "id" | "title" | "html"> }>();
@@ -14,9 +14,11 @@ const frame = ref<HTMLIFrameElement>();
 
 const doc = computed(() => pageDocument(props.page.id, highlightHtml(props.page.html), themeById(factory.value?.settings.theme, factory.value?.settings.customThemes), location.origin));
 
+// A focused group is the same report scrolled to one card.
+const ratingPage = computed(() => props.page.id.replace(/^(learning-friction-\d+)-g-[a-f0-9]{20}$/, "$1"));
 /** This page's ratings, by the rated text. */
 const ratings = computed<PageRatings>(() =>
-  Object.fromEntries((factory.value?.preferences ?? []).filter((p) => p.source === "rating" && p.page?.id === props.page.id).map((p) => [p.text, p.weight])),
+  Object.fromEntries((factory.value?.preferences ?? []).filter((p) => p.source === "rating" && p.page?.id === ratingPage.value).map((p) => [p.text, p.weight])),
 );
 const postRatings = () => frame.value?.contentWindow?.postMessage({ tsf: "ratings", ratings: { ...ratings.value } }, "*");
 watch(() => JSON.stringify(ratings.value), postRatings);
@@ -27,7 +29,7 @@ const episodeStates = computed(() => {
   for (const key of factory.value?.deletedEpisodes ?? []) states[key] = "Тикет удалён";
   for (const t of factory.value?.tickets ?? []) {
     if (t.episodeKey) states[t.episodeKey] = {
-      discussion: "Обсуждение", cancelled: "Отменено", done: "Выполнено", plan: "Планирование", queue: "В очереди",
+      done: "Выполнено", plan: "Планирование", queue: "В очереди",
       in_progress: "В работе", review: "Запрос к человеку", pending_deploy: "Ожидает установки",
     }[t.status];
   }
@@ -47,17 +49,10 @@ function onMessage(event: MessageEvent) {
   if (data?.tsf === "ready") { postStates(); return postRatings(); }
   if (data?.tsf === "group" && typeof data.text === "string")
     return void groupAction(props.page, data.text);
-  if (data?.tsf === "facts" && typeof data.text === "string") {
-    const page = props.page;
-    const episode = data.text;
-    return void episodeFacts(page, episode).then(facts => {
-      if (page === props.page) frame.value?.contentWindow?.postMessage({ tsf: "facts", episode, facts }, "*");
-    });
-  }
   if (data?.tsf === "rate" && typeof data.text === "string" && typeof data.weight === "number") {
     const text = data.text.slice(0, 400);
     const weight = data.weight;
-    void ratePage(props.page.id, text, weight, props.page.title).then((r) => r && toast(weight ? `Preference ${weightLabel(weight)}: ${text}` : `Cleared: ${text}`, weight > 0 ? "ok" : weight < 0 ? "warn" : "info"));
+    void ratePage(ratingPage.value, text, weight, props.page.title).then((r) => r && toast(weight ? `Preference ${weightLabel(weight)}: ${text}` : `Cleared: ${text}`, weight > 0 ? "ok" : weight < 0 ? "warn" : "info"));
     return;
   }
   if (data?.tsf === "key" && typeof data.key === "string") {

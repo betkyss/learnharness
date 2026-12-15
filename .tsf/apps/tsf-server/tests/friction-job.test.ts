@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test, after, before } from "node:test";
 import { LEARNING_FOLDER, LEARNING_SUMMARY, rangeTitle, type Ticket, type JobRunInfo } from "@tsf/shared";
 import { call, say, type FauxRule } from "#durable";
+import { ticketsTool } from "../harness_engineering/kanban/tools/tickets.ts";
 import { FAUX_RULES } from "../harness_engineering/index.ts";
 import { boot, send, tempDir } from "./boot.ts";
 import { DAY, JOB, defaults } from "../src/learning-friction/config.ts";
@@ -17,7 +18,7 @@ const jobsDir = join(import.meta.dirname, "../jobs");
 const root = tempDir("learning-friction-");
 const dir = join(root, "chats");
 const prev = { LH_DATA_DIR: process.env.LH_DATA_DIR, TSF_MOCK_NOUL: process.env.TSF_MOCK_NOUL };
-let replies: "normal" | "none" | "repair" | "bad-id" | "broken" | "separate" = "normal";
+let replies: "normal" | "none" | "repair" | "bad-id" | "broken" | "separate" | "related" = "normal";
 const write = (id: string, messages: unknown[], extra: Row = {}) =>
   writeFileSync(join(dir, id + ".json"), JSON.stringify({ id, messages, ...extra }));
 const t = Date.now() - 10_000;
@@ -49,7 +50,6 @@ function finding(chat: string, refs: string[]) {
 }
 interface Presented { ref: string; kind: string; text: string; focus: boolean; author: string }
 const scripted: FauxRule = turn => {
-  if (turn.lastUser.includes("Данные разбора:") && replies === "broken") return say("malformed");
   if (turn.lastUser === "Проверь, как работает расписание") {
     const reply = turn.results.find(r => r.name === "tsf_cron");
     return reply ? say(reply.text) : call("tsf_cron", { action: "run", id: JOB });
@@ -66,6 +66,13 @@ const scripted: FauxRule = turn => {
     const ids = data.map(f => f.id);
     if (replies === "separate") return say(JSON.stringify({ groups: ids.map(id => ({ title: "Тема " + id, ids: [id] })) }));
     return say(JSON.stringify({ insight: "Сначала стоит ответить на вопрос.", groups: [{ title: "Смена темы", ids }] }));
+  }
+  if (replies === "related" && data.stage === "audit") {
+    const ids = data.episodes.map((e: {id:number}) => e.id);
+    return say(JSON.stringify({ groups: [
+      { title: "Связь нового понятия со знакомым", ids: ids.slice(0,5), related: ids.slice(5) },
+      { title: "Другая проблема", ids: ids.slice(5) },
+    ] }));
   }
   if (data.stage) return say(JSON.stringify({ groups: data.groups }));
   if (!data.events) return;
@@ -420,7 +427,7 @@ test("an explicit chat request immediately runs one three-week report without a 
     const page = f.factory.pages.get(result.pageId)!;
     assert.equal(page.folder, LEARNING_FOLDER);
     assert.equal(page.tag, "Из чата");
-    assert.match(page.html, /Разобрать с агентом/);
+    assert.match(page.html, /Создать тикет/);
     assert.doesNotMatch(page.html, /за 24 часа/);
     const other = await run(f, { period: "3w" });
     assert.equal(page.title, rangeTitle(request.startedAt - 21 * DAY, request.startedAt));
@@ -565,90 +572,118 @@ test("MacBook offline never falls back to local history, survives a restart and 
   } finally { process.env.PATH = oldPath; await active.close(); }
 });
 
-test("one ticket per report and group, explicit selection and release, durable cancellation and cleanup", async () => {
+test("a saved group queues one normal fix with all evidence, no discussion, and structured human questions", async () => {
   reset();
-  write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")]);
+  write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")], { title: "Тестовый чат" });
   let f = await boot(undefined, { jobsDir });
   try {
     const { r, result, html } = await run(f, { period: "all" });
-    assert.equal(f.factory.pages.get(result.pageId!)?.title, "Разбор уроков за всё время");
-    assert.equal(f.factory.pages.get(LEARNING_SUMMARY), undefined);
-    assert.doesNotMatch(html, /Сводка за|Сравнение за|<blockquote>/);
-    assert.equal(f.factory.tickets.list().length, 0);
     const [a,b] = result.record.episodes;
-    const start = (group: string, report = r.id) =>
-      f.api.call<Ticket>("learningDiscuss", { params: { id: String(report) }, body: { group } });
-    const firstGroup = f.factory.learning.owner(r.id,a.id)!;
-    assert.equal(firstGroup.id, f.factory.learning.owner(r.id,b.id)?.id);
-    assert.equal(html.match(/data-discuss disabled/g)?.length, 1);
-    assert.doesNotMatch(f.factory.learning.get(result.pageId + "-e-" + a.id)!.html, /data-discuss disabled/);
-    const action = (id: string, action: string, args: Row = {}) =>
-      f.api.call<Ticket>("learningReply", { params: { id }, body: { action, ...args } });
-    const settled = async (id: string) => {
-      for (let i=0; i<200; i++) {
-        const ticket = f.factory.tickets.get(id)!;
-        if (!ticket.discussion?.request) return ticket;
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      throw new Error("No response");
-    };
+    const g = f.factory.learning.owner(r.id, a.id)!;
+    assert.equal(f.factory.tickets.list().length, 0);
+    assert.equal(html.match(/data-create-ticket disabled/g)?.length, 1);
+    assert.equal(html.match(/data-rate="Эпизод /g)?.length, 2);
+    assert.doesNotMatch(html, /Разобрать с агентом|Связанные эпизоды|Почему такая оценка|data-discuss|<blockquote>/);
+    assert.doesNotMatch(f.factory.learning.get(result.pageId + "-e-" + a.id)!.html, /data-create-ticket/);
+    const start = (group = g.id, run = r.id) =>
+      f.api.call<Ticket>("learningTicket", { params: { id: String(r.id) }, body: { group, run } });
+    const requests = f.factory.subagents.list().length;
     await assert.rejects(start("abcdef"));
-    const [x,y] = await Promise.all([start(firstGroup.id), start(firstGroup.id)]);
+    await assert.rejects(start(g.id, r.id + 1));
+    const [x,y] = await Promise.all([start(), start()]);
     assert.equal(x.id, y.id);
-    assert.equal(x.status, "discussion");
+    assert.equal(x.status, "queue");
+    assert.equal(x.title, g.title);
+    assert.match(x.description, /Исправь ошибку LearnHarness/);
+    assert.match(x.description, /Тестовый чат/);
+    assert.match(x.description, /Основные эпизоды .2./);
+    assert.ok(x.description.includes("#learning-friction-" + r.id + "-e-" + b.id));
+    assert.equal(f.factory.tickets.actionable().length, 1);
+    assert.equal(f.factory.subagents.list().length, requests);
+    const tool = ticketsTool(f.factory);
+    const repeat = await tool.execute({ action:"from_report", report:r.id, run:r.id, group:g.id }, {} as never, f.factory.durable.ctx);
+    assert.ok(!repeat.isError);
     assert.equal(f.factory.tickets.list().length, 1);
+    const get = await tool.execute({ action:"get", id:x.id }, {} as never, f.factory.durable.ctx);
+    assert.match(JSON.stringify(get.output), /Вторая проблема/);
+    const saved = f.factory.tickets.reportContext(x.id)!;
+    const snapshot = JSON.parse(saved);
+    assert.equal(snapshot.episodes.length, 2);
+    assert.equal(snapshot.turns.length, 4);
+    assert.ok(snapshot.episodes[0].refs.some((ref:{evidence:boolean}) => !ref.evidence));
+    assert.doesNotMatch(saved, /"at":|ФАЛЬШИВАЯ ЦИТАТА/);
+    const review = f.factory.tickets.askGate(x.id, { kind:"question", commit:"abcdef123", questions:[
+      { prompt:"Как исправить?", options:[{ label:"Уточнить промпт" }, { label:"Добавить проверку" }] },
+    ] });
+    assert.equal(review.status, "review");
     assert.equal(f.factory.tickets.actionable().length, 0);
-    assert.throws(() => f.factory.tickets.update(x.id, { status: "queue" }));
-    assert.throws(() => f.factory.tickets.askGate(x.id, { question: "OK?", commit: "abcdef123" }));
-    assert.throws(() => f.factory.tickets.create({ title: "fake", status: "discussion" }));
-    const first = await settled(x.id);
-    assert.equal(first.discussion?.messages[0]?.options?.length, 2, JSON.stringify(first.discussion));
-    const turns = f.factory.subagents.list().filter(s => s.name === "Разбор проблемы");
-    assert.equal(turns.length, 1);
-    assert.equal(first.discussion?.episodes?.length, 2);
-    assert.match(turns[0].prompt, /Вторая проблема/);
-    await assert.rejects(action(x.id, "queue"));
-    const other = await run(f);
-    const secondGroup = f.factory.learning.owner(other.r.id,b.id)!;
-    await action(x.id, "ask", { text: "Уточни пример" });
-    assert.equal((await settled(x.id)).discussion?.messages.length, 3);
-    await action(x.id, "select", { turn: 2, option: 1 });
-    assert.equal(f.factory.tickets.actionable().length, 0);
-    replies = "broken";
-    const z = await start(secondGroup.id,other.r.id);
-    assert.notEqual(z.id,x.id);
-    assert.ok((await settled(z.id)).discussion?.error);
-    replies = "normal";
-    await action(z.id, "retry");
-    assert.equal((await settled(z.id)).discussion?.messages.length, 1);
-    assert.equal((await action(z.id, "cancel")).status, "cancelled");
-    await assert.rejects(action(z.id, "queue"));
+    assert.equal((await start()).status, "review");
+    const q = review.gate!.questions![0];
+    assert.equal(f.factory.tickets.answerGate(x.id, "answered", undefined,
+      [{ questionId:q.id, selected:[q.options[0].id] }]).status, "queue");
     const data = f.data;
     await f.close();
     f = await boot(data, { jobsDir });
-    assert.equal(f.factory.tickets.actionable().length, 0);
-    const queued = await action(x.id, "queue");
-    assert.equal(queued.status, "queue");
-    assert.match(queued.description, /Добавить проверку вопроса/);
-    assert.match(queued.description, /как проверить/i);
-    assert.match(queued.description, /Повторить упражнение/);
-    assert.equal(queued.description.match(/Как проверить/g)?.length,2);
-    assert.equal(f.factory.tickets.actionable().length, 1);
-    assert.equal((await start(secondGroup.id,other.r.id)).status, "cancelled");
-    f.factory.tickets.delete(z.id);
-    assert.ok(f.factory.state().deletedEpisodes?.includes(z.episodeKey!));
-    await assert.rejects(start(secondGroup.id,other.r.id));
-    const clear = (reports: number[]) => f.api.call("learningClear", { body: { reports } });
-    await assert.rejects(clear([r.id]));
-    assert.equal(f.factory.pages.pages().length, 2);
-    await clear([r.id, other.r.id]);
-    assert.equal(f.factory.pages.pages().length, 0);
-    assert.equal(f.factory.learning.records(0).length, 0);
+    assert.equal((await start()).id, x.id);
+    await f.api.call("learningClear", { body: { reports: [r.id] } });
     assert.equal(f.factory.learning.episode(r.id, a.id), undefined);
-    assert.ok(f.factory.tickets.get(x.id));
+    assert.equal(f.factory.tickets.reportContext(x.id), saved);
     assert.ok(f.factory.jobs.getRun(r.id));
   } finally { await f.close(); }
 });
+
+test("five primary episodes stay visible while the ticket also carries thirteen related episodes", async () => {
+  reset();
+  replies = "related";
+  for (let i=1; i<=18; i++) write("chat"+i, [msg(0, "Вопрос "+i+"?"), msg(1, "Продолжим урок.")], { title:"Чат "+i });
+  const f = await boot(undefined, {jobsDir});
+  try {
+    const { r, html } = await run(f, {filter:false});
+    const group = f.factory.learning.view(r.id)!.groups.find(g => g.episodes.length === 5)!;
+    assert.equal(group.related.length,13);
+    assert.match(html, /5 эпизодов/);
+    assert.doesNotMatch(html, /Связанные эпизоды/);
+    const ticket = await f.api.call<Ticket>("learningTicket", {params:{id:String(r.id)}, body:{group:group.id, run:r.id}});
+    assert.equal(ticket.title,group.title);
+    assert.match(ticket.description, /Основные эпизоды \(5\)/);
+    assert.match(ticket.description, /Связанные эпизоды для контекста \(13\)/);
+    const context = JSON.parse(f.factory.tickets.reportContext(ticket.id)!);
+    assert.equal(context.episodes.length,18);
+    assert.equal(context.turns.length,36);
+    for (const [i,e] of context.episodes.entries()) {
+      assert.equal(e.related, i >= 5);
+      assert.ok(ticket.description.includes("#learning-friction-"+r.id+"-e-"+e.id));
+      for (const {ref} of e.refs) assert.equal(context.turns[ref-1].ref,ref);
+    }
+  } finally { await f.close(); }
+});
+
+test("rebuild saved presentation without reading lessons, rerunning jobs or changing the catalogue", async () => {
+  reset();
+  write("one", sample);
+  const f = await boot(undefined, { jobsDir });
+  try {
+    const { r, result, html } = await run(f);
+    const before = f.factory.learning.view(r.id);
+    const calls = modelRequests.length;
+    const runs = f.factory.jobs.runs(10, JOB).length;
+    const id = result.pageId!;
+    f.factory.pages.update(id, { html: "old presentation" }, "agent");
+    rmSync(dir, {recursive:true});
+    const rebuild = (run: number, preview:boolean) => f.api.call("learningUpgrade", { params:{ id:String(r.id) }, body:{ run, preview } });
+    await assert.rejects(rebuild(r.id+1,false));
+    await rebuild(r.id,true);
+    assert.equal(f.factory.pages.get(id)!.html, "old presentation");
+    await rebuild(r.id,false);
+    assert.equal(f.factory.pages.get(id)!.html, html);
+    assert.equal(f.factory.learning.get(id)!.html, html);
+    assert.deepEqual(f.factory.learning.view(r.id), before);
+    assert.equal(f.factory.jobs.runs(10, JOB).length, runs);
+    assert.equal(modelRequests.length, calls);
+    assert.equal(f.factory.tickets.list().length, 0);
+  } finally { await f.close(); }
+});
+
 test("delete one report and its archive, preserving the newer report and job history", async () => {
   reset();
   write("one", sample);
@@ -729,9 +764,7 @@ test("budget reserves 20 percent, a deferred correction survives restart and res
     assert.equal(f.factory.subagents.list()[0].maxSpend,0.8);
     assert.ok(first.r.steps.some(s => s.key.startsWith("group-audit-")));
     const group = f.factory.learning.view(first.r.id)!.groups[0];
-    const ticket = await f.api.call<Ticket>("learningDiscuss", { params:{ id:String(first.r.id) },body:{ group:group.id } });
-    for(let i=0; i<100 && f.factory.tickets.get(ticket.id)?.discussion?.request; i++)
-      await new Promise(resolve => setTimeout(resolve,20));
+    const ticket = await f.api.call<Ticket>("learningTicket", { params:{ id:String(first.r.id) }, body:{ group:group.id, run:first.r.id } });
     const data = f.data;
     await f.close();
     f = await boot(data,{jobsDir});
@@ -793,7 +826,7 @@ test("classification after audit keeps paid grades on continuation and links to 
     for (const g of groups) {
       const target = first.result.pageId + "-e-" + g.episodes[0].id;
       assert.equal(g.severity!.episode, g.episodes[0].id);
-      assert.ok(next.html.includes('data-learning="' + target + '">Почему такая оценка'));
+      assert.ok(next.html.includes('data-learning="' + target + '" title="Контекст и цитаты"'));
       assert.match(f.factory.learning.get(target)!.html, /Почему/);
     }
   } finally { await f.close(); }
@@ -837,7 +870,7 @@ test("saved-only grading needs an explicit budget, rejects invented evidence and
     const now = f.factory.learning.view(reportId)!;
     assert.equal(now.run, original.run);
     assert.deepEqual(now.groups.map(g => g.binding).sort(), original.groups.map(g => g.binding).sort());
-    assert.match(updated.html, /Почему такая оценка/);
+    assert.match(updated.html, /data-severity="low" title=/);
     const repeated = await run(f, { ...request, budget: .1 });
     assert.equal(repeated.r.cost, 0);
     assert.equal(repeated.result.metrics.reused, 2);

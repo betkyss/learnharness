@@ -18,6 +18,7 @@ import {
 import { checkKanbanGuard } from "../harness_engineering/kanban/guard.ts";
 import { ticketsTool } from "../harness_engineering/kanban/tools/tickets.ts";
 import type { DeployExecutor } from "../src/factory/deploy.ts";
+import { openDb } from "../src/factory/db.ts";
 import { TicketError } from "../src/factory/tickets.ts";
 import { createWorktree, git, mergePinnedCommit } from "../src/factory/worktree.ts";
 import { TOKEN, boot, tempDir } from "./boot.ts";
@@ -41,6 +42,56 @@ test("kanban guard blocks mutations outside .worktrees and git push while allowi
   assert.match(checkKanbanGuard("bash", { command: "npm install left-pad" }, root) ?? "", /installing packages/);
   assert.match(checkKanbanGuard("bash", { command: "echo hi > app/page.tsx" }, root) ?? "", /mutating files/);
   assert.match(checkKanbanGuard("bash", { command: "pkill -f next" }, root) ?? "", /pkill/);
+});
+
+test("retiring old lesson drafts frees only their keys and leaves submitted tickets and previous deletions alone", () => {
+  const file = join(tempDir(), "tsf.sqlite");
+  let db = openDb(file);
+  const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
+  // Recreate the previous schema for a restart with existing draft and submitted tickets.
+  db.exec(`DROP TABLE archived_lesson_drafts;
+    ALTER TABLE tickets DROP COLUMN report_context;
+    PRAGMA user_version = ${version-1};`);
+  for (const status of ["discussion", "cancelled", "queue", "done"]) {
+    db.prepare(`INSERT INTO tickets (id,title,status,position,created_at,updated_at,episode_key,discussion)
+      VALUES (?,?,?,0,1,1,?,?)`).run(status,status,status,"group:65:"+status,'{"report":65}');
+  }
+  db.exec("INSERT INTO deleted_episodes VALUES ('old')");
+  db.close();
+  db = openDb(file);
+  assert.deepEqual(db.prepare("SELECT id FROM tickets ORDER BY id").all().map(row => row.id), ["done","queue"]);
+  assert.deepEqual(db.prepare("SELECT episode_key FROM deleted_episodes").all().map(row => row.episode_key), ["old"]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM archived_lesson_drafts").get()!.n, 2);
+  db.close();
+});
+
+test("get returns long lesson context in full and legacy draft statuses are unavailable", async () => {
+  const f = await boot();
+  try {
+    const store = f.factory.tickets;
+    const context = "э".repeat(23999) + "📚" + "я".repeat(19000);
+    const ticket = store.createReportTicket("group:65:test", "Проблема урока", "Исправь", context);
+    const tool = ticketsTool(f.factory);
+    const get = async (context_offset?:number) => {
+      const result = await tool.execute({ action:"get", id:ticket.id, context_offset }, {} as never, f.factory.durable.ctx);
+      assert.ok(result.output);
+      const item = result.output[0];
+      assert.equal(item.type,"text");
+      return item.text;
+    };
+    const first = await get();
+    assert.match(first, /context_offset 23999/);
+    const last = await get(23999);
+    assert.ok(last.includes(context.slice(23999)));
+    assert.match(last, /End of lesson context/);
+    assert.throws(() => store.update(ticket.id, {status:"discussion" as never}));
+    assert.throws(() => store.create({title:"Old", status:"cancelled" as never}));
+    assert.equal(store.update(ticket.id, {description:"Изменено", status:"plan"}).status, "plan");
+    assert.equal(store.reportContext(ticket.id), context);
+    store.delete(ticket.id);
+    assert.throws(() => store.createReportTicket("group:65:test", "Повтор", "", context));
+    assert.equal(store.reportContext(ticket.id), undefined);
+  } finally { await f.close(); }
 });
 
 test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing, offline pending_deploy and cron gates", async () => {

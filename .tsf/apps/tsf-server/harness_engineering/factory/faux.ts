@@ -14,16 +14,6 @@ const PAGE_HTML = `<div class="stack">
 
 export const FAUX_RULES: FauxRule[] = [
   (turn) => {
-    if (turn.lastUser.includes("Данные разбора:") && turn.lastUser.includes('"episodes":')) {
-      return say(JSON.stringify({
-        answer: "Вопрос пропущен. Предлагаю уточнить правило перехода.",
-        options: ["Изменить промпт", "Добавить проверку вопроса"].map(change => ({
-          change, expected: "Ответ перед сменой темы", tradeoffs: "Простой вариант, возможен лишний шаг",
-          check: "Повторить вопрос перед переходом",
-          additional: [{ change: "Уточнить правило практики", expected: "Возврат к упражнению", check: "Повторить упражнение" }],
-        })),
-      }));
-    }
     if (turn.lastUser.startsWith('{"stage":') && turn.lastUser.includes("Почему? Тест Pages"))
       return say(JSON.stringify({ groups: JSON.parse(turn.lastUser).groups }));
     if (turn.lastUser.startsWith("[") && turn.lastUser.includes("Почему? Тест Pages"))

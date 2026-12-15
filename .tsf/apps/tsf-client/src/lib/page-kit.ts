@@ -231,31 +231,9 @@ function kitRuntime(pageId: string) {
       paint(box, ratings[text] ?? 0);
     });
   addEventListener("message", (event) => {
-    if (event.source === parent && event.data?.tsf === "facts") {
-      const { episode, facts } = event.data;
-      if (!/^[a-f0-9]{20}$/.test(episode)) return;
-      const slot = document.querySelector<HTMLElement>(`[data-facts="${episode}"]`);
-      if (!slot) return;
-      slot.replaceChildren();
-      if (!facts) {
-        slot.textContent = "Не удалось загрузить эпизод. Открой его ещё раз.";
-        delete slot.dataset.loaded;
-        return;
-      }
-      const labels = { facts: "Что произошло", tutor: "LearnHarness", learner: "Твоя реакция", ending: "Чем закончилось", helped: "Что помогло" };
-      for (const [k,label] of Object.entries(labels)) {
-        const value = facts[k];
-        if (!value || value === "Недостаточно данных") continue;
-        const line = document.createElement("p"), strong = document.createElement("b");
-        strong.textContent = label;
-        line.append(strong, " ", value);
-        slot.append(line);
-      }
-      return;
-    }
     if (event.source === parent && event.data?.tsf === "episode-states") {
-      document.querySelectorAll<HTMLElement>("[data-discussion]").forEach(node => {
-        const status = event.data.states[node.dataset.discussion!];
+      document.querySelectorAll<HTMLElement>("[data-ticket-key]").forEach(node => {
+        const status = event.data.states[node.dataset.ticketKey!];
         node.querySelectorAll<HTMLButtonElement>("[data-past]").forEach(b => {
           if (event.data.states[b.dataset.past!] === "Тикет удалён") {
             b.textContent = "Тикет удалён";
@@ -264,13 +242,13 @@ function kitRuntime(pageId: string) {
             b.disabled = true;
           }
         });
-        const action = node.querySelector<HTMLButtonElement>("[data-discuss]");
+        const action = node.querySelector<HTMLButtonElement>("[data-create-ticket]");
         if (!action) return;
         action.dataset.open = status ? "1" : "";
         node.querySelector<HTMLElement>("[data-status]")!.textContent = status ?? "";
         action.hidden = action.disabled = status === "Тикет удалён";
-        action.textContent = status ? "Открыть тикет" : "Разобрать с агентом";
-        action.title = status ? "" : "Создать тикет и запросить платный ответ агента";
+        action.textContent = status ? "Открыть тикет" : "Создать тикет";
+        action.title = status ? "" : "Поставить всю группу в Queue";
       });
       return;
     }
@@ -291,12 +269,12 @@ function kitRuntime(pageId: string) {
     );
   });
   document.addEventListener("click", (event) => {
-    const action = (event.target as Element).closest<HTMLElement>("[data-discuss],[data-bind],[data-past]");
+    const action = (event.target as Element).closest<HTMLElement>("[data-create-ticket],[data-bind],[data-past]");
     if (action && event.isTrusted && pageId.startsWith("learning-friction-")) {
       const group = action.closest<HTMLElement>("[data-group]");
       if (!group) return;
-      const op = action.dataset.bind ? "bind" : action.dataset.past ? "past" : action.dataset.open ? "open" : "discuss";
-      const choice = action.dataset.bind ?? (action.dataset.past ?? group.dataset.discussion)?.split(":").at(-1);
+      const op = action.dataset.bind ? "bind" : action.dataset.past ? "past" : action.dataset.open ? "open" : "create";
+      const choice = action.dataset.bind ?? (action.dataset.past ?? group.dataset.ticketKey)?.split(":").at(-1);
       const run = group.closest<HTMLElement>("[data-run]")?.dataset.run;
       parent.postMessage({ tsf: "group", text: [op,group.dataset.group,choice,run].join("/") }, "*");
       return;
@@ -348,15 +326,6 @@ function kitRuntime(pageId: string) {
       input.addEventListener("change", () => groups.forEach(g => filter(g))));
     groups.forEach(g => {
       g.querySelector("[data-extra]")?.addEventListener("click", () => filter(g, true));
-      g.querySelectorAll<HTMLElement>("[data-facts]").forEach(slot => {
-        const detail = slot.closest("details")!;
-        detail.addEventListener("toggle", () => {
-          if (!detail.open || slot.dataset.loaded) return;
-          slot.dataset.loaded = "1";
-          slot.textContent = "Загружаю эпизод…";
-          parent.postMessage({ tsf: "facts", text: slot.dataset.facts }, "*");
-        });
-      });
     });
   }
   const current = document.querySelector<HTMLElement>("[data-current-episode]");

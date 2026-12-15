@@ -22,7 +22,6 @@ import {
   X,
 } from "@lucide/vue";
 import {
-  discussionOnly,
   OPTION_ORIGIN_LABELS,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
@@ -36,7 +35,6 @@ import {
   type TicketStatus,
 } from "@tsf/shared";
 import BarPulse from "./BarPulse.vue";
-import EpisodeDiscussion from "./EpisodeDiscussion.vue";
 import CommandCard from "./CommandCard.vue";
 import LocalCommitCard from "./LocalCommitCard.vue";
 import NavItems from "./NavItems.vue";
@@ -50,6 +48,7 @@ import {
   factory,
   learningDecision,
   openJobRun,
+  openLearning,
   mergeDeployTicket,
   requestNewTicket,
   send,
@@ -157,6 +156,14 @@ const isResolvedAnswerGate = computed(
     active.value?.gate?.status === "answered" ||
     (active.value?.gate?.kind === "question" && active.value.gate.status === "needs_work"),
 );
+
+function openReportLink(event: MouseEvent) {
+  if (!active.value?.episodeKey || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const href = (event.target as Element).closest("a")?.getAttribute("href");
+  if (!href || !/^#learning-friction-\d+-[eg]-[a-f0-9]{20}$/.test(href)) return;
+  event.preventDefault();
+  void openLearning(href.slice(1));
+}
 
 const specHtml = computed(() => markdown(active.value?.description || "_No spec written yet._"));
 
@@ -362,7 +369,7 @@ async function workNow() {
         <!-- Header & metadata -->
         <header class="ticket-header">
           <div class="ticket-title-row">
-            <h1 v-if="active.learningRunId || discussionOnly(active.status)" class="ticket-h1">{{ active.title }}</h1>
+            <h1 v-if="active.learningRunId" class="ticket-h1">{{ active.title }}</h1>
             <input
               v-else-if="editingTitle"
               v-model="titleDraft"
@@ -376,7 +383,7 @@ async function workNow() {
             <h1 v-else class="ticket-h1" title="Click to edit title" @click="!commandOpen && startTitleEdit()">
               {{ active.title }}
             </h1>
-            <button v-if="!active.learningRunId && !discussionOnly(active.status)" class="icon-btn small" :disabled="commandOpen" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
+            <button v-if="!active.learningRunId" class="icon-btn small" :disabled="commandOpen" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
               <Play :size="15" />
             </button>
             <button v-if="!active.learningRunId || active.status === 'done'" class="icon-btn small" :disabled="commandOpen" title="Delete ticket" aria-label="Delete ticket" @click="removeTicket">
@@ -384,9 +391,9 @@ async function workNow() {
             </button>
           </div>
 
-          <div v-if="!active.learningRunId && !discussionOnly(active.status)" class="ticket-controls">
+          <div v-if="!active.learningRunId" class="ticket-controls">
             <select class="select control-select" :disabled="commandOpen" :value="active.status" aria-label="Ticket status" @change="changeStatus">
-              <option v-for="s in TICKET_STATUSES.filter(s => !discussionOnly(s))" :key="s" :value="s">{{ TICKET_STATUS_LABELS[s] }}</option>
+              <option v-for="s in TICKET_STATUSES" :key="s" :value="s">{{ TICKET_STATUS_LABELS[s] }}</option>
             </select>
             <select class="select control-select" :value="active.priority" aria-label="Ticket priority" @change="changePriority">
               <option v-for="p in TICKET_PRIORITIES" :key="p" :value="p">{{ p }}</option>
@@ -399,7 +406,6 @@ async function workNow() {
           </div>
         </header>
 
-        <EpisodeDiscussion v-if="active.discussion" :ticket="active" :discussion="active.discussion" />
         <section v-if="active.learningRunId" class="ticket-banner learning-request" :class="active.status === 'review' ? 'gate-pending' : 'gate-answered'">
           <div class="banner-head">
             <ShieldAlert v-if="active.status === 'review'" :size="18" class="warn" />
@@ -593,7 +599,7 @@ async function workNow() {
         </section>
 
         <!-- Spec -->
-        <section v-if="!active.learningRunId && !discussionOnly(active.status)" class="ticket-section">
+        <section v-if="!active.learningRunId" class="ticket-section">
           <header class="section-head">
             <span class="eyebrow">Spec</span>
             <span class="spacer" />
@@ -606,11 +612,11 @@ async function workNow() {
               <button class="btn small ghost" @click="editingSpec = false">Cancel</button>
             </div>
           </div>
-          <div v-else class="prose spec-body" v-html="specHtml" />
+          <div v-else class="prose spec-body" @click="openReportLink" v-html="specHtml" />
         </section>
 
         <!-- Plan subtasks -->
-        <section v-if="!active.learningRunId && !discussionOnly(active.status)" class="ticket-section">
+        <section v-if="!active.learningRunId" class="ticket-section">
           <header class="section-head">
             <span class="eyebrow">Plan</span>
             <span v-if="active.planTotal" class="chip">{{ active.planDone }}/{{ active.planTotal }}</span>
@@ -633,7 +639,7 @@ async function workNow() {
         </section>
 
         <!-- Proof screenshots -->
-        <section v-if="!active.learningRunId && !discussionOnly(active.status)" class="ticket-section">
+        <section v-if="!active.learningRunId" class="ticket-section">
           <header class="section-head">
             <span class="eyebrow">Proof</span>
             <span v-if="active.proofs.length" class="chip">{{ active.proofs.length }}</span>
@@ -655,7 +661,7 @@ async function workNow() {
         </section>
 
         <!-- Notes -->
-        <section v-if="!discussionOnly(active.status)" class="ticket-section">
+        <section class="ticket-section">
           <header class="section-head">
             <span class="eyebrow">Notes</span>
             <span v-if="active.notes.length" class="chip">{{ active.notes.length }}</span>
