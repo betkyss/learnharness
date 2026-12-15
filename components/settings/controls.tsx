@@ -193,7 +193,7 @@ export function Toggle({
 type ThinSelectOption<T extends string> = { value: T; label: string; disabled?: boolean };
 
 /** Controlled dropdown in the app's settings-menu chrome, not an OS select. */
-export function ThinSelect<T extends string>({ value, options, children, onChange, ariaLabel, id, testid, disabled, className, onMenuTab }: {
+export function ThinSelect<T extends string>({ value, options, children, onChange, ariaLabel, id, testid, disabled, className }: {
 	value: T;
 	onChange: (next: T) => void;
 	ariaLabel: string;
@@ -201,8 +201,6 @@ export function ThinSelect<T extends string>({ value, options, children, onChang
 	testid?: string;
 	disabled?: boolean;
 	className?: string;
-	/** Browse advances its bounded focus cycle from this trigger after closing. */
-	onMenuTab?: (trigger: HTMLButtonElement, backwards: boolean) => void;
 } & (
 	| { options: readonly ThinSelectOption<T>[]; children?: never }
 	// The fork's Appearance controls pass text-only <option> children.
@@ -215,7 +213,7 @@ export function ThinSelect<T extends string>({ value, options, children, onChang
 	});
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement>(null);
-	const tabDirection = useRef<boolean | null>(null);
+	const returnFocusOnClose = useRef(false);
 	const menuId = useId();
 	const controller = useOptionalInteractionLayers();
 	const shown = open && !disabled;
@@ -225,15 +223,12 @@ export function ThinSelect<T extends string>({ value, options, children, onChang
 		if (trigger) return registerThinSelectTrigger(trigger);
 	}, []);
 	useLayoutEffect(() => {
-		if (shown || tabDirection.current === null) return;
-		const backwards = tabDirection.current, trigger = triggerRef.current;
-		tabDirection.current = null;
-		// The popup no longer covers the origin, so the caller can see the
-		// actual eligible stops. Elsewhere, Tab simply returns to the trigger.
-		if (!trigger || !controller?.isElementEligible(trigger)) return;
-		if (onMenuTab) onMenuTab(trigger, backwards);
-		else trigger.focus();
-	}, [shown, controller, onMenuTab]);
+		if (shown || !returnFocusOnClose.current) return;
+		returnFocusOnClose.current = false;
+		// Wait until the popup no longer covers its trigger.
+		const trigger = triggerRef.current;
+		if (trigger && controller?.isElementEligible(trigger)) trigger.focus();
+	}, [shown, controller]);
 	useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
 	useEffect(() => {
 		if (!shown || !controller) return;
@@ -245,7 +240,7 @@ export function ThinSelect<T extends string>({ value, options, children, onChang
 		document.addEventListener("pointerdown", dismiss);
 		return () => document.removeEventListener("pointerdown", dismiss);
 	}, [shown, controller]);
-	const closeForTab = (backwards: boolean) => { tabDirection.current = backwards; setOpen(false); };
+	const closeForTab = () => { returnFocusOnClose.current = true; setOpen(false); };
 	return <>
 		<SettingsMenuTrigger ref={triggerRef} id={id} value={current?.label ?? ""} aria-label={ariaLabel}
 			aria-haspopup="menu" aria-expanded={shown} aria-controls={shown ? menuId : undefined}
@@ -257,7 +252,7 @@ export function ThinSelect<T extends string>({ value, options, children, onChang
 			onKeyDown={event => {
 				if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
 				if (shown && event.key === "Tab" && controller?.getTopLayer()?.anchorRef?.current === triggerRef.current) {
-					event.preventDefault(); event.stopPropagation(); closeForTab(event.shiftKey);
+					event.preventDefault(); event.stopPropagation(); closeForTab();
 					return;
 				}
 				if (shown || event.defaultPrevented || event.shiftKey) return;
