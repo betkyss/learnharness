@@ -139,7 +139,7 @@ export function MenuShell({
 	children: ReactNode;
 	onClose?: (reason: CloseReason) => CloseOutcome | void;
 	/** Opt-in local Tab disposition; native Tab never navigates the host. */
-	onTab?: (backwards: boolean) => void;
+	onTab?: () => void;
 	ownerId?: string;
 	/** Option buttons may be disabled temporarily while their value saves. */
 	pending?: boolean;
@@ -201,7 +201,7 @@ export function MenuShell({
 		if (!e.currentTarget.contains(e.target as Node)) return;
 		if (onTab && e.key === "Tab" && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			e.preventDefault(); e.stopPropagation();
-			onTab(e.shiftKey);
+			onTab();
 			return;
 		}
 		walkMenuButtons(e, e.currentTarget);

@@ -83,7 +83,8 @@ describe("UI & theme consistency (check-bad-ui)", () => {
 		);
 
 		assert.ok(globalsCss.includes("font-size: 0.875em;"), "inline code uses optically matched 0.875em scale");
-		assert.ok(globalsCss.includes(".lh-prose :where(h1)"), "prose headings follow a restrained modular ladder");
+		assert.match(globalsCss, /\.lh-prose :where\(h1, \[data-lh-md-heading="1"\]\)\s*\{\s*font-size: 1\.375em;/,
+			"rendered and editable prose share the restrained heading scale");
 		assert.ok(globalsCss.includes("--lh-shadow-float:") && globalsCss.includes("--lh-shadow-dock:"), "light/dark semantic elevation shadows are tokenized");
 	});
 
@@ -96,6 +97,8 @@ describe("UI & theme consistency (check-bad-ui)", () => {
 		assert.match(mobile, /& \.lh-nobreak[^{]*\{\s*vertical-align: baseline;\s*line-height: inherit;/);
 		assert.match(mobile, /& :not\(\.katex-display\) > \.katex\s*\{[^}]*font-size: 1\.15em;\s*vertical-align: baseline;/);
 		assert.match(css, /\.lh-nobreak:has\(\.katex\)\s*\)[^{]*\{\s*display: inline-flex;\s*align-items: baseline;/, "the shared wrap container aligns formulas even outside the phone rule");
+		assert.match(css, /\.lh-nobreak:has\(\.lh-inline-number\):not\(:has\(\.katex, \[data-streamdown="inline-code"\]\)\)\s*\{\s*display: inline;/,
+			"number-only groups stay inline at the prose baseline");
 		assert.ok(!mobile.includes('[data-streamdown="code-block"]'));
 		assert.ok(readFileSync("components/ai-elements/reasoning.tsx", "utf8").includes('className="lh-reasoning-markdown"'));
 	});

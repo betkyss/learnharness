@@ -318,6 +318,8 @@ export function PlanDiagram({
 	naturalSize,
 	monochrome,
 	fill,
+	nodeLink,
+	onNodeClick,
 }: {
 	/** usePlanLayout's result for these same nodes + edges. */
 	layout: PlanLayout;
@@ -347,6 +349,9 @@ export function PlanDiagram({
 	 *  dock band's marginalia mode, where the diagram must fit BOTH the
 	 *  flank's width and the band's height rather than run width-first. */
 	fill?: boolean;
+	/** Only the live popup provides navigation; frozen plan blocks stay diagrams. */
+	nodeLink?: (id: string) => { href: string; label: string } | undefined;
+	onNodeClick?: (href: string, event: React.MouseEvent<Element>) => void;
 }) {
 	// Pad only the full-extent render — the plan window's override viewBox is
 	// a deliberate viewport crop, and the popup keeps its own fit margins.
@@ -374,7 +379,7 @@ export function PlanDiagram({
 						? { width: `${vbW}px` }
 						: {}),
 			}}
-			role="img"
+			role={nodeLink ? "group" : "img"}
 			aria-label="Plan diagram"
 		>
 			<defs>
@@ -456,7 +461,8 @@ export function PlanDiagram({
 				const h = layout.nodeH.get(n.id) ?? 0;
 				const w = layout.nodeW.get(n.id) ?? NODE_W_MIN;
 				const y0 = (h - lines.length * layout.lineH) / 2 + layout.lineH / 2;
-				return (
+				const link = nodeLink?.(n.id);
+				const node = (
 					<g
 						key={n.id}
 						transform={`translate(${layout.x.get(n.id) ?? 0}, ${layout.y.get(n.id) ?? 0})`}
@@ -468,7 +474,7 @@ export function PlanDiagram({
 						<rect
 							width={w}
 							height={h}
-							className={monochrome ? MONO_BOX : BOX[status]}
+							className={cn(monochrome ? MONO_BOX : BOX[status], link && "transition-colors group-hover/plan-node:fill-accent group-focus-visible/plan-node:stroke-ring group-focus-visible/plan-node:stroke-2")}
 							strokeWidth={STROKE_W}
 						/>
 						{glow && (
@@ -500,6 +506,8 @@ export function PlanDiagram({
 						))}
 					</g>
 				);
+				return link ? <a key={n.id} href={link.href} aria-label={`${n.title}: ${link.label}`} className="group/plan-node cursor-pointer"
+					onClick={event => onNodeClick?.(link.href, event)}>{node}</a> : node;
 			})}
 		</svg>
 	);
@@ -590,10 +598,12 @@ const POPUP_PAD = GLOW_REACH;
  * The top bar stays sharp and draggable, and the X can never land in drag
  * territory.
  */
-export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses, onClose }: {
+export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses, onClose, nodeLink, onFollowNode }: {
 	messages: readonly PopupMessage[];
 	tree?: PlanTree | null;
 	baseStatuses?: SerializedPlanStatuses | null;
+	nodeLink?: (id: string) => { href: string; label: string } | undefined;
+	onFollowNode?: (href: string) => void;
 	onClose: () => void;
 }) {
 	const statuses = useMemo(
@@ -680,7 +690,8 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 	// current computed value, so chained wheel ticks stay fluid). Panning is
 	// per-frame — the transition is off while dragging or it rubber-bands.
 	const [panning, setPanning] = useState(false);
-	const pointers = useRef(new Map<number, { x: number; y: number; type: string }>());
+	const draggedLinks = useRef(new Set<Element>());
+	const pointers = useRef(new Map<number, { x: number; y: number; type: string; link: Element | null }>());
 	const pointInView = (e: React.PointerEvent<HTMLDivElement>) => {
 		const rect = e.currentTarget.getBoundingClientRect();
 		return { x: e.clientX - rect.left, y: e.clientY - rect.top, type: e.pointerType };
@@ -690,16 +701,23 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 		const active = pointers.current;
 		const first = active.values().next().value;
 		if (first && (active.size >= 2 || first.type !== "touch" || e.pointerType !== "touch")) return;
-		if (atFloor && e.pointerType !== "touch") return;
-		active.set(e.pointerId, pointInView(e));
-		e.currentTarget.setPointerCapture(e.pointerId);
+		const link = (e.target as Element).closest("a");
+		if (!first) draggedLinks.current.clear();
+		if (atFloor && !link && e.pointerType !== "touch") return;
+		if (first) {
+			if (first.link) draggedLinks.current.add(first.link);
+			if (link) draggedLinks.current.add(link);
+		}
+		active.set(e.pointerId, { ...pointInView(e), link });
+		(link ?? e.currentTarget).setPointerCapture(e.pointerId);
 		setPanning(true);
 	};
 	const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		const active = pointers.current;
 		const from = active.get(e.pointerId);
 		if (!from) return;
-		const to = pointInView(e);
+		const to = { ...pointInView(e), link: from.link };
+		if (from.link && (from.x !== to.x || from.y !== to.y)) draggedLinks.current.add(from.link);
 		active.set(e.pointerId, to);
 		const other = active.size === 2 ? [...active.values()].find(point => point !== to) : undefined;
 		setView(v => {
@@ -712,6 +730,16 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 		if (!pointers.current.delete(e.pointerId)) return;
 		userAdjustedRef.current = !atFloor;
 		setPanning(pointers.current.size > 0);
+	};
+	const clickNode = (href: string, e: React.MouseEvent<Element>) => {
+		// Keyboard activation has no click count and is never part of a drag.
+		if (e.detail !== 0 && draggedLinks.current.delete(e.currentTarget)) {
+			e.preventDefault();
+			return;
+		}
+		if (!onFollowNode || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+		e.preventDefault();
+		onFollowNode(href);
 	};
 	const stepZoom = (factor: number) => {
 		userAdjustedRef.current = true;
@@ -769,6 +797,8 @@ export function PlanPopup({ messages, tree = latestTree(messages), baseStatuses,
 								glowId={statuses?.current ?? null}
 								markerId={markerId}
 								pad={POPUP_PAD}
+								nodeLink={nodeLink}
+								onNodeClick={clickNode}
 								naturalSize
 							/>
 						</div>

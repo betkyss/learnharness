@@ -65,10 +65,12 @@ import { cacheChatTail, getCachedChatTail, type CachedChatTail } from "@/compone
 import {
 	isProviderKeyRefusal,
 	firstSourceTextParts,
+	firstTeachingStepByNode,
 	cliContextWindowOf,
 	messageAnchorId,
 	sideEntryPoints,
 	sideSegmentId,
+	sourceTextJumpId,
 	textPartMessageId,
 	kbdEventForAction as kbdEventForChat,
 	DISCLOSURE_KINDS,
@@ -408,6 +410,67 @@ const TranscriptRow = memo(function TranscriptRow({
 	}
 	const flippedToTeach = m.role === "assistant" && phase === "teach" && prevPhase !== "teach";
 	const teachIdx = flippedToTeach ? teachStepIndex(m.parts) : -1;
+	const entries = m.role === "assistant" ? groupWorkParts(m.parts, teachIdx, activeMessageId, activeMarkdownPartId) : [];
+	let anchoredStep: string | undefined;
+	const renderEntry = (entry: typeof entries[number]) => {
+		if (entry.type === "work") return <WorkGroup key={entry.key} entry={entry} activeMarkdownPartId={activeMarkdownPartId} />;
+		const { part, index: pi } = entry;
+		if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
+		if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPluginQuestionId} />;
+		const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
+		const teachBoundary = flippedToTeach && teachIdx === pi;
+		switch (part.type) {
+			case "text": {
+				const sourceId = textPartMessageId(part.id);
+				const jumpId = sourceTextJumpId(part, sourceTextParts);
+				return (
+					<div key={part.id || pi} id={jumpId ? messageAnchorId(jumpId) : undefined} data-source-message-id={sourceId ?? undefined} className="lh-source-passage min-w-0 max-w-full">
+						<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
+					</div>
+				);
+			}
+			case "step-start":
+				return (
+					<Fragment key={`step-${pi}`}>
+						{renderSideEntry(sideEntryMap?.get(pi))}
+						{teachBoundary ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
+					</Fragment>
+				);
+			case "data-plan-block":
+				return (
+					<PlanBlock
+						key={pi}
+						data={part.data as PlanBlockData}
+						onOpen={onOpenPlan}
+					/>
+				);
+			case "tool-quiz":
+			case "tool-probe":
+			case "tool-ask_user_question":
+			case "tool-explain":
+			case "tool-recall": {
+				const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
+				if (malformed) return (
+					<MalformedQuestion
+						key={pi}
+						disabled={hasPending || compacting}
+						reason={hasPending ? "Answer or discard the remaining question first." : undefined}
+						onRetry={() => onRetryMalformed(malformed)}
+					/>
+				);
+				if (part.state === "output-available") {
+					return (
+						<AnsweredCard key={pi} answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} />
+					);
+				}
+				return null;
+			}
+			default: {
+				if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
+				return null;
+			}
+		}
+	};
 	return (
 		<>
 			{flippedToTeach && teachIdx === -1 ? (
@@ -417,6 +480,7 @@ const TranscriptRow = memo(function TranscriptRow({
 				<div
 					data-testid="user-message"
 					data-learner-passage=""
+					data-transcript-row=""
 					data-older-transcript-row={isOlderRow ? "" : undefined}
 					className="my-2 w-full border-l-[calc(3ch-14px)] border-muted-foreground/30 bg-card py-1 pl-[14px] pr-4 font-ui text-xs"
 				>
@@ -427,66 +491,17 @@ const TranscriptRow = memo(function TranscriptRow({
 					<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
 				</div>
 			) : (
-				<Message from="assistant" className="max-w-full" data-older-transcript-row={isOlderRow ? "" : undefined}>
+				<Message from="assistant" className="max-w-full" data-transcript-row="" data-older-transcript-row={isOlderRow ? "" : undefined}>
 					<MessageContent className="w-full min-w-0">
-						{groupWorkParts(m.parts, teachIdx, activeMessageId, activeMarkdownPartId).map((entry) => {
-							if (entry.type === "work") return <WorkGroup key={entry.key} entry={entry} activeMarkdownPartId={activeMarkdownPartId} />;
-							const { part, index: pi } = entry;
-							if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
-							if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPluginQuestionId} />;
-							const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
-							const teachBoundary = flippedToTeach && teachIdx === pi;
-							switch (part.type) {
-								case "text": {
-									const sourceId = textPartMessageId(part.id);
-									const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
-									return (
-										<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage min-w-0 max-w-full">
-											<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
-										</div>
-									);
-								}
-								case "step-start":
-									return (
-										<Fragment key={`step-${pi}`}>
-											{renderSideEntry(sideEntryMap?.get(pi))}
-											{teachBoundary ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
-										</Fragment>
-									);
-								case "data-plan-block":
-									return (
-										<PlanBlock
-											key={pi}
-											data={part.data as PlanBlockData}
-											onOpen={onOpenPlan}
-										/>
-									);
-								case "tool-quiz":
-								case "tool-probe":
-								case "tool-ask_user_question":
-								case "tool-explain":
-								case "tool-recall": {
-									const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
-									if (malformed) return (
-										<MalformedQuestion
-											key={pi}
-											disabled={hasPending || compacting}
-											reason={hasPending ? "Answer or discard the remaining question first." : undefined}
-											onRetry={() => onRetryMalformed(malformed)}
-										/>
-									);
-									if (part.state === "output-available") {
-										return (
-											<AnsweredCard key={pi} answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} />
-										);
-									}
-									return null;
-								}
-								default: {
-									if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
-									return null;
-								}
-							}
+						{entries.map(entry => {
+							const content = renderEntry(entry);
+							if (entry.type === "work") return content;
+							// Work grouping can omit step-start. Anchor a textless legacy
+							// question at its first visible entry even without a divider.
+							const source = entry.part.sourceMessageId;
+							if (!source || source === anchoredStep || sourceTextParts.has(source)) return content;
+							anchoredStep = source;
+							return <Fragment key={entry.key}><span id={messageAnchorId(source)} />{content}</Fragment>;
 						})}
 					</MessageContent>
 					{m.role === "assistant" && renderSideEntry(sideEntryMap?.get(m.parts.length))}
@@ -602,6 +617,7 @@ export function Chat({
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
 	const reattachSettledRef = useRef<(reconciled?: SessionRecordSnapshot) => void>(() => {});
+	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const [sessionStartPhase, setSessionStartPhase] = useState<Phase3>(initialPhase);
 	const [serverPlanTree, setServerPlanTree] = useState<PlanTree | null>(initialPlanTree);
 	const [serverPlanStatuses, setServerPlanStatuses] = useState<SerializedPlanStatuses | null>(initialPlanStatuses);
@@ -658,6 +674,7 @@ export function Chat({
 		initialTailLimit: initialTruncated ? INITIAL_VISIBLE_MESSAGES : null,
 		initialError,
 		initiallyInFlight,
+		selectedModel,
 	});
 
 	const controller = useOptionalInteractionLayers();
@@ -715,10 +732,11 @@ export function Chat({
 	const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_MESSAGES);
 	const hasEarlierMessagesRef = useRef(hasEarlierMessages);
 	hasEarlierMessagesRef.current = hasEarlierMessages;
+	const [fullHistoryPending, setFullHistoryPending] = useState(false);
 	const showAllMessages = useCallback(() => {
 		setVisibleCount(Infinity);
-		if (hasEarlierMessagesRef.current) void loadAllMessages();
-	}, [loadAllMessages]);
+		setFullHistoryPending(hasEarlierMessagesRef.current);
+	}, []);
 	const pendingScrollRestoreRef = useRef<{
 		anchors: Array<{ rowId: string; topBefore: number }>;
 		scrollerTopBefore: number;
@@ -734,12 +752,12 @@ export function Chat({
 	const lastStreamingRowRef = useRef<{ index: number; key: string } | null>(null);
 	useIsoLayoutEffect(() => {
 		const hasHash = typeof window !== "undefined" && Boolean(window.location.hash);
-		setVisibleCount(hasHash ? Infinity : INITIAL_VISIBLE_MESSAGES);
-		if (hasHash && hasEarlierMessagesRef.current) void loadAllMessages();
+		if (hasHash) showAllMessages();
+		else setVisibleCount(INITIAL_VISIBLE_MESSAGES);
 		pendingScrollRestoreRef.current = null;
 		stableRowKeysRef.current.clear();
 		lastStreamingRowRef.current = null;
-	}, [chatId, loadAllMessages]);
+	}, [chatId, showAllMessages]);
 	useEffect(() => {
 		const onLocationChange = () => {
 			if (window.location.hash) showAllMessages();
@@ -1260,7 +1278,6 @@ export function Chat({
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
-	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const recordSelectedModel = useCallback((model: string | undefined) => { submissionModel.observe(model); setSelectedModel(model); }, [submissionModel]);
 	const [setupOpen, setSetupOpen] = useState(false);
 	/** The last explicitly-sent draft (composer send): the
@@ -2033,6 +2050,34 @@ export function Chat({
 	// The live plan popup (wave 4): opened by any transcript plan block, the
 	// top-bar plan chip, and the dock band's marginalia.
 	const [planOpen, setPlanOpen] = useState(false);
+	// A tail can contain a later check for the same node. Expand both
+	// the rendered window and the canonical record before offering links.
+	useEffect(() => { if (planOpen) showAllMessages(); }, [planOpen, showAllMessages]);
+	useEffect(() => {
+		// Never interrupt a manual prepend, reattach or live turn. Consume
+		// the request once; reopening after a failed GET explicitly retries.
+		if (!fullHistoryPending || loadingEarlier || busy) return;
+		setFullHistoryPending(false);
+		if (hasEarlierMessages) void loadAllMessages();
+	}, [fullHistoryPending, hasEarlierMessages, busy, loadingEarlier, loadAllMessages]);
+	const historyVisible = !hasEarlierMessages && visibleStart === 0;
+	const planTeachingSteps = useMemo(() => planOpen && historyVisible ? firstTeachingStepByNode(messages) : null, [planOpen, historyVisible, messages]);
+	const planNodeLink = (nodeId: string) => {
+		const step = planTeachingSteps?.get(nodeId);
+		if (step) return { href: `#${encodeURIComponent(messageAnchorId(step))}`, label: "Go to teaching step" };
+	};
+	const followPlanNode = (href: string) => {
+		setPlanOpen(false);
+		// Release bottom-follow before the browser scrolls the fragment, and let
+		// the cover restore focus before positioning the transcript.
+		const scroller = scrollContextRef.current;
+		scroller?.stopScroll();
+		requestAnimationFrame(() => {
+			if (!scroller?.scrollRef.current?.isConnected) return;
+			if (window.location.hash === href) window.dispatchEvent(new HashChangeEvent("hashchange"));
+			else window.location.hash = href;
+		});
+	};
 	const planTree = useMemo(() => latestTree(messages) ?? serverPlanTree, [messages, serverPlanTree]);
 	const hasPlan = useMemo(() => Boolean(planTree && planTree.nodes.length > 0) || planExists(messages), [messages, planTree]);
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
@@ -2081,6 +2126,66 @@ export function Chat({
 	// guess so the static paint has a sane tail. The first layout effect
 	// replaces it with the measured truth before paint.
 	const [dockReserve, setDockReserve] = useState(136);
+	const [dockExitFloor, setDockExitFloor] = useState(0);
+	const transcriptColumnRef = useRef<HTMLDivElement>(null);
+	const reclaimDockExit = (!localStream && !turnInFlight) || status === "error";
+	// Release without moving the viewport as soon as growth, scrolling, or
+	// a resize makes it safe. At settle, only a learner actually at the
+	// bottom should move with the remainder of an undersized reply's floor.
+	useIsoLayoutEffect(() => {
+		const column = transcriptColumnRef.current;
+		const content = column?.parentElement;
+		if (!dockExitFloor || !transcriptElement || !column || !content) return;
+		const clearFloor = () => setDockExitFloor(0);
+		let animation: Animation | undefined;
+		const cancelReclaim = () => {
+			if (!animation) return;
+			animation.onfinish = null;
+			animation.cancel();
+			animation = undefined;
+		};
+		const bottomTolerance = 2; // The library targets scrollHeight - clientHeight - 1.
+		const updateFloor = () => {
+			const { scrollTop, scrollHeight, clientHeight } = transcriptElement;
+			const viewportEnd = Math.ceil(scrollTop + clientHeight);
+			const naturalHeight = column.getBoundingClientRect().height + dockReserve;
+			// Use physical distance, not stick-to-bottom's near-bottom zone.
+			const reading = reclaimDockExit && scrollHeight - viewportEnd > bottomTolerance;
+			if (reading) {
+				cancelReclaim();
+				// The library can reattach on a shrink near the bottom. Keep it
+				// from following our own floor adjustment over the reader's input.
+				scrollContextRef.current?.stopScroll();
+			}
+			if (scrollTop <= 0 || naturalHeight >= viewportEnd) { clearFloor(); return; }
+			if (!reclaimDockExit) return;
+			if (reading) {
+				// Leave a few pixels beyond the reader so trimming the floor
+				// can't masquerade as the learner returning to the bottom.
+				const retainedFloor = viewportEnd + bottomTolerance + 1;
+				if (retainedFloor < dockExitFloor) setDockExitFloor(retainedFloor);
+				return;
+			}
+			if (animation) return;
+			if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { clearFloor(); return; }
+			animation = content.animate([
+				{ minHeight: `${dockExitFloor}px` },
+				{ minHeight: `${Math.max(clientHeight, naturalHeight)}px` },
+			], { duration: 120, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" });
+			animation.onfinish = clearFloor;
+		};
+		const observer = new ResizeObserver(updateFloor);
+		observer.observe(column);
+		observer.observe(transcriptElement);
+		if (reclaimDockExit) observer.observe(content);
+		transcriptElement.addEventListener("scroll", updateFloor, { passive: true });
+		updateFloor();
+		return () => {
+			observer.disconnect();
+			transcriptElement.removeEventListener("scroll", updateFloor);
+			cancelReclaim();
+		};
+	}, [dockExitFloor, dockReserve, reclaimDockExit, transcriptElement]);
 	const dockSpacerRef = useRef<HTMLDivElement | null>(null);
 	const statsRequest = useRef<AbortController | null>(null);
 	const syncTurns = useCallback(async () => {
@@ -2407,7 +2512,8 @@ export function Chat({
 		return { ...tail, startPhase };
 	}, [canonicalMessages, sessionStartPhase]);
 	const openingDockReserve = useRef(136);
-	const recordDockReserve = useCallback((current: number, openingHeight?: number) => {
+	const recordDockReserve = useCallback((current: number, openingHeight?: number, exitFloor?: number) => {
+		if (exitFloor !== undefined) setDockExitFloor(floor => Math.max(floor, exitFloor));
 		if (openingHeight !== undefined) openingDockReserve.current = openingHeight;
 		setDockReserve(current);
 	}, []);
@@ -2600,14 +2706,16 @@ export function Chat({
 					resize={settlingInitialScroll || orientationResizing ? "instant" : "smooth"}
 					contextRef={scrollContextRef}
 				>
-					<SessionMessageNavigation />
+					{/* Mount the hash watcher with the anchors, including when a
+					    same-session hash change triggered an asynchronous prepend. */}
+					{historyVisible && <SessionMessageNavigation />}
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<OrientationScrollStabilizer
 						isSuspended={() => pendingScrollRestoreRef.current !== null}
 						onRestoringChange={setOrientationResizing}
 					/>
-					<ConversationContent className="min-h-full gap-0 p-0">
-						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
+					<ConversationContent className="min-h-full gap-0 p-0" style={dockExitFloor ? { minHeight: `max(100%, ${dockExitFloor}px)` } : undefined}>
+						<div ref={transcriptColumnRef} data-session-find-root="" data-full-history={visibleCount === Infinity || undefined} className={`${COLUMN} flex ${dockExitFloor ? "flex-none" : "flex-1"} flex-col gap-4 pt-4`}>
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="New session"
@@ -2889,7 +2997,7 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} onClose={() => setPlanOpen(false)} />}
+				{planOpen && <PlanPopup messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} onClose={() => setPlanOpen(false)} nodeLink={planTeachingSteps ? planNodeLink : undefined} onFollowNode={followPlanNode} />}
 				<SelectionToolbar viewport={transcriptElement} pageTarget={surfaceTarget} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
@@ -3228,9 +3336,9 @@ export function DockOverlay({
 	/** The model control's pass-through (the stats bar hosts it). */
 	chatId: string;
 	onModelChange: (model: string | undefined) => void;
-	/** Reports the dock's settled height (block + gradient) — ChatView's
-	 *  dockReserve state feeds the transcript's spacer from it. */
-	onReserve: (height: number, openingHeight?: number) => void;
+	/** Settled spacer height, optional cache preview height and, on a
+	 *  shrinking dock exit, the lower viewport edge to protect. */
+	onReserve: (height: number, openingHeight?: number, exitFloor?: number) => void;
 	spacerRef?: React.RefObject<HTMLDivElement | null>;
 	/** The plan marginalia's content (the bare diagram) — rendered only
 	 *  while a question owns the band. Null until a plan exists. */
@@ -3472,6 +3580,12 @@ export function DockOverlay({
 	// practice problem owns the dock: shrinking flow space could pin a nearby
 	// learner back to the bottom. Composer mode may give space back.
 	const reserveRef = useRef(0);
+	const previousOwner = useRef(ownsDock);
+	const exitingDock = useRef(false);
+	useIsoLayoutEffect(() => {
+		exitingDock.current = previousOwner.current && !ownsDock;
+		previousOwner.current = ownsDock;
+	});
 	// Mobile predictions preserve the reading position on Hide. A teaching
 	// Check instead releases its entire extra spacer, as it does on desktop.
 	const collapsedTailRef = useRef<{ contentHeight: number; dockHeight: number } | null>(null);
@@ -3660,7 +3774,7 @@ export function DockOverlay({
 	// Mid-width-morph block heights are not settled; the morph's finish
 	// offers the natural height instead (measureBlock below).
 	const offerSettled = useCallback((blockH: number) => {
-		if (!widthMorphRef.current?.animating()) offer(blockH);
+		if (!exitingDock.current && !widthMorphRef.current?.animating()) offer(blockH);
 	}, [offer]);
 	useDockHeight({
 		scrollRef, blockRef, viewportRef, bodyRef, shellRef, contentRef,
@@ -3983,7 +4097,26 @@ export function DockOverlay({
 		if (!morphMeasure) return;
 		const { blockH } = morphMeasure as { blockH: number };
 		const anim = heightMorphRef.current?.activeAnimation() ?? null;
-		if (anim) startAnimationLockstep(anim, computeOffer(blockH));
+		const exiting = exitingDock.current;
+		exitingDock.current = false;
+		if (!anim && !exiting) { offer(blockH); return; }
+		const target = computeOffer(blockH);
+		const scroll = scrollRef.current;
+		if (exiting && target.next < reserveRef.current && scroll && scroll.scrollTop > 0) {
+			// A lockstep frame would shrink the spacer imperatively, clamping
+			// scrollTop before React can install the floor. Commit both together
+			// while the shell still performs its normal visual morph.
+			const ls = lockstepRef.current;
+			if (ls.raf !== null) cancelAnimationFrame(ls.raf);
+			if (ls.settleTimer !== null) clearTimeout(ls.settleTimer);
+			ls.raf = null;
+			ls.settleTimer = null;
+			ls.pendingTarget = null;
+			ls.pendingOpeningHeight = undefined;
+			ls.animating = false;
+			reserveRef.current = target.next;
+			onReserve(target.next, target.openingHeight, Math.ceil(scroll.scrollTop + scroll.clientHeight));
+		} else if (anim) startAnimationLockstep(anim, target);
 		else offer(blockH);
 	});
 	// The width morph (adaptive question layout): AFTER the height morph has
