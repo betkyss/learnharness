@@ -500,6 +500,11 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
       const { facts, tutor, learner, ending, helped } = e;
       res.json({ facts, tutor, learner, ending, helped });
     },
+    learningGroupArchive: (req, res) => {
+      const b = body(req);
+      if (typeof b.archived !== "boolean") throw invalid("Укажи действие с группой.");
+      res.json(factory.learning.setGroupArchived(Number(req.params.id), int(b.run, "run") ?? 0, str(b, "group", 20) ?? "", b.archived));
+    },
     learningBind: (req,res) => {
       const b = body(req);
       res.json(factory.learning.bind(Number(req.params.id), int(b.run,"run") ?? 0, str(b,"group",20) ?? "", str(b,"choice",20) ?? ""));

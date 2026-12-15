@@ -79,6 +79,7 @@ const HELP = `tsf: operate this Tiny Software Factory
 
   tickets                                list Kanban tickets
   tickets show <id> | tickets rm <id>
+  reports archive-group <report> <run> <group> | reports restore-group <report> <run> <group>
   tickets from-report <report> <run> <group>  queue a saved problem or return its ticket
   tickets add --title <t> [--file spec.md | --description "<md>"] [--status queue] [--priority normal]
   tickets update <id> [--title <t>] [--status <s>] [--priority <p>] [--file spec.md | --description "<md>"]
@@ -952,6 +953,14 @@ async function main() {
           ...page.runs.map((r) => `${String(r.id).padStart(5)}  ${ago(r.startedAt).padEnd(8)} ${r.source.padEnd(5)} ${r.status.padEnd(8)} ${usd(r.cost).padStart(8)}  ${clip(r.prompt.replace(/\s+/g, " "), 70)}`),
         ].join("\n"),
       );
+    }
+    case "reports": {
+      const [id, run, group] = rest;
+      if ((sub !== "archive-group" && sub !== "restore-group") || !id || !run || !group)
+        fail("Usage: tsf reports archive-group|restore-group <report> <run> <group>");
+      const archived = sub === "archive-group";
+      const result = await api.call("learningGroupArchive", { params: { id }, body: { run: Number(run), group, archived } });
+      return out(result, () => archived ? "Группа в архиве." : "Группа возвращена в отчёт.");
     }
     case "tickets": {
       if (!sub || sub === "list") {

@@ -148,6 +148,20 @@ test("global synthesis brings six terminology episodes from different parts toge
   assert.equal(short.groups.length,7);
 });
 
+test("continuation keeps archived groups hidden without hiding an active group on merge", () => {
+  const a = episode("a","unchecked"), b = episode("b","more");
+  const initial = catalogue({ ...report([a]), root:7, run:7 });
+  initial.groups[0].archived = true;
+  const next = catalogue({ ...report([a,b]), root:7, run:8 }, initial);
+  assert.equal(next.groups[0].archived,true);
+  const split = catalogue({ ...report([]), root:7, run:9,
+    groups:[{title:"Одна",episodes:[a]},{title:"Вторая",episodes:[b]}] }, next);
+  assert.ok(split.groups.every(g => g.archived));
+  delete split.groups[1].archived;
+  const merged = catalogue({ ...report([a,b]), root:7,run:10 },split);
+  assert.ok(!merged.groups[0].archived);
+});
+
 test("continuation preserves the ticket on a growing group, asks before split/merge, retains history", () => {
   const a = episode("a","unchecked"), b = episode("b","more"), c = episode("c","first");
   const initial = catalogue({ ...report([a]), root:7, run:7 });

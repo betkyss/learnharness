@@ -128,6 +128,18 @@ export class LearningStore {
     return prepare(data, this.view(data.root!), new Set(keys.map(r => String(r.episode_key).slice(prefix.length))));
   }
 
+  setGroupArchived(root: number, run: number, group: string, archived: boolean) {
+    const view = this.view(root);
+    const item = view?.groups.find(g => g.id === group);
+    if (!view || view.run !== run || !item) throw new TicketError("Открой обновлённый отчёт.");
+    if (!!item.archived !== archived) {
+      if (archived) item.archived = true;
+      else delete item.archived;
+      this.refresh(view);
+    }
+    return { group, archived };
+  }
+
   bind(root: number, run: number, group: string, choice: string) {
     const view = this.view(root);
     if (!view || view.run !== run) throw new TicketError("Открой обновлённый отчёт.");
@@ -269,6 +281,12 @@ export class LearningStore {
   }
 
   get(id: string) {
+    const archived = /^learning-friction-(\d+)-archived$/.exec(id);
+    if (archived) {
+      const view = this.view(Number(archived[1]));
+      if (view) return { id, title: "Архив групп", html: renderView(view, Infinity, "archived") };
+      return;
+    }
     const focus = /^learning-friction-(\d+)-g-([a-f0-9]{20})$/.exec(id);
     if (focus) {
       const view = this.view(Number(focus[1]));

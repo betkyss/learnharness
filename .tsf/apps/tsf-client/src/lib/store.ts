@@ -274,7 +274,7 @@ watch(() => !learningDetail.value && ui.activePage && pages.get(ui.activePage), 
 
 export async function openLearning(id: string, full = false) {
   if (/^run-\d+$/.test(id)) return openJobRun(Number(id.slice(4)));
-  if (!/^learning-friction-(?:summary|archive-\d+|\d+(?:-[eg]-[a-f0-9]{20})?)$/.test(id)) return;
+  if (!/^learning-friction-(?:summary|archive-\d+|\d+(?:-archived|-[eg]-[a-f0-9]{20})?)$/.test(id)) return;
   if (id === LEARNING_SUMMARY) id = "learning-friction-archive-0";
   ui.settings.open = false;
   if (!full && factory.value?.pages.some(p => p.id === id)) {
@@ -283,38 +283,60 @@ export async function openLearning(id: string, full = false) {
   }
   const detail = await attempt(() => api.call<Pick<Page, "title" | "html" | "id">>("learningReport", { params: { id } }));
   if (detail) {
-    openPage(id.split(/-[eg]-/)[0]);
+    openPage(id.split(/-[eg]-|-archived$/)[0]);
     learningDetail.value = detail;
   }
 }
 
 type ReportPage = Pick<Page, "id" | "html">;
-const learningId = (id: string) => /^learning-friction-(\d+)(?:-[eg]-[a-f0-9]{20})?$/.exec(id)?.[1];
+const learningId = (id: string) => /^learning-friction-(\d+)(?:-archived|-[eg]-[a-f0-9]{20})?$/.exec(id)?.[1];
+
+const pendingGroups = new Set<string>();
 
 export async function groupAction(page: ReportPage, text: string) {
   const id = learningId(page.id);
   const [action, group, choice, run] = text.split("/");
   if (!id || !/^[a-f0-9]{20}$/.test(group)) return;
   const key = "group:" + id + ":" + choice;
-  if (action === "past" || action === "open") {
+  if (action === "past") {
     const existing = factory.value?.tickets.find(t => t.episodeKey === key);
     if (existing) return openTicket(existing.id);
     return toast("Тикет удалён.", "warn");
   }
-  if (action !== "bind" && action !== "create") return;
-  // Only an unmodified, factory-generated report may link or create a ticket.
-  const stored = await attempt(() => api.call<{ html: string }>("learningReport", { params: { id: page.id } }));
-  if (!stored || stored.html !== page.html || !stored.html.includes(`data-group="${group}"`))
-    return toast("Открой обновлённый отчёт в архиве.", "warn");
-  if (action === "bind") {
-    const saved = await attempt(() => api.call("learningBind", { params: { id }, body: { group, choice, run: Number(run) } }));
-    if (saved) await openLearning("learning-friction-" + id + "-g-" + group);
-    return;
-  }
-  const ticket = await attempt(() => api.call<Ticket>("learningTicket", { params: { id }, body: { group, run: Number(run) } }));
-  if (ticket) {
-    cacheTicket(ticket);
-    openTicket(ticket.id);
+  if (!["create", "bind", "archive", "restore"].includes(action)) return;
+  const pending = id + "/" + group;
+  if (pendingGroups.has(pending)) return;
+  pendingGroups.add(pending);
+  try {
+    // Only an unmodified, factory-generated report may change a group or queue work.
+    const stored = await attempt(() => api.call<{ html: string }>("learningReport", { params: { id: page.id } }));
+    if (!stored) return;
+    if (stored.html !== page.html || !stored.html.includes(`data-group="${group}"`))
+      return toast("Открой обновлённый отчёт.", "warn");
+    const body = { group, run: Number(run) };
+    if (action === "archive" || action === "restore") {
+      const archived = action === "archive";
+      const saved = await attempt(() => api.call("learningGroupArchive", { params: { id }, body: { ...body, archived } }));
+      if (!saved) return;
+      toast(archived ? "Группа в архиве" : "Группа возвращена в отчёт", "ok");
+      // The main page updates via the stream. Deep links and archived pages use their own HTML.
+      if (ui.viewMode === "pages" && learningDetail.value?.id === page.id)
+        await openLearning("learning-friction-" + id + (archived ? "" : "-archived"), true);
+      return;
+    }
+    if (action === "bind") {
+      const saved = await attempt(() => api.call("learningBind", { params: { id }, body: { ...body, choice } }));
+      if (saved) await openLearning("learning-friction-" + id + "-g-" + group);
+      return;
+    }
+    if (factory.value?.tickets.some(t => t.episodeKey === key)) return;
+    const ticket = await attempt(() => api.call<Ticket>("learningTicket", { params: { id }, body }));
+    if (ticket) {
+      cacheTicket(ticket);
+      toast(ticket.status === "queue" ? "Тикет добавлен в очередь" : "У группы уже есть тикет", "ok");
+    }
+  } finally {
+    pendingGroups.delete(pending);
   }
 }
 
@@ -430,7 +452,12 @@ export function openPage(id: string) {
 function command(c: UiCommand) {
   if (c.action === "focus") {
     // The full ticket frame can arrive before the coalesced board state when a tool focuses a new request.
-    if (tickets.has(c.id) || factory.value?.tickets.some((t) => t.id === c.id)) {
+    const ticket = tickets.get(c.id) ?? factory.value?.tickets.find(t => t.id === c.id);
+    if (ticket) {
+      // The board worker focuses tickets as it picks them up and asks questions.
+      // Keep reading the report while the linked ticket changes state.
+      const report = learningId(learningDetail.value?.id ?? ui.activePage ?? "");
+      if (ui.viewMode === "pages" && report && ticket.episodeKey?.startsWith("group:" + report + ":")) return;
       openTicket(c.id);
     } else if (factory.value?.folders.some((f) => f.id === c.id)) {
       ui.viewMode = "pages";

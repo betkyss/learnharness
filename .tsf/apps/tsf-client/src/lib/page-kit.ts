@@ -232,10 +232,19 @@ function kitRuntime(pageId: string) {
     });
   addEventListener("message", (event) => {
     if (event.source === parent && event.data?.tsf === "episode-states") {
+      const labels: Record<string, string> = {
+        none: "Без тикета", queue: "В очереди", plan: "Планирование", in_progress: "В работе",
+        review: "Запрос к человеку", pending_deploy: "Ожидает установки", done: "Выполнено", deleted: "Тикет удалён",
+      };
       document.querySelectorAll<HTMLElement>("[data-ticket-key]").forEach(node => {
-        const status = event.data.states[node.dataset.ticketKey!];
+        const status = event.data.states[node.dataset.ticketKey!] ?? "none";
+        const badge = node.querySelector<HTMLElement>("[data-status]");
+        if (badge && badge.dataset.status !== status) {
+          badge.dataset.status = status;
+          badge.textContent = labels[status];
+        }
         node.querySelectorAll<HTMLButtonElement>("[data-past]").forEach(b => {
-          if (event.data.states[b.dataset.past!] === "Тикет удалён") {
+          if (event.data.states[b.dataset.past!] === "deleted") {
             b.textContent = "Тикет удалён";
             const bind = b.parentElement?.querySelector<HTMLButtonElement>("[data-bind]");
             if (bind) bind.disabled = true;
@@ -243,12 +252,7 @@ function kitRuntime(pageId: string) {
           }
         });
         const action = node.querySelector<HTMLButtonElement>("[data-create-ticket]");
-        if (!action) return;
-        action.dataset.open = status ? "1" : "";
-        node.querySelector<HTMLElement>("[data-status]")!.textContent = status ?? "";
-        action.hidden = action.disabled = status === "Тикет удалён";
-        action.textContent = status ? "Открыть тикет" : "Создать тикет";
-        action.title = status ? "" : "Поставить всю группу в Queue";
+        if (action) action.hidden = action.disabled = status !== "none";
       });
       return;
     }
@@ -269,11 +273,11 @@ function kitRuntime(pageId: string) {
     );
   });
   document.addEventListener("click", (event) => {
-    const action = (event.target as Element).closest<HTMLElement>("[data-create-ticket],[data-bind],[data-past]");
+    const action = (event.target as Element).closest<HTMLElement>("[data-create-ticket],[data-archive-group],[data-bind],[data-past]");
     if (action && event.isTrusted && pageId.startsWith("learning-friction-")) {
       const group = action.closest<HTMLElement>("[data-group]");
       if (!group) return;
-      const op = action.dataset.bind ? "bind" : action.dataset.past ? "past" : action.dataset.open ? "open" : "create";
+      const op = action.dataset.archiveGroup ?? (action.dataset.bind ? "bind" : action.dataset.past ? "past" : "create");
       const choice = action.dataset.bind ?? (action.dataset.past ?? group.dataset.ticketKey)?.split(":").at(-1);
       const run = group.closest<HTMLElement>("[data-run]")?.dataset.run;
       parent.postMessage({ tsf: "group", text: [op,group.dataset.group,choice,run].join("/") }, "*");

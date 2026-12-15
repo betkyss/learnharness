@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { defineExtension } from "@earendil-works/pi-durable";
 import type { ExtensionEntry, FactoryDeps } from "../../src/factory/deps.ts";
 import { fileSection } from "../section.ts";
-import { learningEpisodeTool } from "./tools/episode.ts";
+import { learningEpisodeTool, learningGroupArchiveTool } from "./tools/episode.ts";
 import { jobsListTool, jobsReadTool, jobsRunTool, jobsStopTool } from "./tools/jobs.ts";
 
 export function jobsExtension(deps: FactoryDeps): ExtensionEntry {
   return {
     extension: defineExtension({
       name: "jobs",
-      tools: [jobsListTool(deps), jobsRunTool(deps), jobsReadTool(deps), jobsStopTool(deps), learningEpisodeTool(deps)],
+      tools: [jobsListTool(deps), jobsRunTool(deps), jobsReadTool(deps), jobsStopTool(deps), learningEpisodeTool(deps), learningGroupArchiveTool(deps)],
       sections: [fileSection("jobs", join(deps.config.harnessDir, "jobs", "prompt.md"), deps)],
     }),
     title: "Durable jobs",

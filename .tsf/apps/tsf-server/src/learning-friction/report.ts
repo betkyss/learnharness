@@ -70,15 +70,22 @@ export function episodeCount(n: number) {
 }
 
 function controls(root: number, g: Group) {
+  if (g.archived) return '<button class="btn" type="button" data-archive-group="restore">Восстановить</button>';
   const past = g.history.filter(k => k !== g.binding).map((k,i) => `<div class="row">
     <button class="report-link" data-past="${groupKey(root,k)}">Прежний тикет ${i+1}</button>
     ${g.review?.includes(k) ? `<button type="button" class="btn" data-bind="${k}">Связать с этой проблемой</button>` : ""}</div>`).join("");
-  return past + (g.review ? '<button type="button" class="btn" data-bind="new">Оставить отдельно</button>' :
-    `<button class="btn" type="button" data-create-ticket disabled>Создать тикет</button>`);
+  const ticket = g.review ? '<button type="button" class="btn" data-bind="new">Оставить отдельно</button>' :
+    '<button class="btn" type="button" data-create-ticket disabled>Создать тикет</button>';
+  return past + `<div class="group-actions">${ticket}
+    <button class="btn" type="button" data-archive-group="archive">В архив</button></div>`;
 }
 
 export function renderView(view: Catalogue, limit = maxHtml, open?: string, inline?: ReportData) {
-  const { root, groups } = view;
+  const { root } = view;
+  // A ticket's direct link still opens its group even after it has left the main list.
+  const archive = open === "archived" || !!(open && view.groups.find(g => g.id === open)?.archived);
+  const groups = view.groups.filter(g => !!g.archived === archive);
+  const archivedCount = view.groups.length - groups.length;
   const byId = new Map(inline?.groups.flatMap(g => g.episodes.map(e => [e.id, e] as const)));
   const episodes = groups.flatMap(g => g.episodes);
   const rows = order.map(key => ({ key, label: inline?.benchmark ? results[key][0] : labels[key],
@@ -87,11 +94,15 @@ export function renderView(view: Catalogue, limit = maxHtml, open?: string, inli
   const footer = `<footer class="spread">
     ${partial ? `<span class="badge warn">${partial}</span>` : ""}
     ${view.preliminary ? '<span class="badge warn">Предварительная группировка</span>' : ""}
-    ${root ? link("learning-friction-archive-0", "Архив") : ""}
+    ${root ? link("learning-friction-archive-0", "Архив отчётов") : ""}
     </footer>`;
   const heading = `<style>${css}</style><div class="friction" lang="ru" data-run="${view.run ?? 0}">
     ${open ? link("learning-friction-" + root,"К отчёту") : ""}
-    ${!view.chats ? "<h2>Уроков за этот период не было</h2>" : !episodes.length
+    ${root && !archive && archivedCount ? link("learning-friction-" + root + "-archived", "Архив групп (" + archivedCount + ")") : ""}
+    ${archive ? "<h2>Архив групп</h2>" : ""}
+    ${archive && !groups.length ? "<p>Архив групп пуст</p>" :
+      !archive && !groups.length && archivedCount ? "<p>Все группы в архиве</p>" :
+      !view.chats ? "<h2>Уроков за этот период не было</h2>" : !episodes.length
       ? view.partial ? "<p>Данных недостаточно для полного разбора</p>" : "<p>Подтверждённых проблем в обработанных данных нет</p>"
       : outcomeFilter(rows, episodes.length)}`;
   const cards = groups.map(g => {
@@ -113,9 +124,9 @@ export function renderView(view: Catalogue, limit = maxHtml, open?: string, inli
     const content = `<details class="problem" data-group="${g.id}" ${root ? `data-ticket-key="${groupKey(root,g.binding)}"` : ""}
       ${open === g.id ? "open data-current-episode" : ""}>
       <summary><span class="badge ${color}" data-severity="${level}"${reason}>${label}</span> ${prose(g.title)}<span class="byline">
+        ${g.review ? '<span class="badge warn">Проверить связь</span>' : root ? '<span data-status aria-live="polite"></span>' : ""}
         <span data-lessons>${esc(lessons[0])}${lessons.length > 1 ? " и ещё " + (lessons.length-1) : ""}</span>
-        <span data-count>${episodeCount(g.episodes.length)}</span>
-        ${g.review ? '<span class="warn">Проверить связь</span>' : '<span class="accent" data-status></span>'}</span></summary>
+        <span data-count>${episodeCount(g.episodes.length)}</span></span></summary>
       <p>${prose(g.behavior)} ${prose(g.effect)}</p>
       ${root ? controls(root,g) : ""}
       ${entries}<button type="button" class="report-link" data-extra hidden></button>

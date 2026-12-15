@@ -58,7 +58,7 @@ export function checkKanbanGuard(toolName: string, args: Record<string, unknown>
   const command = String(args.command ?? "");
   if (!command.trim()) return undefined;
 
-  if (/learning-decision|learning-reports\/|learning(?:Ticket|Clear)\b|\blearningDecision\b/.test(command) ||
+  if (/learning-decision|learning-reports\/|learning(?:Ticket|GroupArchive|Clear)\b|\blearningDecision\b/.test(command) ||
       /\bcronRun\b|\bcron\s+run\b|\/v1\/cron\/[^\s/]+\/run\b/.test(command) ||
       (/analyze-learning-friction/.test(command) && /\bjobRun\b|\bjobs\s+run\b|\/v1\/jobs\/[^\s/]+\/run\b/.test(command))) {
     return "kanban guard: use jobs_run or tsf_cron for runs. Only the engineer may answer a learning ticket.";

@@ -13,6 +13,7 @@ export function createLearningTicket(factory: Pick<FactoryDeps, "learning" | "ti
   const view = factory.learning.view(report);
   const g = view?.groups.find(p => p.id === group);
   if (!g || view?.run !== run) throw new TicketError("Открой обновлённый отчёт.");
+  if (g.archived) throw new TicketError("Сначала верни группу из архива.");
   if (g.review) throw new TicketError("Проверь связь проблемы с прежним тикетом.");
   const key = groupKey(report, g.binding);
   const existing = factory.tickets.episode(key);

@@ -16,7 +16,7 @@
 .friction .problem { display:block }
 .friction [data-severity] { font-size:.84em; font-weight:500; margin:0 6px 3px 0; white-space:normal }
 .friction .problem[open] { padding-bottom: 8px }
-.friction .byline { display:flex; flex-wrap:wrap; gap:4px 14px; margin:5px 0 0 17px; font-size:.91em; font-weight:400; color:var(--muted) }
+.friction .byline { display:flex; align-items:center; flex-wrap:wrap; gap:4px 14px; margin:5px 0 0 17px; font-size:.91em; font-weight:400; color:var(--muted) }
 .friction [data-count] { white-space:nowrap }
 .friction .problem > p { line-height:1.55; margin:4px 0 14px }
 .friction .episode { border-top:1px solid var(--line); margin-top:10px }
@@ -27,7 +27,25 @@
 .friction .lesson { font-size:.91em; font-weight:400; margin-left:6px }
 .friction .episode p { font-weight:400; margin:6px 0 }
 .friction .badge.warn .report-link { color:inherit; padding:0 }
-.friction [data-status]:empty { display: none }
+.friction .group-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.friction [data-archive-group="archive"] { color:var(--muted); background:transparent }
+.friction [data-archive-group="archive"]:hover { color:var(--text) }
+.friction [data-status] {
+  --tone:var(--muted);
+  display:inline-flex; align-items:center; gap:6px; border-radius:999px;
+  padding:2px 9px; font-size:.94em; line-height:1.55; font-weight:600; color:var(--tone);
+  border:1px solid color-mix(in srgb, var(--tone) 35%, transparent);
+  background:color-mix(in srgb, var(--tone) 11%, transparent)
+}
+.friction [data-status]::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor }
+.friction [data-status="none"] { border-color:var(--line); background:transparent; font-weight:400 }
+.friction [data-status="none"]::before { background:transparent; box-shadow:inset 0 0 0 1px currentColor }
+.friction [data-status="queue"] { --tone:var(--warn) }
+.friction [data-status="plan"], .friction [data-status="pending_deploy"] { --tone:var(--accent) }
+.friction [data-status="in_progress"] { --tone:color-mix(in srgb,var(--ok) 60%,var(--accent)) }
+.friction [data-status="review"] { --tone:var(--bad) }
+.friction [data-status="done"] { --tone:var(--ok) }
+.friction [data-status]:empty { display:none }
 .friction figure { margin: 6px 0 20px }
 .friction blockquote { margin: 5px 0; white-space: pre-wrap; color: var(--text) }
 .friction .coverage { padding: 12px 0; border-top: 1px solid var(--line) }

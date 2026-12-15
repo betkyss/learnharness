@@ -86,6 +86,7 @@ export const ROUTES = {
   learningDecision: { method: "POST", path: "/v1/tickets/:id/learning-decision" },
   learningUpgrade: { method: "POST", path: "/v1/learning-reports/:id/upgrade" },
   learningFacts: { method: "GET", path: "/v1/learning-reports/:id/episodes/:episode" },
+  learningGroupArchive: { method: "POST", path: "/v1/learning-reports/:id/group-archive" },
   learningBind: { method: "POST", path: "/v1/learning-reports/:id/bind" },
   learningTicket: { method: "POST", path: "/v1/learning-reports/:id/tickets" },
   learningClear: { method: "POST", path: "/v1/learning-reports/clear" },

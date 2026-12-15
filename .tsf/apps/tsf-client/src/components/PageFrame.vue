@@ -3,7 +3,7 @@
 // their text here, and it goes to the agent as a message from this page. Thumbs on data-rate elements post their weight
 // here, and it is saved as a user preference; the page's ratings go back in whenever they change.
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { themeById, weightLabel, type Page } from "@tsf/shared";
+import { themeById, weightLabel, type Page, type TicketStatus } from "@tsf/shared";
 import { highlightHtml } from "../lib/highlight";
 import { pageDocument, type PageRatings } from "../lib/page-kit";
 import { groupAction, factory, openLearning, ratePage, send, toast } from "../lib/store";
@@ -15,7 +15,7 @@ const frame = ref<HTMLIFrameElement>();
 const doc = computed(() => pageDocument(props.page.id, highlightHtml(props.page.html), themeById(factory.value?.settings.theme, factory.value?.settings.customThemes), location.origin));
 
 // A focused group is the same report scrolled to one card.
-const ratingPage = computed(() => props.page.id.replace(/^(learning-friction-\d+)-g-[a-f0-9]{20}$/, "$1"));
+const ratingPage = computed(() => props.page.id.replace(/^(learning-friction-\d+)-(?:g-[a-f0-9]{20}|archived)$/, "$1"));
 /** This page's ratings, by the rated text. */
 const ratings = computed<PageRatings>(() =>
   Object.fromEntries((factory.value?.preferences ?? []).filter((p) => p.source === "rating" && p.page?.id === ratingPage.value).map((p) => [p.text, p.weight])),
@@ -24,14 +24,11 @@ const postRatings = () => frame.value?.contentWindow?.postMessage({ tsf: "rating
 watch(() => JSON.stringify(ratings.value), postRatings);
 
 const episodeStates = computed(() => {
-  const states: Record<string, string> = {};
+  const states: Record<string, TicketStatus | "deleted"> = {};
   if (!props.page.id.startsWith("learning-friction-")) return states;
-  for (const key of factory.value?.deletedEpisodes ?? []) states[key] = "Тикет удалён";
+  for (const key of factory.value?.deletedEpisodes ?? []) states[key] = "deleted";
   for (const t of factory.value?.tickets ?? []) {
-    if (t.episodeKey) states[t.episodeKey] = {
-      done: "Выполнено", plan: "Планирование", queue: "В очереди",
-      in_progress: "В работе", review: "Запрос к человеку", pending_deploy: "Ожидает установки",
-    }[t.status];
+    if (t.episodeKey) states[t.episodeKey] = t.status;
   }
   return states;
 });

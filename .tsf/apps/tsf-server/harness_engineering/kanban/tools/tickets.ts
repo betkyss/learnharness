@@ -174,7 +174,6 @@ export function ticketsTool(deps: FactoryDeps) {
         if (args.action === "from_report") {
           if (!args.report || !args.run || !args.group) return toolError("from_report needs report, run and group.");
           const t = createLearningTicket(deps, args.report, args.run, args.group);
-          deps.ui({ action: "focus", id: t.id });
           return toolText(`Ticket ${t.id} (${t.status}).`);
         }
         if (args.action === "create") {

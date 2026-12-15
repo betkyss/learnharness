@@ -658,6 +658,51 @@ test("five primary episodes stay visible while the ticket also carries thirteen 
   } finally { await f.close(); }
 });
 
+test("archiving one group survives restart and only hides its own report rows, keeping tickets and evidence", async () => {
+  reset();
+  replies = "separate";
+  write("one", sample);
+  write("two", sample);
+  let f = await boot(undefined, { jobsDir });
+  try {
+    const { r, result, html } = await run(f, { filter:false });
+    const other = await run(f, { filter:false });
+    const id = result.pageId!;
+    const [g,h] = f.factory.learning.view(r.id)!.groups;
+    const params = { id: String(r.id) };
+    const body = { group:g.id, run:r.id };
+    const archive = (archived: boolean, extra = {}) => f.api.call("learningGroupArchive", { params, body:{ ...body, archived, ...extra } });
+    const ticket = await f.api.call<Ticket>("learningTicket", { params, body });
+    const calls = modelRequests.length;
+    await assert.rejects(archive(true, { run:r.id+1 }));
+    await assert.rejects(archive(true, { group:"missing" }));
+    await assert.rejects(archive(true, { archived:"false" }));
+    await archive(true);
+    await archive(true);
+    const page = f.factory.pages.get(id)!.html;
+    assert.match(page, /Все 1</);
+    assert.ok(page.includes('data-group="' + h.id + '"'));
+    assert.ok(!page.includes(g.id) && !page.includes(g.episodes[0].id));
+    assert.match(page, /Архив групп .1./);
+    assert.equal(f.factory.pages.get(other.result.pageId!)!.html, other.html);
+    const data = f.data;
+    await f.close();
+    f = await boot(data, { jobsDir });
+    const saved = f.factory.learning.get(id + "-archived")!.html;
+    assert.ok(saved.includes(g.id) && !saved.includes(h.id));
+    assert.match(saved, /Восстановить/);
+    assert.doesNotMatch(saved, /data-create-ticket/);
+    assert.match(f.factory.learning.get(id + "-g-" + g.id)!.html, /Восстановить/);
+    assert.ok(f.factory.learning.get(id + "-e-" + g.episodes[0].id));
+    await assert.rejects(f.api.call("learningTicket", { params, body }));
+    await archive(false);
+    assert.equal(f.factory.pages.get(id)!.html, html);
+    assert.match(f.factory.learning.get(id + "-archived")!.html, /Архив групп пуст/);
+    assert.deepEqual(f.factory.tickets.list().map(t => [t.id,t.status]), [[ticket.id, "queue"]]);
+    assert.equal(modelRequests.length, calls);
+  } finally { await f.close(); }
+});
+
 test("rebuild saved presentation without reading lessons, rerunning jobs or changing the catalogue", async () => {
   reset();
   write("one", sample);

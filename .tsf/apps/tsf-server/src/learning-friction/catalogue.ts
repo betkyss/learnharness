@@ -15,6 +15,7 @@ export type Group = {
   history: string[];
   review?: string[];
   severity?: Assessment;
+  archived?: boolean;
 };
 export type Catalogue = {
   root?: number;
@@ -46,6 +47,8 @@ export function catalogue(data: ReportData, old?: Catalogue, tickets = new Set<s
     const review = same ? same.review : history.length ? history : undefined;
     return {
       id, title: p.title, binding: same?.binding ?? id, review, history,
+      // Preserve the choice on continuation, but never hide a merged active problem.
+      ...(before.length && before.every(g => g.archived) ? { archived: true } : {}),
       behavior: p.behavior || (p.episodes.length > 1 ? "Пример из группы\n" : "") + p.episodes[0].tutor, effect: p.effect || p.episodes[0].difficulty,
       episodes: p.episodes.map(item), related: (p.related ?? []).map(item),
     };
