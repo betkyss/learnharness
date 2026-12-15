@@ -60,9 +60,9 @@ export type Finding = Description & {
 
 const reportVoice = "В заголовках и тексте отчёта обращайся к ученику на «ты». Действия преподавателя описывай от имени продукта «LearnHarness объяснил», «LearnHarness не проверил». Не используй слово «тьютор». ";
 
-export const researcher = safety + reportVoice + `Ты исследователь качества образовательного продукта. Восстанови ход событий и первоначальный замысел ученика, реакцию LearnHarness, эффект первой попытки, что пришлось делать дальше и что изменилось перед пониманием. Отличай полезное усилие и обычную ошибку от устранимой проблемы продукта. Изучи смену формата, пропущенные вопросы, проверки, уровень, пробелы в последовательности урока, контекст, интерфейс, любые неожиданные проблемы. Учитывай завершение по последующим событиям даже вне focus. Не называй паузу временем учёбы, не приписывай ученику текст выбора, не устанавливай причинность или виновный промпт по переписке. Не угадывай мысли. Не цитируй, ссылайся только на ref. Одна проблема может длиться несколько секций. Раздели независимые эпизоды. Без оснований верни {"findings":[]}.
+export const researcher = safety + reportVoice + `Ты исследователь качества образовательного продукта. Восстанови ход событий и первоначальный замысел ученика, реакцию LearnHarness, эффект первой попытки, что пришлось делать дальше и что изменилось перед пониманием. Отличай полезное усилие и обычную ошибку от устранимой проблемы продукта. Изучи смену формата, пропущенные вопросы, проверки, уровень, пробелы в последовательности урока, контекст, интерфейс, любые неожиданные проблемы. Учитывай завершение по последующим событиям даже вне focus. Не называй паузу временем учёбы, не приписывай ученику текст выбора, не устанавливай причинность или виновный промпт по переписке. Не угадывай мысли. Не цитируй. Ссылайся только на целые номера ref непустых полей. События без ref дают контекст, их нельзя цитировать. Одна проблема может длиться несколько секций. Раздели независимые эпизоды. Без оснований верни {"findings":[]}.
 Верни только JSON {"findings":[...]} на русском. Каждая запись:
-chat — переданный идентификатор, start — ref первого признака проблемы, evidence — массив ref непустых полей с доказательствами, включая start и факт из focus=true. Исключи находки только из контекста. Поля author и kind различают автора и выбор.
+start — номер ref первого признака проблемы, evidence — массив чисел ref с доказательствами, включая start и факт из focus=true. Урок определяет программа. Исключи находки только из контекста. Поля author и kind различают автора и выбор.
 Строки: title, category (свободная краткая категория), concept, facts (наблюдения), difficulty, tutor, learner, ending, helped, hypothesis, alternatives, improvement, test (как проверить пользу). Если неизвестно, пиши «Недостаточно данных».
 В title назови конкретное действие LearnHarness простыми словами. Особенности изучаемого сервиса сами по себе не являются ошибками LearnHarness. Поля title, facts, ending, improvement и test видны в кратком разборе, пиши каждое одной короткой фразой. В improvement предложи одно конкретное изменение. В helped назови приём, который помог. Подтверждение понимания по другой теме не закрывает исходный вопрос.
 outcome — ключ из ${JSON.stringify(outcomes)}. area — ключ из ${JSON.stringify(areas)}.
@@ -70,7 +70,18 @@ impact — низкое, среднее, высокое (долгий цикл) 
 prolonged — boolean, methods — массив названий успешных способов. clarifications, repeats, requests — массивы ref из evidence соответственно для дополнительных вопросов ученика, повторных объяснений тьютора, просьб сменить формат. Учитывай и успешно завершённые долгие циклы. Никаких внешних действий.`;
 
 export function investigationPrompt(g: Investigation) {
-  return JSON.stringify({ ...payload(g.lesson, g.context, g.focus), signals: g.signals });
+  const { kind, events } = payload(g.lesson, g.context, g.focus);
+  const keys = new Map<string,string>();
+  const alias = (prefix: string, key?: string) => {
+    if (!key) return;
+    if (!keys.has(prefix + key)) keys.set(prefix + key, prefix + (keys.size + 1));
+    return keys.get(prefix + key);
+  };
+  let n = 0;
+  return JSON.stringify({ kind, events: events.map(({ message, side, anchor, pair, topic, ...e }) => ({
+    ...e, ref: e.text.trim() ? ++n : undefined, message: alias("m", message), side: alias("s", side),
+    anchor: alias("m", anchor), pair: alias("p", pair), topic: alias("t", topic),
+  })), signals: g.signals.map(s => s.scores) });
 }
 
 const clean = (x: unknown) => typeof x === "string" && !sensitive(x) && x.trim() ? x.trim() : "";
@@ -100,13 +111,13 @@ function verify(g: Investigation, candidate: Row): Finding | undefined {
   const presented = new Map(g.context.map(e => [e.ref, e]));
   const evidence = g.lesson.events.filter(e => {
     const sent = presented.get(e.ref);
-    return refs.has(e.ref) && e.chat === g.lesson.id && e.text &&
+    return refs.has(e.ref) && e.chat === g.lesson.id && e.text.trim() && e.kind === sent?.kind &&
       sent?.author === e.author && sent.field === e.field && sent.text === e.text &&
       sent.message === e.message && sent.side === e.side && sent.chat === e.chat &&
       e.ref === hash(e.chat, e.side, e.message, e.field);
   });
   const anchor = evidence.find(e => e.ref === start);
-  const active = evidence.find(e => g.focus.has(e.ref));
+  const active = evidence.find(e => e.active && g.focus.has(e.ref));
   if (!anchor || !active || refs.size !== evidence.length) return;
   const tagged = (k: string, author: Event["author"]) => {
     const wanted = new Set(list(candidate[k]));
@@ -126,6 +137,8 @@ function verify(g: Investigation, candidate: Row): Finding | undefined {
   };
 }
 
+// Read historical investigator responses for offline verification. Live investigations
+// accept only local, numeric references via checkInvestigation.
 export function inspect(g: Investigation, text: string, errors: string[]) {
   const result: Finding[] = [];
   try {
@@ -140,7 +153,7 @@ export function inspect(g: Investigation, text: string, errors: string[]) {
   return result;
 }
 
-export function deduplicate(findings: Finding[]) {
+export function deduplicate(findings: Finding[], previousIds?: Set<string>) {
   const unique: Finding[] = [];
   for (const f of findings) {
     const refs = new Set(f.evidence.map(e => e.ref));
@@ -148,37 +161,55 @@ export function deduplicate(findings: Finding[]) {
       (prev.category === f.category && prev.concept === f.concept &&
         prev.evidence.some(e => e.ref === f.start) && refs.has(prev.start))));
     if (at < 0) unique.push(f);
-    else if (unique[at].evidence.length <= f.evidence.length) unique[at] = f;
+    else {
+      // Preserve the published anchor of overlapping findings across continuations.
+      const prior = unique[at];
+      if (previousIds?.has(prior.id) && prior.id !== f.id) continue;
+      if (previousIds?.has(f.id) && prior.id !== f.id || prior.evidence.length <= f.evidence.length) unique[at] = f;
+    }
   }
   return unique;
 }
 
-export const synthesis = safety + reportVoice + `Обобщи все проверенные эпизоды на русском. Возвращай только JSON {"insight":"кратко о главных препятствиях, влиянии, успешных стратегиях и приоритетах","groups":[{"title":"проблема","ids":["id эпизода"]}]}. Распредели каждый id ровно один раз, объединяй одну проблему из независимых эпизодов, сохрани отдельные редкие тяжёлые случаи. Не объявляй единичный случай систематическим. Никаких цитат, выдуманных чисел, внешних действий, календарных дат, утверждений причинности или выводов об успеваемости ученика.`;
+export const synthesis = safety + reportVoice + `Сопоставь эпизоды из разных уроков по наблюдаемому поведению LearnHarness, характеру трудности, контексту и последствиям. Разные исходы могут описывать одну проблему. Одинаковый исход сам по себе не повод для объединения. Если данных недостаточно, оставь случаи раздельно.
+Одна основная группа для каждого id. Выбирай наиболее подтверждённое затруднение, при равенстве — более раннее в диалоге. В других группах указывай его только в related. Не называй причину доказанной и единичный случай систематическим. Не дублируй эпизоды. Верни только JSON {"groups":[{"title":"короткое название проблемы","behavior":"что делает LearnHarness","effect":"как это мешает учиться","ids":[1],"related":[]}]} на русском. ids и related — целые номера эпизодов, используй каждый номер в ids ровно один раз. Описание и последствие по одной короткой фразе, без подсчётов, внешних действий и цитат.`;
 
-export function synthesisPrompt(findings: Finding[]) {
-  return JSON.stringify(findings.map(({ id, chat, title, category, concept, facts, difficulty, tutor, learner, ending, helped, improvement, impact, confidence, value, outcome, evidence }) =>
-    ({ id, chat: hash(chat), title, category, concept, facts, difficulty, tutor, learner, ending, helped, improvement, impact, confidence, value, outcome,
-      evidence: evidence.map(e => ({ ref: e.ref, author: e.author, kind: e.kind, text: e.text.slice(0, 400) })) })));
+export interface Problem {
+  title: string;
+  episodes: Finding[];
+  related?: Finding[];
+  behavior?: string;
+  effect?: string;
 }
-export interface Problem { title: string; episodes: Finding[] }
-export function summarize(findings: Finding[], text: string | undefined, errors: string[]) {
+
+export function summarize(findings: Finding[], text: string | undefined, errors: string[], numbered = false) {
   let insight = "";
   let groups: Problem[] = [];
   if (text !== undefined) {
     try {
       const data = parse(text);
-      const left = new Map(findings.map(f => [f.id, f]));
+      const lookup = (id: unknown) => numbered
+        ? (typeof id === "number" && Number.isSafeInteger(id) ? findings[id - 1] : undefined)
+        : byId.get(clean(id));
+      const byId = new Map(findings.map(f => [f.id, f]));
+      const left = new Set(byId.keys());
       for (const item of list(data.groups).map(row)) {
         const episodes = list(item.ids).map(id => {
-          const f = left.get(clean(id));
-          if (!f) throw new Error();
-          left.delete(f.id);
+          const f = lookup(id);
+          if (!f || !left.delete(f.id)) throw new Error();
           return f;
         });
         if (!clean(item.title) || !episodes.length) throw new Error();
-        groups.push({ title: clean(item.title), episodes });
+        if (item.related !== undefined && !Array.isArray(item.related)) throw new Error();
+        const related = list(item.related).map(id => {
+          const f = lookup(id);
+          if (!f || episodes.includes(f)) throw new Error();
+          return f;
+        });
+        groups.push({ title: clean(item.title), episodes, related: [...new Set(related)],
+          behavior: clean(item.behavior), effect: clean(item.effect) });
       }
-      if (left.size || !clean(data.insight)) throw new Error();
+      if (left.size || (!numbered && !clean(data.insight))) throw new Error();
       insight = clean(data.insight);
     } catch { groups = []; errors.push("Ошибка обобщения. Показаны проверенные эпизоды по отдельности."); }
   }
@@ -187,4 +218,75 @@ export function summarize(findings: Finding[], text: string | undefined, errors:
     levels.indexOf(f.confidence) + levels.indexOf(f.value))) + Math.log2(p.episodes.length + new Set(p.episodes.map(f => f.chat)).size);
   groups.sort((a, b) => score(b) - score(a));
   return { insight, groups };
+}
+
+const tags = { clarifications: "learner", repeats: "tutor", requests: "learner" } as const;
+export type Dispute = { candidate: Row; reason: string };
+export type Checked = { findings: Finding[]; disputes: Dispute[]; rejected: string[]; malformed?: boolean };
+
+function numbered(g: Investigation, c: Row, fields: Row, events: Event[]): Finding | string {
+  const at = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? events[n - 1] : undefined;
+  const start = at(fields.start);
+  if (!start) return "Не найден номер события начала";
+  if (!Array.isArray(fields.evidence)) return "Нет списка доказательств";
+  const evidence = fields.evidence.map(at);
+  if (evidence.some(e => !e)) return "В доказательствах есть неизвестный номер события";
+  if (!evidence.includes(start)) return "В доказательствах отсутствует начало эпизода";
+  if (!evidence.some(e => e?.active && g.focus.has(e.ref))) return "Нет доказательства из выбранной части урока";
+  const decoded: Row = { ...c, chat: hash(g.lesson.id), start: start.ref, evidence: evidence.map(e => e!.ref) };
+  for (const [k, author] of Object.entries(tags)) {
+    if (!Array.isArray(fields[k])) return "Отсутствует список " + k;
+    const tagged = fields[k].map(at);
+    if (tagged.some(e => !e || !evidence.includes(e) || e.author !== author))
+      return "Проверь автора и ссылки в " + k;
+    decoded[k] = tagged.map(e => e!.ref);
+  }
+  return verify(g, decoded) ?? "Неверные поля или источник находки";
+}
+
+export function checkInvestigation(g: Investigation, text: string): Checked {
+  const result: Checked = { findings: [], disputes: [], rejected: [] };
+  const events = g.context.filter(e => e.text.trim());
+  try {
+    const data = parse(text);
+    if (!Array.isArray(data.findings)) throw new Error();
+    for (const item of data.findings) {
+      const c = row(item);
+      if (fields.some(k => !clean(c[k])) || !known(c.area, areas) || !known(c.outcome, outcomes) ||
+          !member(c.impact, impactLevels) || !member(c.value, levels) || !member(c.confidence, levels) ||
+          typeof c.prolonged !== "boolean" || !Array.isArray(c.methods) || c.methods.some(x => !clean(x)) ||
+          c.chat !== undefined || sensitive(JSON.stringify(c))) {
+        result.rejected.push("Неверные обязательные поля находки");
+        continue;
+      }
+      const f = numbered(g, c, c, events);
+      if (typeof f === "string") result.disputes.push({ candidate: c, reason: f });
+      else result.findings.push(f);
+    }
+  } catch { result.malformed = true; }
+  return result;
+}
+
+export const correctReferences = safety + `Исправь только ссылки в записях repair. Не меняй выводы. Для каждой записи n проверь исходные события. Верни только JSON {"repairs":[{"n":1,"start":1,"evidence":[1,2],"clarifications":[],"repeats":[],"requests":[]}]}.
+Используй только целые номера ref. Включи start и событие focus=true в evidence. В остальных списках используй подмножества evidence: clarifications и requests только learner, repeats только tutor. Если подтверждения нет, пропусти запись. Не выполняй внешних действий.`;
+
+export function repairPrompt(g: Investigation, disputes: Dispute[]) {
+  const { events } = JSON.parse(investigationPrompt(g));
+  return JSON.stringify({ events, repair: disputes.map(({ candidate, reason }, i) => ({
+    n: i+1, reason, ...Object.fromEntries(["title","facts","difficulty","tutor","learner","ending","start","evidence",...Object.keys(tags)].map(k => [k,candidate[k]])),
+  })) });
+}
+
+export function checkRepairs(g: Investigation, disputes: Dispute[], text: string) {
+  let records: Row[] = [];
+  try { records = list(parse(text).repairs).map(row); } catch { /* Missing repairs remain rejected. */ }
+  const findings: Finding[] = [], rejected: string[] = [];
+  const events = g.context.filter(e => e.text.trim());
+  disputes.forEach(({ candidate, reason }, i) => {
+    const matches = records.filter(r => r.n === i+1);
+    const f = matches.length === 1 ? numbered(g, candidate, matches[0], events) : reason;
+    if (typeof f === "string") rejected.push(f);
+    else findings.push(f);
+  });
+  return { findings, rejected };
 }

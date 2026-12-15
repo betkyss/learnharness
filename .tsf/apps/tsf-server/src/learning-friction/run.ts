@@ -1,11 +1,15 @@
 import { learningWindow, rangeTitle, sourceName, type LearningWindow } from "@tsf/shared";
 import { readSource } from "./source.ts";
 import type { JobContext } from "#jobs";
-import { deduplicate, inspect, investigationPrompt, questions, researcher, summarize, synthesis, synthesisPrompt, type Finding } from "./analysis.ts";
+import { deduplicate, questions, type Problem } from "./analysis.ts";
+import { investigate } from "./investigate.ts";
+import { groupFindings } from "./grouping.ts";
 import { DAY, defaults, options, type Options } from "./config.ts";
 import { counts, hash, type Snapshot } from "./history.ts";
 import { compare, record } from "./periods.ts";
-import { render } from "./report.ts";
+import { details } from "./cards.ts";
+import { prepare, renderView } from "./report.ts";
+import { assessGroups } from "./severity.ts";
 import { examples, evaluate } from "./examples.ts";
 import { investigations, payload, split, type Decision, type Investigation } from "./sections.ts";
 import { allowRun } from "./request.ts";
@@ -14,9 +18,46 @@ function history(job: JobContext, end: number, days: number, omit = 0) {
   return job.factory.learning.records(end - 2 * days * DAY, omit);
 }
 
+function expenses(job: JobContext) {
+  const costs = { classify: 0, subagent: 0, agent: 0, code: 0, total: 0, repair: 0, global: 0, severity: 0 };
+  for (const step of job.factory.jobs.getRun(job.runId)!.steps) {
+    if (step.key.startsWith("repair-")) costs.repair += step.cost;
+    if (step.key.startsWith("severity-")) costs.severity += step.cost;
+    if (/^group-(global|audit)-/.test(step.key)) costs.global += step.cost;
+    costs[step.kind] += step.cost;
+    costs.total += step.cost;
+  }
+  return costs;
+}
+
+async function gradeSaved(job: JobContext) {
+  const { reportId, budget } = job.input;
+  if (job.trigger !== "user" || typeof reportId !== "number" || !Number.isSafeInteger(reportId) ||
+      typeof budget !== "number" || !Number.isFinite(budget) || budget <= 0 || job.input.resumeRunId !== undefined)
+    throw new Error("Для оценки групп вручную укажи номер отчёта и бюджет.");
+  const store = job.factory.learning;
+  const { view, record } = store.savedReport(reportId, job.runId);
+  const run = await job.step("saved-report", () => view.run!);
+  if (run !== view.run) throw new Error("Отчёт изменился во время оценки.");
+  const entries = new Map(record.episodes.map(e => [e.id, store.episode(reportId, e.id)!]));
+  if (!view.groups.length || view.groups.some(g => g.episodes.some(e => !entries.get(e.id))))
+    throw new Error("Для оценки нужны сохранённые группы и эпизоды.");
+  const errors: string[] = [];
+  const metrics = { problems: view.groups.length, ...await assessGroups(job, view, entries, record, 0, budget, errors, view) };
+  const costs = expenses(job);
+  if (costs.total > budget) errors.push("Последний ответ провайдера превысил остаток бюджета.");
+  const pageId = await job.step("publish", () => {
+    if (metrics.reused + metrics.ungraded < metrics.problems) store.saveSeverity(view);
+    return "learning-friction-" + reportId;
+  });
+  return { summary: `Оценка критичности №${reportId}. Проверено ${metrics.problems - metrics.ungraded} из ${metrics.problems} проблем.`,
+    pageId, link: "#" + pageId, severityOnly: true, preliminary: view.preliminary, metrics, costs, errors };
+}
+
 export async function analyze(job: JobContext) {
   const started = job.factory.jobs.getRun(job.runId)!.startedAt;
   const store = job.factory.learning;
+  if (job.input.mode === "severity") return gradeSaved(job);
   // Read only TSF results for retrospective requests. changeAt is epoch ms.
   if (job.input.mode === "history") {
     const end = started;
@@ -85,7 +126,7 @@ export async function analyze(job: JobContext) {
       if (prior && !prior.decision.skipped) {
         const saved = await job.step("decision-" + section, () => ({ cost: 0, decision: prior.decision }));
         decision = saved.decision;
-      } else if (spent >= cfg.budget) decision = { section, selected: false, skipped: "бюджет" };
+      } else if (spent >= cfg.budget * 0.8) decision = { section, selected: false, skipped: "бюджет" };
       else if (cfg.filter) {
         const result = await job.step("decision-" + section, async () => {
           try {
@@ -117,143 +158,64 @@ export async function analyze(job: JobContext) {
     refs: s.events.filter(e => e.active).map(e => e.ref),
   })));
   const investigated = await investigate(job, groups, cfg, spent, errors, previous);
-  const findings = deduplicate(investigated.findings);
-  let entry: number | undefined;
-  let remaining = investigated.remaining || classification.some(d => d.skipped === "бюджет");
-  const summary = { insight: "", groups: [] as ReportData["groups"] };
-  // Bound each synthesis request too. A saved batch is independent of later budget extensions.
-  const chunks: Finding[][] = [];
-  let size = 0;
-  for (const f of findings) {
-    const length = synthesisPrompt([f]).length;
-    if (!chunks.length || size + length > 48000) { chunks.push([]); size = 0; }
-    chunks.at(-1)!.push(f);
-    size += length;
-  }
-  spent = investigated.spent;
-  for (const [i, chunk] of chunks.entries()) {
-    const key = "synthesis-" + hash(chunk.map(f => f.id));
-    const prior = store.previous<{ text: string }>(previous, "aggregate-" + key);
-    let aggregate: string | undefined;
-    if (prior?.text || (!remaining && spent < cfg.budget)) {
-      job.note(`Обобщаю результаты — часть ${i + 1} из ${chunks.length}`);
-      try {
-        const result = await job.step("aggregate-" + key, async () => {
-          if (prior?.text) return { text: prior.text, cost: 0, entry: undefined };
-          const answer = await job.agent(key, synthesisPrompt(chunk), { isolatedInstructions: synthesis });
-          return { text: answer.status === "done" ? answer.text : "", cost: answer.cost, entry: answer.entry };
-        });
-        spent += result.cost;
-        entry = result.entry ?? entry;
-        if (result.text) aggregate = result.text;
-        else errors.push("Обобщение не завершилось.");
-      } catch { job.signal.throwIfAborted(); errors.push("Ошибка обобщения."); }
-    } else {
-      if (!remaining) errors.push("Бюджет исчерпан до обобщения.");
-      remaining = true;
-    }
-    const part = summarize(chunk, aggregate, errors);
-    summary.groups.push(...part.groups);
-    if (part.insight) summary.insight += (summary.insight ? " " : "") + part.insight;
-  }
-  const steps = job.factory.jobs.getRun(job.runId)!.steps;
-  const costs = { classify: 0, subagent: 0, agent: 0, code: 0, total: 0 };
-  for (const step of steps) { costs[step.kind] += step.cost; costs.total += step.cost; }
-  if (costs.total > cfg.budget) errors.push("Последний ответ провайдера превысил остаток бюджета.");
+  const previousIds = previous ? new Set(store.view(root)?.groups.flatMap(g => g.episodes.map(e => e.id))) : undefined;
+  const findings = deduplicate(investigated.findings, previousIds);
+  const summary = await groupFindings(job, findings, investigated.spent, cfg.budget, errors, previous);
+  const { entry } = summary;
   const daily = record(end, snapshot.lessons, findings, cfg, errors.length > 0, window.start);
-  const comparisons = await job.step("periods", () => {
-    const records = [...(benchmark ? [] : history(job, end, 30, root)), daily];
-    return [compare(records, end, 7), compare(records, end, 30)];
-  });
   const metrics = {
     ...stats, sections: decisions.size, assessed: classification.filter(d => !d.skipped).length,
-    selected: classification.filter(d => d.selected).length, investigated: investigated.sections,
+    selected: classification.filter(d => d.selected).length, ...investigated.stats,
+    duplicates: investigated.findings.length - findings.length, skippedFields: snapshot.errors.filter(e => e.includes("поле с возможным секретом")).length,
+    unprocessed: classification.filter(d => d.skipped || d.selected).length - investigated.stats.investigated,
     findings: findings.length, problems: summary.groups.length, recurring: summary.groups.filter(g => g.episodes.length > 1).length,
   };
+  const data: ReportData = { ...summary, run: job.runId, snapshot, metrics, errors, cfg, benchmark, window,
+    root: benchmark ? undefined : root };
+  const episodes = details(data);
+  const prior = previous ? store.view(root) : undefined;
+  const view = prepare(data, prior);
+  const grading = await assessGroups(job, view, new Map(episodes.map(e => [e.id, e.detail])), daily, summary.spent, cfg.budget, errors, prior);
+  const remaining = investigated.remaining || summary.remaining || classification.some(d => !!d.skipped) || !!grading.ungraded;
+  const costs = expenses(job);
+  if (costs.total > cfg.budget) errors.push("Последний ответ провайдера превысил остаток бюджета.");
+  daily.partial = view.partial = errors.length > 0;
   const pageId = await job.step("publish", () => {
-    const data: ReportData = { ...summary, snapshot, costs, metrics, errors, cfg, comparisons, benchmark, window,
-      root: benchmark ? undefined : root, continueRun: remaining && !benchmark ? job.runId : undefined };
     const headline = `Уроков — ${stats.chats}, эпизодов — ${findings.length}${errors.length ? ", частичный отчёт" : ""}`;
     if (benchmark) {
       const pages = job.factory.pages;
       const id = "learning-friction-" + job.runId;
       if (pages.get(id)?.made?.jobRunId === job.runId) return id;
-      return pages.create({ id, title: "Синтетическая проверка №" + job.runId, html: render(data), tag: "Проверка", headline,
+      return pages.create({ id, title: "Синтетическая проверка №" + job.runId, html: renderView(view, undefined, undefined, data), tag: "Проверка", headline,
         origin: { runId: entry ?? 0, jobRunId: job.runId } }, "agent").id;
     }
-    const html = !stats.chats && trigger === "cron" ? undefined : render(data);
-    const full = html?.includes("На странице показана часть материалов") ? render(data, Infinity) : undefined;
-    return store.publish({ root, run: job.runId, entry, trigger, window, record: daily, remaining, headline, html, full });
+    // Load the latest ticket bindings immediately before the atomic publish.
+    if (previous) {
+      const current = new Map(store.prepare(data).groups.map(g => [g.id, g]));
+      view.groups = view.groups.map(g => ({ ...current.get(g.id)!, severity: g.severity }));
+    }
+    const html = !stats.chats && trigger === "cron" ? undefined : renderView(view);
+    const full = html?.includes("Открыть все эпизоды") ? renderView(view, Infinity) : undefined;
+    const allTime = job.input.period === "all" || store.allTime(root);
+    return store.publish({ root, view, run: job.runId, entry, trigger, window, record: daily, remaining, headline, html, full, episodes, allTime });
   });
   const status = !stats.chats ? "Уроков не было. Стоимость $0" : errors.length ? "Частичный отчёт" : "Отчёт";
   return { summary: `${status} — ${window.title} МСК. Проверено ${metrics.assessed} из ${metrics.sections} частей. ${pageId}`,
-    pageId, link: "#" + pageId, window, remaining, metrics, costs, errors, classification, elapsedMs: Date.now() - started,
+    pageId, link: "#" + pageId, window, remaining, preliminary: summary.preliminary, metrics: { ...metrics, ...grading }, costs, errors, classification, elapsedMs: Date.now() - started,
     ...(benchmark ? { benchmark: evaluate(findings, work, decisions), cfg } : { record: daily }) };
 }
 
-async function investigate(job: JobContext, groups: Investigation[], cfg: Options, spent: number, errors: string[], previous?: number) {
-  const findings: Finding[] = [];
-  let sections = 0;
-  let remaining = false;
-  type Verified = { findings: Finding[]; issues: string[]; spent: number; sections: number };
-  const pending: Investigation[] = [];
-  for (const g of groups) {
-    const prior = job.factory.learning.previous<Verified>(previous, "verify-" + g.id);
-    if (!prior || prior.issues.length) { pending.push(g); continue; }
-    const saved = await job.step("verify-" + g.id, () => ({ ...prior, spent: 0 }));
-    findings.push(...saved.findings);
-    sections += saved.sections;
-  }
-  groups = pending;
-  // Reserve the entire batch before starting concurrent work. Replay the same
-  // batches and their recorded spend, independent of the order promises settled.
-  const parallel = await job.step("concurrency", () => Math.min(cfg.parallel, job.factory.settings.get().subagents.maxRunning));
-  for (let i = 0; i < groups.length;) {
-    job.signal.throwIfAborted();
-    if (spent >= cfg.budget) {
-      remaining = true;
-      for (const g of groups.slice(i)) errors.push(g.sections.join(", ") + " — нет бюджета на исследование");
-      break;
-    }
-    job.note(`Подробный разбор — ${i} из ${groups.length} групп`);
-    const batch = groups.slice(i, i + Math.min(parallel, Math.max(1, Math.floor((cfg.budget - spent) / cfg.maxSpend))));
-    const maxSpend = Math.min(cfg.maxSpend, (cfg.budget - spent) / batch.length);
-    const answers = await Promise.all(batch.map(g => job.step("verify-" + g.id, async () => {
-      const issues: string[] = [];
-      try {
-        const info = await job.subagent("investigate-" + g.id, {
-          name: "Исследователь качества урока", model: cfg.model, maxSpend, maxMinutes: cfg.maxMinutes, notify: false,
-          tools: ["check_time", "check_spend"], systemPrompt: researcher, prompt: investigationPrompt(g),
-        }, { isolated: true });
-        if (info.status !== "done") issues.push(g.sections.join(", ") + " — исследование прервано (" + (info.stopReason ?? info.status) + ")");
-        const verified = info.status === "done" ? inspect(g, info.result ?? "", issues) : [];
-        return { findings: verified, issues, spent: info.spend, budgetStop: info.stopReason === "budget", sections: issues.length ? 0 : g.sections.length };
-      } catch {
-        job.signal.throwIfAborted();
-        return { findings: [], issues: [g.sections.join(", ") + " — ошибка исследования"], spent: 0, sections: 0 };
-      }
-    })));
-    for (const a of answers) {
-      if (a.budgetStop) remaining = true;
-      findings.push(...a.findings);
-      errors.push(...a.issues);
-      sections += a.sections;
-      spent += a.spent;
-    }
-    i += batch.length;
-  }
-  return { findings, sections, spent, remaining };
-}
-
-export interface ReportData extends ReturnType<typeof summarize> {
+export interface ReportData {
+  groups: Problem[];
+  run?: number;
+  preliminary?: boolean;
+  insight?: string;
   benchmark: boolean;
   window?: LearningWindow;
   root?: number;
-  continueRun?: number;
   snapshot: Snapshot;
   metrics: ReturnType<typeof counts> & { sections: number; assessed: number; selected: number; investigated: number; findings: number; problems: number; recurring: number };
-  costs: { total: number; classify: number; subagent: number; agent: number; code: number };
+  costs?: { total: number; classify: number; subagent: number; agent: number; code: number };
   errors: string[];
   cfg: Options;
-  comparisons: ReturnType<typeof compare>[];
 }

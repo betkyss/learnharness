@@ -84,6 +84,13 @@ export const ROUTES = {
   jobRuns: { method: "GET", path: "/v1/job-runs" },
   jobRunGet: { method: "GET", path: "/v1/job-runs/:id" },
   learningDecision: { method: "POST", path: "/v1/tickets/:id/learning-decision" },
+  learningUpgrade: { method: "POST", path: "/v1/learning-reports/:id/upgrade" },
+  learningFacts: { method: "GET", path: "/v1/learning-reports/:id/episodes/:episode" },
+  learningBind: { method: "POST", path: "/v1/learning-reports/:id/bind" },
+  learningDiscuss: { method: "POST", path: "/v1/learning-reports/:id/discuss" },
+  learningReply: { method: "POST", path: "/v1/tickets/:id/discussion" },
+  learningClear: { method: "POST", path: "/v1/learning-reports/clear" },
+  learningDelete: { method: "DELETE", path: "/v1/learning-reports/:id" },
   learningReport: { method: "GET", path: "/v1/learning-reports/:id" },
   jobRunStop: { method: "POST", path: "/v1/job-runs/:id/stop" },
 

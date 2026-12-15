@@ -262,28 +262,75 @@ export function pagesInOrder(state: FactoryState | null): string[] {
 }
 
 export const learningDetail = shallowRef<Pick<Page, "title" | "html" | "id">>();
+
+// Pages stores only a heading when the report exceeds its HTML limit. Fetch the
+// full, already published content on first open, without navigating on a late reply.
+watch(() => !learningDetail.value && ui.activePage && pages.get(ui.activePage), async page => {
+  if (!page || !/^learning-friction-\d+$/.test(page.id) || !page.made?.jobRunId ||
+      !page.html.includes(`data-learning="${page.id}">Открыть все эпизоды</button>`)) return;
+  const full = await attempt(() => api.call<{ html: string }>("learningReport", { params: { id: page.id } }));
+  if (full && pages.get(page.id) === page) page.html = full.html;
+});
+
 export async function openLearning(id: string, full = false) {
   if (/^run-\d+$/.test(id)) return openJobRun(Number(id.slice(4)));
-  const episode = /^(learning-friction-\d+)-e-([a-f0-9]{20})$/.exec(id);
-  if (episode) { id = episode[1]; full = true; }
-  if (!/^learning-friction-(?:summary|(?:archive-)?\d+)$/.test(id)) return;
+  if (!/^learning-friction-(?:summary|archive-\d+|\d+(?:-[eg]-[a-f0-9]{20})?)$/.test(id)) return;
+  if (id === LEARNING_SUMMARY) id = "learning-friction-archive-0";
   ui.settings.open = false;
-  if (id === LEARNING_SUMMARY || (!full && factory.value?.pages.some(p => p.id === id))) {
+  if (!full && factory.value?.pages.some(p => p.id === id)) {
     openPage(id);
     return;
   }
   const detail = await attempt(() => api.call<Pick<Page, "title" | "html" | "id">>("learningReport", { params: { id } }));
   if (detail) {
-    openPage(LEARNING_SUMMARY);
-    if (episode) {
-      const target = 'id="e-' + episode[2] + '"';
-      detail.html = detail.html.replace(target, target + ' open data-current-episode');
-    }
+    openPage(id.split(/-[eg]-/)[0]);
     learningDetail.value = detail;
   }
 }
+
+type ReportPage = Pick<Page, "id" | "html">;
+const learningId = (id: string) => /^learning-friction-(\d+)(?:-[eg]-[a-f0-9]{20})?$/.exec(id)?.[1];
+
+export async function episodeFacts(page: ReportPage, episode: string) {
+  const id = learningId(page.id);
+  if (!id || !/^[a-f0-9]{20}$/.test(episode) || !page.html.includes(`data-facts="${episode}"`)) return;
+  return attempt(() => api.call<Record<string,string>>("learningFacts", { params: { id, episode } }));
+}
+
+export async function groupAction(page: ReportPage, text: string) {
+  const id = learningId(page.id);
+  const [action, group, choice, run] = text.split("/");
+  if (!id || !/^[a-f0-9]{20}$/.test(group)) return;
+  const key = "group:" + id + ":" + choice;
+  if (action === "past" || action === "open") {
+    const existing = factory.value?.tickets.find(t => t.episodeKey === key);
+    if (existing) return openTicket(existing.id);
+    return toast("Тикет удалён.", "warn");
+  }
+  if (action !== "bind" && action !== "discuss") return;
+  // Only an unmodified, factory-generated report may request a binding or a paid turn.
+  const stored = await attempt(() => api.call<{ html: string }>("learningReport", { params: { id: page.id } }));
+  if (!stored || stored.html !== page.html || !stored.html.includes(`data-group="${group}"`))
+    return toast("Открой обновлённый отчёт в архиве.", "warn");
+  if (action === "bind") {
+    const saved = await attempt(() => api.call("learningBind", { params: { id }, body: { group, choice, run: Number(run) } }));
+    if (saved) await openLearning("learning-friction-" + id + "-g-" + group);
+    return;
+  }
+  const ticket = await attempt(() => api.call<Ticket>("learningDiscuss", { params: { id }, body: { group } }));
+  if (ticket) {
+    cacheTicket(ticket);
+    openTicket(ticket.id);
+  }
+}
+
+export async function discussionAction(id: string, action: string, args: { text?: string; option?: number; turn?: number } = {}) {
+  const ticket = await attempt(() => api.call<Ticket>("learningReply", { params: { id }, body: { action, ...args } }));
+  if (ticket) cacheTicket(ticket);
+  return ticket;
+}
 function linkedReport() {
-  if (!location.hash.startsWith("#learning-friction-")) return;
+  if (!location.hash.startsWith("#learning-friction-") && !/^#run-\d+$/.test(location.hash)) return;
   void openLearning(location.hash.slice(1));
   history.replaceState(null, "", location.pathname + location.search);
 }
@@ -614,6 +661,7 @@ function cacheTicket(t: Ticket) {
       planTotal: t.planTotal,
       proofCount: t.proofCount,
       ...(t.branch ? { branch: t.branch } : {}),
+      ...(t.episodeKey ? { episodeKey: t.episodeKey } : {}),
       ...(t.learningRunId ? { learningRunId: t.learningRunId } : {}),
       ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
       ...(t.gateKind ? { gateKind: t.gateKind } : {}),

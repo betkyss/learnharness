@@ -18,6 +18,7 @@ export const shortcutCommands = new Map([
 ]);
 
 const statuses: Record<TicketStatus, string> = {
+  discussion: "Обсуждение", cancelled: "Отменено",
   queue: "📥 Очередь", plan: "📐 План", in_progress: "🛠 В работе",
   review: "💬 На проверке", pending_deploy: "🚀 Ждут выкладки", done: "✅ Готово",
 };
@@ -53,7 +54,7 @@ const lists = [...TICKET_STATUSES, "active", "decisions"] as const;
 type List = typeof lists[number];
 const listName = (list: List) => list === "active" ? "📋 Все активные" : list === "decisions" ? "📥 Решения" : statuses[list];
 const matches = (t: TicketMeta, list: List) =>
-  list === "decisions" ? !!decision(t) : list === "active" ? t.status !== "done" : t.status === list;
+  list === "decisions" ? !!decision(t) : list === "active" ? t.status !== "done" && t.status !== "cancelled" : t.status === list;
 const cursor = (list: List, page = 0) => `${lists.indexOf(list)}.${page}`;
 const listButton = (list: List, tickets: TicketMeta[]) =>
   button(`${listName(list)}  ${tickets.filter(t => matches(t, list)).length}`, `l:${cursor(list)}`);

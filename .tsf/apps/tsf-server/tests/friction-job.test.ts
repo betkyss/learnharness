@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, after, before } from "node:test";
-import { LEARNING_FOLDER, LEARNING_SUMMARY, rangeTitle, type JobRunInfo } from "@tsf/shared";
+import { LEARNING_FOLDER, LEARNING_SUMMARY, rangeTitle, type Ticket, type JobRunInfo } from "@tsf/shared";
 import { call, say, type FauxRule } from "#durable";
 import { FAUX_RULES } from "../harness_engineering/index.ts";
 import { boot, send, tempDir } from "./boot.ts";
 import { DAY, JOB, defaults } from "../src/learning-friction/config.ts";
 import { hash, project, type Row } from "../src/learning-friction/history.ts";
-import { inspect, deduplicate, summarize } from "../src/learning-friction/analysis.ts";
+import { inspect, deduplicate, summarize, investigationPrompt, checkInvestigation, checkRepairs } from "../src/learning-friction/analysis.ts";
 import { split, investigations, type Investigation } from "../src/learning-friction/sections.ts";
 import { compare, record } from "../src/learning-friction/periods.ts";
 import { allowRun, requestedAnalysis } from "../src/learning-friction/request.ts";
@@ -17,7 +17,7 @@ const jobsDir = join(import.meta.dirname, "../jobs");
 const root = tempDir("learning-friction-");
 const dir = join(root, "chats");
 const prev = { LH_DATA_DIR: process.env.LH_DATA_DIR, TSF_MOCK_NOUL: process.env.TSF_MOCK_NOUL };
-let replies: "normal" | "none" | "bad-id" | "broken" = "normal";
+let replies: "normal" | "none" | "repair" | "bad-id" | "broken" | "separate" = "normal";
 const write = (id: string, messages: unknown[], extra: Row = {}) =>
   writeFileSync(join(dir, id + ".json"), JSON.stringify({ id, messages, ...extra }));
 const t = Date.now() - 10_000;
@@ -49,6 +49,7 @@ function finding(chat: string, refs: string[]) {
 }
 interface Presented { ref: string; kind: string; text: string; focus: boolean; author: string }
 const scripted: FauxRule = turn => {
+  if (turn.lastUser.includes("Данные разбора:") && replies === "broken") return say("malformed");
   if (turn.lastUser === "Проверь, как работает расписание") {
     const reply = turn.results.find(r => r.name === "tsf_cron");
     return reply ? say(reply.text) : call("tsf_cron", { action: "run", id: JOB });
@@ -63,9 +64,12 @@ const scripted: FauxRule = turn => {
   const data = JSON.parse(turn.lastUser);
   if (Array.isArray(data)) {
     const ids = data.map(f => f.id);
+    if (replies === "separate") return say(JSON.stringify({ groups: ids.map(id => ({ title: "Тема " + id, ids: [id] })) }));
     return say(JSON.stringify({ insight: "Сначала стоит ответить на вопрос.", groups: [{ title: "Смена темы", ids }] }));
   }
+  if (data.stage) return say(JSON.stringify({ groups: data.groups }));
   if (!data.events) return;
+  if (data.repair && replies === "repair") return say(JSON.stringify({ repairs: [{ n: 1, start: 3, evidence: [3,4], clarifications: [3], requests: [], repeats: [] }] }));
   if (data.events[0]?.text === "Длинный ответ?") return say(JSON.stringify({ ignored: "a".repeat(22000), findings: [] }));
   if (replies === "broken") return say("не JSON");
   const events: Presented[] = data.events.filter((e: Presented) => e.text);
@@ -76,7 +80,8 @@ const scripted: FauxRule = turn => {
   const findings = chunks.map(chunk => {
     const refs = chunk.map(e => e.ref);
     const f = finding(data.chat, refs);
-    if (replies === "bad-id") f.evidence.push("несуществующий");
+    if (chunk[0].author !== "learner") f.clarifications = [];
+    if (replies === "bad-id" || (replies === "repair" && chunk[0].ref === events[2]?.ref)) f.evidence.push("несуществующий");
     if (closed) Object.assign(f, { outcome: "changed", prolonged: true, helped: "Пример лифта", methods: ["Пример"],
       repeats: events.filter(e => e.author === "tutor").slice(1, 6).map(e => e.ref) });
     return f;
@@ -95,7 +100,7 @@ type Factory = Awaited<ReturnType<typeof boot>>;
 async function run(f: Factory, input = {} as Row, expected = "done") {
   const r = await f.api.call<JobRunInfo>("jobRun", { params: { id: JOB }, body: { input: { source: "local", ...input }, waitMs: 30_000 } });
   assert.equal(r.status, expected, JSON.stringify({ status: r.status, error: r.error, steps: r.steps.map(s => s.note) }));
-  const result = r.result as { metrics: Record<string,number>; pageId?: string; errors: string[]; costs: { total: number };
+  const result = r.result as { metrics: Record<string,number>; pageId?: string; errors: string[]; costs: { total: number; severity: number };
     benchmark: { found: number; missed: number; extra: number; discarded: number };
     remaining: boolean; link: string; window: { title: string; start: number; end: number }; comparison: ReturnType<typeof compare>; record: ReturnType<typeof record> };
   return { r, result, html: result?.pageId ? f.factory.pages.get(result.pageId)!.html : "" };
@@ -114,12 +119,15 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
     assert.equal(result.metrics.findings, 1);
     assert.equal(r.cost, result.costs.total);
     assert.ok(r.steps.some(s => s.kind === "agent"));
-    assert.equal(f.factory.pages.pages().length, 2);
+    assert.equal(f.factory.pages.pages().length, 1);
     assert.equal(f.factory.pages.get(result.pageId!)!.made?.jobRunId, r.id);
-    assert.match(html, /Почему\? &lt;script&gt;/);
-    assert.doesNotMatch(html, /<script>|ФАЛЬШИВАЯ ЦИТАТА|Частичный анализ|HIDDEN/);
-    assert.match(html, /Сначала стоит ответить/);
-    assert.ok(html.indexOf("Почему?") < html.indexOf("Продолжим урок."));
+    const detail = f.factory.learning.get(result.pageId + "-e-" + result.record.episodes[0].id)!.html;
+    assert.doesNotMatch(html, /<blockquote>/);
+    assert.match(detail, /Почему\? &lt;script&gt;/);
+    assert.doesNotMatch(html + detail, /<script>|ФАЛЬШИВАЯ ЦИТАТА|Частичный анализ|HIDDEN/);
+    assert.doesNotMatch(html, /Подробнее|Как прошёл анализ/);
+    assert.match(html, /TITLE-CANARY/);
+    assert.ok(detail.indexOf("Почему?") < detail.indexOf("Продолжим урок."));
     const sub = f.factory.subagents.list()[0];
     assert.deepEqual(sub.extensions, ["subagent"]);
     assert.deepEqual([...sub.tools].sort(), ["check_spend", "check_time"]);
@@ -128,14 +136,15 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
     assert.equal(sub.maxSpend, 5);
     assert.equal(sub.notify, false);
     assert.equal(f.factory.traces.latest(f.factory.agent().conversationId), undefined);
-    assert.equal(modelRequests.length, 2);
+    assert.equal(modelRequests.length, 4);
     for (const request of modelRequests) {
       assert.doesNotMatch(request, /CANARY|kanban_create|\.tsf\/apps/);
       assert.ok(!request.includes(f.factory.config.paths.rootDir));
     }
     const other = await run(f, { filter: false });
-    assert.ok(!other.r.steps.some(s => s.kind === "classify"));
-    assert.equal(f.factory.pages.pages().length, 3);
+    assert.ok(!other.r.steps.some(s => s.key.startsWith("classify-")));
+    assert.equal(other.r.steps.filter(s => s.key.startsWith("severity-")).length, 1);
+    assert.equal(f.factory.pages.pages().length, 2);
     const hist = await run(f, { mode: "history", days: 7 });
     assert.equal(hist.result.comparison.after.episodes, 1);
     assert.equal(hist.result.comparison.after.chats, 1);
@@ -172,7 +181,7 @@ test("zero activity, unreadable directory, no candidates, ordinary mistake and n
     const partial = await run(f, { budget: 0 });
     assert.ok(partial.r.steps.every(s => s.kind === "code"));
     assert.match(partial.html, /Частичный анализ/);
-    assert.match(partial.html, /бюджет/);
+    assert.match(partial.html, /data-learning="run-/);
   } finally { await f.close(); }
 });
 
@@ -191,13 +200,15 @@ test("multiple chats, independent episodes, a side chat, malformed output, fabri
     assert.equal(result.metrics.chats, 2);
     assert.equal(result.metrics.recurring, 1);
     assert.equal(result.metrics.sides, 1);
-    assert.match(html, /Вопрос сбоку/);
+    assert.match(result.record.episodes.map(e => f.factory.learning.get(result.pageId + "-e-" + e.id)!.html).join(""), /Вопрос сбоку/);
     replies = "bad-id";
     const bad = await run(f);
     assert.equal(bad.result.metrics.findings, 0);
-    assert.match(bad.html, /ошибкой полей или доказательств/);
+    assert.equal(bad.result.metrics.rejected, 3);
+    assert.equal(bad.r.steps.filter(s => s.key.startsWith("repair-")).length, 2);
+    assert.doesNotMatch(bad.html, /ошибкой полей|Подробнее/);
     replies = "broken";
-    assert.match((await run(f)).html, /не удалось разобрать/);
+    assert.match((await run(f)).result.errors.join(), /не удалось разобрать/);
   } finally { await f.close(); }
 });
 
@@ -218,7 +229,8 @@ test("labelled synthetic set: unfiltered and threshold sweep, long cycle, reason
       assert.equal(result.metrics.chats, 6);
       assert.equal(result.metrics.correct, 1);
       assert.equal(r.steps.filter(s => s.kind === "subagent").length, pass ? 6 : 0);
-      assert.equal(r.steps.filter(s => s.kind === "classify").length, input.filter === false ? 0 : result.metrics.sections);
+      assert.equal(r.steps.filter(s => s.key.startsWith("classify-")).length, input.filter === false ? 0 : result.metrics.sections);
+      assert.equal(r.steps.filter(s => s.key.startsWith("severity-")).length, result.metrics.problems);
       if (pass) {
         assert.match(html, /Ты понял, когда LearnHarness объяснил по-другому/);
         assert.match(html, /повторных объяснений 5/);
@@ -255,7 +267,7 @@ test("reboot during triage reuses snapshot and completed classifications with th
     assert.equal(done?.status, "done", done?.error);
     assert.equal(done?.cost, 0.25);
     assert.equal(done?.steps.filter(s => s.kind === "classify" && s.status === "done").length, 2);
-    assert.equal(b.factory.pages.pages().length, 2);
+    assert.equal(b.factory.pages.pages().length, 1);
   } finally { await b.close(); }
 });
 
@@ -275,7 +287,7 @@ test("cost returned by classifier exhausts budget, or one signal alone triggers 
     assert.equal(limited.result.metrics.selected, 1);
     assert.equal(limited.result.metrics.investigated, 0);
     assert.equal(limited.result.costs.total, 0.05);
-    assert.match(limited.html, /нет бюджета/);
+    assert.match(limited.result.errors.join(), /бюджет/);
     const ok = await run(f);
     assert.equal(ok.result.metrics.investigated, 1);
     assert.equal(ok.result.metrics.findings, 1);
@@ -362,7 +374,7 @@ test("an agent proposal waits in one ticket across restart and approval continue
     assert.equal(f.factory.jobs.runs(10, JOB).length, 1);
     assert.equal(f.factory.tickets.get(ticket.id)?.status, "done");
     assert.equal(f.factory.tickets.get(ticket.id)?.mergedCommit, undefined);
-    assert.equal(f.factory.pages.pages().length, 2);
+    assert.equal(f.factory.pages.pages().length, 1);
   } finally { await f.close(); }
 });
 
@@ -408,17 +420,15 @@ test("an explicit chat request immediately runs one three-week report without a 
     const page = f.factory.pages.get(result.pageId)!;
     assert.equal(page.folder, LEARNING_FOLDER);
     assert.equal(page.tag, "Из чата");
-    assert.match(page.html, /Удалось ли тебе разобраться/);
+    assert.match(page.html, /Разобрать с агентом/);
     assert.doesNotMatch(page.html, /за 24 часа/);
     const other = await run(f, { period: "3w" });
     assert.equal(page.title, rangeTitle(request.startedAt - 21 * DAY, request.startedAt));
     assert.equal(f.factory.pages.get(other.result.pageId!)!.title, rangeTitle(other.r.startedAt - 21 * DAY, other.r.startedAt));
     assert.notEqual(other.result.pageId, result.pageId);
     assert.equal(f.factory.pages.get(result.pageId)!.title, page.title);
-    const overview = f.factory.pages.get(LEARNING_SUMMARY)!.html;
-    assert.match(overview, /Уроков — 1. Эпизодов — 1/);
-    const example = /data-learning="(learning-friction-\d+)-e-([a-f0-9]{20})"/.exec(overview);
-    assert.ok(example && f.factory.learning.get(example[1])!.html.includes('id="e-' + example[2] + '"'));
+    assert.equal(f.factory.pages.get(LEARNING_SUMMARY), undefined);
+    assert.match(f.factory.learning.get("learning-friction-archive-0")!.html, /Последние отчёты/);
   } finally { await f.close(); }
 });
 
@@ -430,10 +440,14 @@ test("budget continuation reuses the saved lesson and paid decisions, rejects st
   try {
     let calls = 0;
     const ask = f.factory.classifier.ask.bind(f.factory.classifier);
-    f.factory.classifier.ask = async (...args) => { calls++; return { ...await ask(...args), cost: 0.1 }; };
+    f.factory.classifier.ask = async (...args) => {
+      if (args[1].reason) return ask(...args);
+      calls++;
+      return { ...await ask(...args), cost: 0.1 };
+    };
     const part = await run(f, { period: "3w", budget: 0.1 });
     assert.equal(part.result.remaining, true);
-    assert.match(part.html, /Продолжить в Jobs/);
+    assert.match(part.html, /data-learning="run-/);
     assert.equal(calls, 1);
     rmSync(dir, { recursive: true });
     const next = await run(f, { resumeRunId: part.r.id });
@@ -443,7 +457,7 @@ test("budget continuation reuses the saved lesson and paid decisions, rejects st
     assert.deepEqual(next.result.window, part.result.window);
     assert.equal(next.result.remaining, false);
     assert.equal(next.result.metrics.findings, 2);
-    assert.equal(f.factory.pages.pages().length, 2);
+    assert.equal(f.factory.pages.pages().length, 1);
     assert.equal(f.factory.learning.records(0).length, 1);
     await run(f, { resumeRunId: part.r.id }, "failed");
     assert.equal(calls, 2);
@@ -477,8 +491,8 @@ test("disabled Moscow schedule, explicit activation, fixed end, idempotent tick 
     assert.equal(done?.status, "done", done?.error);
     assert.equal(tick().id, run.id);
     assert.equal(done?.cost, 0);
-    assert.equal(f.factory.pages.pages().length, 1);
-    const summary = f.factory.pages.get(LEARNING_SUMMARY)!.html;
+    assert.equal(f.factory.pages.pages().length, 0);
+    const summary = f.factory.learning.get("learning-friction-archive-0")!.html;
     assert.match(summary, /28.02.2026 08:00 — 01.03.2026 08:00/);
     assert.match(summary, /Уроков не было/);
     cron.update(job.id, { enabled: false });
@@ -494,7 +508,7 @@ test("archive keeps earlier reports accessible locally, preserving unrelated pag
     const first = await run(f);
     for (let i = 0; i < 30; i++) await run(f);
     const pages = f.factory.pages;
-    assert.equal(pages.pages().filter(p => p.folder === LEARNING_FOLDER).length, 31);
+    assert.equal(pages.pages().filter(p => p.folder === LEARNING_FOLDER).length, 30);
     assert.equal(pages.get(other.id)?.html, other.html);
     assert.ok(!pages.get(first.result.pageId!));
     const archive = await f.api.call<{html:string}>("learningReport", { params: { id: "learning-friction-archive-30" } });
@@ -549,4 +563,285 @@ test("MacBook offline never falls back to local history, survives a restart and 
     assert.equal(record.window.end, resume.startedAt);
     assert.equal(record.metrics.chats, 1);
   } finally { process.env.PATH = oldPath; await active.close(); }
+});
+
+test("one ticket per report and group, explicit selection and release, durable cancellation and cleanup", async () => {
+  reset();
+  write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")]);
+  let f = await boot(undefined, { jobsDir });
+  try {
+    const { r, result, html } = await run(f, { period: "all" });
+    assert.equal(f.factory.pages.get(result.pageId!)?.title, "Разбор уроков за всё время");
+    assert.equal(f.factory.pages.get(LEARNING_SUMMARY), undefined);
+    assert.doesNotMatch(html, /Сводка за|Сравнение за|<blockquote>/);
+    assert.equal(f.factory.tickets.list().length, 0);
+    const [a,b] = result.record.episodes;
+    const start = (group: string, report = r.id) =>
+      f.api.call<Ticket>("learningDiscuss", { params: { id: String(report) }, body: { group } });
+    const firstGroup = f.factory.learning.owner(r.id,a.id)!;
+    assert.equal(firstGroup.id, f.factory.learning.owner(r.id,b.id)?.id);
+    assert.equal(html.match(/data-discuss disabled/g)?.length, 1);
+    assert.doesNotMatch(f.factory.learning.get(result.pageId + "-e-" + a.id)!.html, /data-discuss disabled/);
+    const action = (id: string, action: string, args: Row = {}) =>
+      f.api.call<Ticket>("learningReply", { params: { id }, body: { action, ...args } });
+    const settled = async (id: string) => {
+      for (let i=0; i<200; i++) {
+        const ticket = f.factory.tickets.get(id)!;
+        if (!ticket.discussion?.request) return ticket;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      throw new Error("No response");
+    };
+    await assert.rejects(start("abcdef"));
+    const [x,y] = await Promise.all([start(firstGroup.id), start(firstGroup.id)]);
+    assert.equal(x.id, y.id);
+    assert.equal(x.status, "discussion");
+    assert.equal(f.factory.tickets.list().length, 1);
+    assert.equal(f.factory.tickets.actionable().length, 0);
+    assert.throws(() => f.factory.tickets.update(x.id, { status: "queue" }));
+    assert.throws(() => f.factory.tickets.askGate(x.id, { question: "OK?", commit: "abcdef123" }));
+    assert.throws(() => f.factory.tickets.create({ title: "fake", status: "discussion" }));
+    const first = await settled(x.id);
+    assert.equal(first.discussion?.messages[0]?.options?.length, 2, JSON.stringify(first.discussion));
+    const turns = f.factory.subagents.list().filter(s => s.name === "Разбор проблемы");
+    assert.equal(turns.length, 1);
+    assert.equal(first.discussion?.episodes?.length, 2);
+    assert.match(turns[0].prompt, /Вторая проблема/);
+    await assert.rejects(action(x.id, "queue"));
+    const other = await run(f);
+    const secondGroup = f.factory.learning.owner(other.r.id,b.id)!;
+    await action(x.id, "ask", { text: "Уточни пример" });
+    assert.equal((await settled(x.id)).discussion?.messages.length, 3);
+    await action(x.id, "select", { turn: 2, option: 1 });
+    assert.equal(f.factory.tickets.actionable().length, 0);
+    replies = "broken";
+    const z = await start(secondGroup.id,other.r.id);
+    assert.notEqual(z.id,x.id);
+    assert.ok((await settled(z.id)).discussion?.error);
+    replies = "normal";
+    await action(z.id, "retry");
+    assert.equal((await settled(z.id)).discussion?.messages.length, 1);
+    assert.equal((await action(z.id, "cancel")).status, "cancelled");
+    await assert.rejects(action(z.id, "queue"));
+    const data = f.data;
+    await f.close();
+    f = await boot(data, { jobsDir });
+    assert.equal(f.factory.tickets.actionable().length, 0);
+    const queued = await action(x.id, "queue");
+    assert.equal(queued.status, "queue");
+    assert.match(queued.description, /Добавить проверку вопроса/);
+    assert.match(queued.description, /как проверить/i);
+    assert.match(queued.description, /Повторить упражнение/);
+    assert.equal(queued.description.match(/Как проверить/g)?.length,2);
+    assert.equal(f.factory.tickets.actionable().length, 1);
+    assert.equal((await start(secondGroup.id,other.r.id)).status, "cancelled");
+    f.factory.tickets.delete(z.id);
+    assert.ok(f.factory.state().deletedEpisodes?.includes(z.episodeKey!));
+    await assert.rejects(start(secondGroup.id,other.r.id));
+    const clear = (reports: number[]) => f.api.call("learningClear", { body: { reports } });
+    await assert.rejects(clear([r.id]));
+    assert.equal(f.factory.pages.pages().length, 2);
+    await clear([r.id, other.r.id]);
+    assert.equal(f.factory.pages.pages().length, 0);
+    assert.equal(f.factory.learning.records(0).length, 0);
+    assert.equal(f.factory.learning.episode(r.id, a.id), undefined);
+    assert.ok(f.factory.tickets.get(x.id));
+    assert.ok(f.factory.jobs.getRun(r.id));
+  } finally { await f.close(); }
+});
+test("delete one report and its archive, preserving the newer report and job history", async () => {
+  reset();
+  write("one", sample);
+  const f = await boot(undefined, { jobsDir });
+  try {
+    const old = await run(f, { period: "all" });
+    const next = await run(f, { period: "all" });
+    const id = old.r.id;
+    const remove = (run: number) => f.api.call("learningDelete", { params: { id: String(id) }, body: { run } });
+    await assert.rejects(remove(next.r.id));
+    assert.ok(f.factory.learning.view(id));
+    assert.deepEqual(await remove(id), { removed: id });
+    assert.equal(f.factory.learning.view(id), undefined);
+    assert.equal(f.factory.learning.episode(id, old.result.record.episodes[0].id), undefined);
+    assert.equal(f.factory.learning.get(old.result.pageId!), undefined);
+    assert.equal(f.factory.pages.get(old.result.pageId!), undefined);
+    assert.ok(f.factory.jobs.getRun(id));
+    assert.equal(f.factory.learning.get(next.result.pageId!)?.html, next.html);
+    assert.equal(f.factory.pages.get(next.result.pageId!)?.html, next.html);
+    assert.ok(f.factory.learning.episode(next.r.id, next.result.record.episodes[0].id));
+    await assert.rejects(remove(id));
+  } finally { await f.close(); }
+});
+
+test("numbered citations bind to nonempty original fields, and one repair preserves valid peers", async () => {
+  reset();
+  const lesson = project({ id: "one", messages: sample }, Date.now());
+  const sections = split(lesson, defaults);
+  const [g] = investigations(lesson, sections, new Map(sections.map(s => [s.id,{ section:s.id, selected:true }])), defaults);
+  const prompt = JSON.parse(investigationPrompt(g));
+  assert.deepEqual(prompt.events.map((e: Presented) => e.ref), [1,2]);
+  const original = { ...finding("ignored",[]), chat: undefined, start:1, evidence:[1,2], clarifications:[1] };
+  const incorrect = checkInvestigation(g,JSON.stringify({ findings:[{ ...original,clarifications:[2] }] }));
+  assert.equal(incorrect.findings.length,0);
+  assert.match(incorrect.disputes[0].reason,/автора/);
+  const repaired = checkRepairs(g,incorrect.disputes,JSON.stringify({
+    repairs:[{...original,n:1,title:"Не изменять описание"}],
+  }));
+  assert.equal(repaired.findings[0].title,original.title);
+  assert.equal(repaired.findings[0].evidence[0].text,lesson.events[0].text);
+  const empty = { ...g.context[0], text:"", ref:"empty", kind:"result" as const };
+  const context = { ...g,context:[empty,...g.context] };
+  const numbered = JSON.parse(investigationPrompt(context)).events;
+  assert.equal(numbered[0].ref,undefined);
+  assert.equal(numbered[1].ref,1);
+  assert.equal(checkInvestigation(g,JSON.stringify({ findings:[{ ...original,start:"1" }] })).findings.length,0);
+  assert.equal(checkInvestigation({ ...g,focus:new Set() },JSON.stringify({findings:[original]})).findings.length,0);
+  assert.equal(checkInvestigation(g,JSON.stringify({findings:[{...original,chat:"other"}]})).rejected.length,1);
+  assert.doesNotMatch(JSON.stringify(prompt), /[a-f0-9]{20}/);
+  const f = await boot(undefined, { jobsDir });
+  try {
+    replies = "repair";
+    write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")]);
+    const { r, result } = await run(f);
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.metrics.raw, 2);
+    assert.equal(result.metrics.repaired, 1);
+    assert.equal(result.metrics.rejected, 0);
+    assert.equal(result.metrics.findings, 2);
+    assert.equal(r.steps.filter(s => s.key.startsWith("repair-")).length, 1);
+    assert.equal(result.metrics.investigated, 1);
+    assert.equal(result.record.episodes[0].start, lesson.events[0].ref);
+  } finally { await f.close(); }
+});
+
+test("budget reserves 20 percent, a deferred correction survives restart and resumes without another investigation", async () => {
+  reset();
+  replies = "repair";
+  write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")]);
+  let f = await boot(undefined, { jobsDir });
+  try {
+    const wait = f.factory.subagents.wait.bind(f.factory.subagents);
+    f.factory.subagents.wait = async (...args) => ({ ...await wait(...args), spend: 0.8 });
+    const first = await run(f,{budget:1,filter:false});
+    assert.equal(first.result.metrics.pendingRepair,1);
+    assert.equal(first.result.metrics.findings,1);
+    assert.equal(first.result.remaining,true);
+    assert.equal(f.factory.subagents.list()[0].maxSpend,0.8);
+    assert.ok(first.r.steps.some(s => s.key.startsWith("group-audit-")));
+    const group = f.factory.learning.view(first.r.id)!.groups[0];
+    const ticket = await f.api.call<Ticket>("learningDiscuss", { params:{ id:String(first.r.id) },body:{ group:group.id } });
+    for(let i=0; i<100 && f.factory.tickets.get(ticket.id)?.discussion?.request; i++)
+      await new Promise(resolve => setTimeout(resolve,20));
+    const data = f.data;
+    await f.close();
+    f = await boot(data,{jobsDir});
+    rmSync(dir,{recursive:true});
+    const second = await run(f,{resumeRunId:first.r.id,budget:1});
+    assert.deepEqual(second.result.errors,[]);
+    assert.equal(second.result.pageId,first.result.pageId);
+    assert.equal(second.result.metrics.repaired,1);
+    assert.equal(second.result.metrics.findings,2);
+    assert.ok(!second.r.steps.some(s => s.key.startsWith("investigate-")));
+    assert.equal(second.r.steps.filter(s => s.key.startsWith("repair-")).length,1);
+    const after = f.factory.learning.owner(first.r.id,group.episodes[0].id)!;
+    assert.equal(after.id,group.id);
+    assert.equal(f.factory.tickets.episode(ticket.episodeKey!)?.id,ticket.id);
+    assert.match(f.factory.learning.get(first.result.pageId+"-g-"+group.id)!.html,/data-current-episode/);
+  } finally { await f.close(); }
+});
+
+test("classification after audit keeps paid grades on continuation and links to a verified primary episode", async () => {
+  reset();
+  replies = "separate";
+  write("first", sample, { title: "CANARY_TITLE" });
+  write("second", sample, { title: "CANARY_TITLE" });
+  const f = await boot(undefined, { jobsDir });
+  try {
+    let calls = 0;
+    const ask = f.factory.classifier.ask.bind(f.factory.classifier);
+    f.factory.classifier.ask = async (...args) => {
+      const result = await ask(...args);
+      if (!args[1].reason) return result;
+      assert.doesNotMatch(JSON.stringify(args[0]), /CANARY_TITLE|first|second/);
+      assert.match(JSON.stringify(args[0]), /Почему/);
+      const answer = result.answers.reason;
+      assert.equal(answer.type, "choice");
+      answer.choice = ++calls === 1 ? "brief" : "blocked";
+      return { ...result, cost: .05 };
+    };
+    const first = await run(f, { budget: .05 });
+    assert.equal(first.result.metrics.problems, 2);
+    assert.ok(first.r.steps.findIndex(s => s.key.startsWith("group-audit-")) >= 0);
+    assert.equal(first.result.costs.severity, .05);
+    assert.equal(first.r.cost, .05);
+    assert.equal(first.result.remaining, true);
+    assert.equal(first.result.metrics.ungraded, 1);
+    assert.match(first.html, /Не оценено/);
+    const old = f.factory.learning.view(first.r.id)!.groups;
+    rmSync(dir, { recursive: true });
+    const next = await run(f, { resumeRunId: first.r.id, budget: .1 });
+    assert.equal(next.result.remaining, false);
+    assert.equal(next.result.metrics.reused, 1);
+    assert.equal(next.result.metrics.graded, 2);
+    assert.equal(next.result.costs.total, .05);
+    assert.equal(calls, 2);
+    assert.ok(!next.r.steps.some(s => s.kind === "agent" || s.kind === "subagent"));
+    const groups = f.factory.learning.view(first.r.id)!.groups;
+    assert.deepEqual(groups.map(g => g.id), [old[1].id,old[0].id]);
+    assert.deepEqual(groups[1].severity, old[0].severity);
+    assert.ok(next.html.indexOf("Критическая") < next.html.indexOf("Низкая"));
+    for (const g of groups) {
+      const target = first.result.pageId + "-e-" + g.episodes[0].id;
+      assert.equal(g.severity!.episode, g.episodes[0].id);
+      assert.ok(next.html.includes('data-learning="' + target + '">Почему такая оценка'));
+      assert.match(f.factory.learning.get(target)!.html, /Почему/);
+    }
+  } finally { await f.close(); }
+});
+
+test("saved-only grading needs an explicit budget, rejects invented evidence and preserves independent groups, page and bindings", async () => {
+  reset();
+  replies = "separate";
+  write("first", sample);
+  write("second", sample);
+  const f = await boot(undefined, { jobsDir });
+  try {
+    let calls = 0;
+    const ask = f.factory.classifier.ask.bind(f.factory.classifier);
+    f.factory.classifier.ask = async (...args) => {
+      const result = await ask(...args);
+      if (!args[1].reason) return result;
+      const { episode, reason } = result.answers;
+      assert.equal(episode.type, "choice");
+      assert.equal(reason.type, "choice");
+      if (++calls === 1) episode.choice = "e999";
+      if (calls === 2) reason.choice = "other";
+      return { ...result, cost: .01 };
+    };
+    const first = await run(f);
+    const reportId = first.r.id;
+    assert.equal(first.result.metrics.insufficient, 1);
+    assert.equal(first.result.metrics.ungraded, 1);
+    assert.match(first.html, /Недостаточно данных/);
+    assert.doesNotMatch(first.html, /Почему такая оценка|e999/);
+    const original = f.factory.learning.view(reportId)!;
+    rmSync(dir, { recursive: true });
+    const request = { mode: "severity", reportId };
+    await run(f, request, "failed");
+    const updated = await run(f, { ...request, budget: .1 });
+    assert.equal(updated.result.pageId, first.result.pageId);
+    assert.equal(updated.result.metrics.reused, 1);
+    assert.equal(updated.result.metrics.graded, 1);
+    assert.equal(updated.r.cost, .01);
+    assert.ok(updated.r.steps.every(s => s.kind === "code" || s.key.startsWith("severity-")));
+    const now = f.factory.learning.view(reportId)!;
+    assert.equal(now.run, original.run);
+    assert.deepEqual(now.groups.map(g => g.binding).sort(), original.groups.map(g => g.binding).sort());
+    assert.match(updated.html, /Почему такая оценка/);
+    const repeated = await run(f, { ...request, budget: .1 });
+    assert.equal(repeated.r.cost, 0);
+    assert.equal(repeated.result.metrics.reused, 2);
+    assert.equal(calls, 3);
+    assert.equal(f.factory.pages.pages().length, 1);
+  } finally { await f.close(); }
 });

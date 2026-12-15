@@ -407,6 +407,8 @@ export interface FactoryState {
   folders: Folder[];
   pages: PageMeta[];
   tickets: TicketMeta[];
+  deletedEpisodes?: string[];
+  learningPeriods?: { id: number; run?: number; legacyMetrics?: Record<string,number>; source: string; start: number; end: number }[];
   deployTarget: DeployTargetStatus;
   cron: CronStatus[];
   /** The newest specialized subagents, newest first. */

@@ -166,6 +166,10 @@ export function ticketsTool(deps: FactoryDeps) {
         }
         if (!args.id) return toolError(`${args.action} needs id.`);
 
+        const current = deps.tickets.get(args.id);
+        if (current?.status === "discussion" || current?.status === "cancelled")
+          return toolError("Только пользователь управляет разбором в самом тикете.");
+
         if (args.action === "complete_research") {
           const ticket = deps.tickets.get(args.id);
           if (!ticket) return toolError(`No ticket "${args.id}".`);

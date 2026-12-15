@@ -4,6 +4,7 @@
 // schedule it in Cron. The agent does the same with jobs_list, jobs_run and jobs_read.
 import { computed, ref, watch } from "vue";
 import { Bot, Braces, Check, CircleAlert, GitFork, LoaderCircle, Play, Square, Tags, Workflow } from "@lucide/vue";
+import LearningDiagnostics from "./LearningDiagnostics.vue";
 import LearningRun from "./LearningRun.vue";
 import { LEARNING_JOB, ago, clip, describeCron, duration, relativeDates, usd, type JobRunInfo, type JobStepKind } from "@tsf/shared";
 import { factory, getJobRun, openLearning, openSettings, openTicket, runJob, stopJobRun, toast, ui } from "../../lib/store";
@@ -14,7 +15,16 @@ const runs = computed(() => {
   const recent = factory.value?.jobRuns ?? [];
   return extra.value && !recent.some(r => r.id === extra.value!.id) ? [extra.value, ...recent] : recent;
 });
-const report = (run: JobRunInfo) => run.result as { pageId?: string; remaining?: boolean } | undefined;
+function report(run: JobRunInfo) {
+  const result = run.result as { pageId?: string; remaining?: boolean; benchmark?: unknown } | undefined;
+  const root = result?.pageId?.match(/^learning-friction-(\d+)$/)?.[1];
+  if (root && !result?.benchmark) {
+    const current = factory.value?.learningPeriods?.find(x => x.id === Number(root));
+    if (!current) return;
+    if (current.run !== run.id) return { ...result, remaining: false };
+  }
+  return result;
+}
 const requests = computed(() => factory.value?.tickets.filter(t => t.learningRunId && t.status === "review") ?? []);
 function showRequest(id: string) {
   ui.settings.open = false;
@@ -116,6 +126,7 @@ const took = (run: { startedAt: number; endedAt?: number }) => duration((run.end
             <td colspan="7" class="steps-cell" style="padding: 0">
               <div v-if="shown.jobId === LEARNING_JOB" style="padding: 12px">
                 <p>{{ shown.error ?? shown.summary }}</p>
+                <LearningDiagnostics :run="shown" />
                 <button v-if="report(shown)?.pageId" class="btn" @click="openLearning(report(shown)!.pageId!)">Открыть отчёт</button>
                 <LearningRun v-if="report(shown)?.remaining" :resume="shown" @started="started" />
               </div>

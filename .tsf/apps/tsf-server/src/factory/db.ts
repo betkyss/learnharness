@@ -236,6 +236,20 @@ const MIGRATIONS = [
      chat_id INTEGER NOT NULL,
      body TEXT NOT NULL
    );`,
+  `ALTER TABLE tickets ADD COLUMN episode_key TEXT;
+   ALTER TABLE tickets ADD COLUMN discussion TEXT;
+   CREATE UNIQUE INDEX episode_ticket ON tickets(episode_key) WHERE episode_key IS NOT NULL;
+   CREATE TABLE deleted_episodes (episode_key TEXT PRIMARY KEY);
+   CREATE TRIGGER remember_episode AFTER DELETE ON tickets WHEN OLD.episode_key IS NOT NULL
+     BEGIN INSERT OR IGNORE INTO deleted_episodes VALUES(OLD.episode_key); END;
+   CREATE TABLE learning_episodes (
+     report INTEGER NOT NULL REFERENCES learning_reports(id) ON DELETE CASCADE,
+     episode TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(report,episode)
+   );`,
+  `CREATE TABLE learning_catalogues (
+    report INTEGER PRIMARY KEY REFERENCES learning_reports(id) ON DELETE CASCADE,
+    view TEXT NOT NULL, legacy_metrics TEXT
+  );`,
 ];
 
 export function openDb(path: string): DatabaseSync {

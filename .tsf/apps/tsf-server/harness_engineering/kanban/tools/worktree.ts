@@ -22,6 +22,7 @@ export function worktreeTool(deps: FactoryDeps) {
       try {
         const ticket = deps.tickets.get(args.ticket_id);
         if (!ticket) return toolError(`No ticket "${args.ticket_id}".`);
+        if (ticket.status === "discussion" || ticket.status === "cancelled") return toolError("Разбор не передан в работу.");
         const root = deps.config.paths.rootDir;
         if (ticket.gateKind === "command" && (ticket.gateStatus === "pending" || ticket.gateStatus === "running") &&
             (args.action === "cleanup" || args.action === "create")) {

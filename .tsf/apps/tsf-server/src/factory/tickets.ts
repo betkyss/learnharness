@@ -11,6 +11,8 @@ import {
   UPSTREAM_TICKET_PREFIX,
   formatGateAnswers,
   formatGateQuestions,
+  discussionOnly,
+  type EpisodeDiscussion,
   isActionableTicket,
   isTicketPriority,
   isTicketStatus,
@@ -57,6 +59,8 @@ interface TicketRow {
   branch: string | null;
   gate: string | null;
   learning_run_id: number | null;
+  episode_key: string | null;
+  discussion: string | null;
   local_commit: string | null;
   merged_commit: string | null;
   deployed_commit: string | null;
@@ -69,6 +73,7 @@ const SHORT_ID = () => randomBytes(4).toString("hex");
 const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
 
 function assertEditable(ticket: Ticket) {
+  if (discussionOnly(ticket.status)) throw new TicketError("Изменить статус разбора можно только в самом обсуждении.");
   if (ticket.learningRunId) throw new TicketError("Решение по анализу принимается в самом тикете.");
   if (ticket.gateKind === "command" && (ticket.gateStatus === "pending" || ticket.gateStatus === "running")) {
     throw new TicketError("Сначала отклоните запрос команды или дождитесь её завершения.");
@@ -105,6 +110,7 @@ function toTicket(row: TicketRow): Ticket {
     proofCount: proofs.length,
     ...(row.worktree ? { worktree: row.worktree } : {}),
     ...(row.branch ? { branch: row.branch } : {}),
+    ...(row.episode_key ? { episodeKey: row.episode_key, discussion: parseJson<EpisodeDiscussion | undefined>(row.discussion, undefined) } : {}),
     ...(row.learning_run_id ? { learningRunId: row.learning_run_id } : {}),
     ...(gate ? { gate, gateStatus: gate.status, gateKind: gate.kind ?? "approval" } : {}),
     ...(localCommit ? { localCommit, localCommitStatus: localCommit.status } : {}),
@@ -127,6 +133,7 @@ function toMeta(t: Ticket): TicketMeta {
     planTotal: t.planTotal,
     proofCount: t.proofCount,
     ...(t.branch ? { branch: t.branch } : {}),
+    ...(t.episodeKey ? { episodeKey: t.episodeKey } : {}),
     ...(t.learningRunId ? { learningRunId: t.learningRunId } : {}),
     ...(t.gateStatus ? { gateStatus: t.gateStatus } : {}),
     ...(t.gateKind ? { gateKind: t.gateKind } : {}),
@@ -343,10 +350,44 @@ export class TicketStore {
     return this.insert(input);
   }
 
-  private insert(input: CreateTicketInput, learningRunId?: number): Ticket {
+  deletedEpisodes() {
+    return this.db.prepare("SELECT episode_key FROM deleted_episodes").all().map(row => String(row.episode_key));
+  }
+
+  episode(key: string) {
+    const row = this.db.prepare("SELECT id FROM tickets WHERE episode_key = ?").get(key);
+    return row ? this.get(String(row.id)) : undefined;
+  }
+
+  startDiscussion(key: string, title: string, description: string, discussion: EpisodeDiscussion) {
+    if (this.db.prepare("SELECT 1 FROM deleted_episodes WHERE episode_key = ?").get(key))
+      throw new TicketError("Тикет удалён.");
+    return this.insert({ title, description, id: "episode-" + key.replace(":", "-"), status: "discussion" },
+      undefined, { key, discussion });
+  }
+
+  saveDiscussion(ticket: Ticket, status: "discussion" | "queue" | "cancelled" = "discussion") {
+    const d = ticket.discussion;
+    if (!d || ticket.status !== "discussion" || (status === "queue" && (!d.selected || d.request)))
+      throw new TicketError("Сначала выбери решение в открытом обсуждении.");
+    const selected = d.selected;
+    const description = status === "queue" && selected ? [
+      ticket.description,
+      ...[selected, ...(selected.additional ?? [])].flatMap((fix, i) => [
+        "Изменение " + (i + 1), fix.change, "Ожидаемое поведение", fix.expected, "Как проверить", fix.check,
+      ]), "Плюсы и риски", selected.tradeoffs,
+    ].join("\n\n") : ticket.description;
+    const result = this.db.prepare("UPDATE tickets SET status=?, description=?, discussion=?, updated_at=? WHERE id=? AND status='discussion'")
+      .run(status, description, JSON.stringify(d), Date.now(), ticket.id);
+    if (!result.changes) throw new TicketError("Обсуждение уже завершено.");
+    return this.changed(ticket.id);
+  }
+
+  private insert(input: CreateTicketInput, learningRunId?: number, link?: { key: string; discussion: EpisodeDiscussion }): Ticket {
     const title = input.title?.trim();
     if (!title) throw new TicketError("A ticket needs a title.");
     const status = input.status ?? "queue";
+    if (discussionOnly(status) && !link) throw new TicketError("Разбор создаётся из отчёта.");
     if (!isTicketStatus(status)) throw new TicketError(`status must be one of: ${TICKET_STATUSES.join(", ")}.`);
     const priority = input.priority ?? "normal";
     if (!isTicketPriority(priority)) throw new TicketError(`priority must be one of: ${TICKET_PRIORITIES.join(", ")}.`);
@@ -367,17 +408,18 @@ export class TicketStore {
     const { n } = this.db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = ?").get(status) as { n: number };
     this.db
       .prepare(
-        `INSERT INTO tickets (id, title, description, status, priority, position, plan, notes, proofs, created_at, updated_at, learning_run_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?)`,
+        `INSERT INTO tickets (id, title, description, status, priority, position, plan, notes, proofs, created_at, updated_at, learning_run_id, episode_key, discussion)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?, ?, ?)`,
       )
-      .run(id, title.slice(0, 120), (input.description ?? "").trim().slice(0, 40_000), status, priority, n, JSON.stringify(plan), now, now, learningRunId ?? null);
+      .run(id, title.slice(0, 120), (input.description ?? "").trim().slice(0, 40_000), status, priority, n, JSON.stringify(plan), now, now, learningRunId ?? null, link?.key ?? null, link ? JSON.stringify(link.discussion) : null);
     return this.changed(id);
   }
 
   update(id: string, patch: UpdateTicketInput): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
-    if (cur.learningRunId) assertEditable(cur);
+    if (cur.learningRunId || discussionOnly(cur.status)) assertEditable(cur);
+    if (patch.status && discussionOnly(patch.status)) throw new TicketError("Разбор создаётся из отчёта.");
     const title = patch.title !== undefined ? patch.title.trim().slice(0, 120) : cur.title;
     if (!title) throw new TicketError("A ticket needs a title.");
     const description = patch.description !== undefined ? patch.description.slice(0, 40_000) : cur.description;
@@ -668,7 +710,7 @@ export class TicketStore {
   delete(id: string): void {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
-    if (!cur.learningRunId || cur.status !== "done") assertEditable(cur);
+    if (!discussionOnly(cur.status) && (!cur.learningRunId || cur.status !== "done")) assertEditable(cur);
     this.db.prepare("DELETE FROM tickets WHERE id = ?").run(id);
     this.bus.emit({ type: "ticket.deleted", id });
     this.bus.changed();

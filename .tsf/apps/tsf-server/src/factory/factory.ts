@@ -1,3 +1,4 @@
+import { recoverDiscussions } from "../learning-friction/discussion.ts";
 import { LearningStore } from "../learning-friction/store.ts";
 import { LEARNING_JOB } from "@tsf/shared";
 // openFactory: everything the server runs, opened in order. Settings, tsf.sqlite (pages, cron runs, traces, subagents,
@@ -243,10 +244,7 @@ export async function openFactory(
   durable.harness.resume();
   commands.recover();
   jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
-  if (options.cron !== false && settings.get().cron.some(c => c.enabled && c.job === LEARNING_JOB)) {
-    try { learning.refresh(); }
-    catch (error) { log.warn("learning.summary_failed", { error: String(error) }); }
-  }
+  recoverDiscussions(deps);
   jobs.resume();
   jobs.watch();
 
@@ -342,6 +340,8 @@ export async function openFactory(
       extensions: a.extensions(s),
       ...pages.tree(),
       tickets: tickets.list(),
+      deletedEpisodes: tickets.deletedEpisodes(),
+      learningPeriods: learning.periods(),
       deployTarget: deploy.status(),
       cron: cron.list(),
       subagents: subagents.list(),

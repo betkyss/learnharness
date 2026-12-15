@@ -5,11 +5,17 @@ import type { JobContext } from "#jobs";
 import { JobStopped } from "../factory/jobs.ts";
 import type { PageStore } from "../factory/pages.ts";
 import { DAY, JOB, VERSION } from "./config.ts";
-import { compare, type RecordSummary } from "./periods.ts";
-import { renderIndex, renderSummary, type ReportItem } from "./report.ts";
+import { type RecordSummary } from "./periods.ts";
+import { details, type EpisodeDetail } from "./cards.ts";
+import { bind, groupKey, type Catalogue } from "./catalogue.ts";
+import { hash, type Snapshot } from "./history.ts";
+import { type Finding, summarize } from "./analysis.ts";
+import type { ReportData } from "./run.ts";
+import { TicketError } from "../factory/tickets.ts";
+import { prepare, renderView, renderEpisode, renderIndex, type ReportItem } from "./report.ts";
 
 const keep = 30;
-const summaryTitle = "Сводка за 7 и 30 дней";
+const allTitle = "Разбор уроков за всё время";
 const reportId = (id: number) => "learning-friction-" + id;
 
 export class LearningStore {
@@ -56,7 +62,7 @@ export class LearningStore {
       WHERE r.run_id = ? AND r.remaining AND j.status = 'done'`).get(id);
     if (!report) throw new Error("Запуск уже завершён или продолжен. Открой последний частичный отчёт.");
     const active = this.db.prepare(`SELECT id FROM job_runs WHERE job_id = ? AND status = 'running'
-      AND id < ? AND json_extract(input, '$.resumeRunId') = ?`).get(JOB, run, id);
+      AND id < ? AND (json_extract(input, '$.resumeRunId') = ? OR json_extract(input, '$.reportId') = ?)`).get(JOB, run, id, report.id);
     if (active) throw new Error("Уже продолжаю в запуске №" + active.id);
     return { previous: id, root: Number(report.id), trigger: report.trigger as JobTrigger };
   }
@@ -72,13 +78,207 @@ export class LearningStore {
       FROM learning_reports ORDER BY end DESC, id DESC LIMIT ? OFFSET ?`).all(keep + 1, offset) as unknown as ReportItem[];
   }
 
+  allTime(root: number) {
+    return this.db.prepare("SELECT title FROM learning_reports WHERE id=?").get(root)?.title === allTitle;
+  }
+
+  periods() {
+    return this.db.prepare("SELECT r.id, r.source, r.run_id, c.legacy_metrics, json_extract(r.record,'$.start') AS start, r.end FROM learning_reports r LEFT JOIN learning_catalogues c ON c.report=r.id").all()
+      .map(row => ({ id: Number(row.id), run: Number(row.run_id),
+        legacyMetrics: row.legacy_metrics ? JSON.parse(String(row.legacy_metrics)) as Record<string,number> : undefined, source: String(row.source), start: Number(row.start), end: Number(row.end) }));
+  }
+
+  episode(report: number, episode: string): EpisodeDetail | undefined {
+    const row = this.db.prepare("SELECT detail FROM learning_episodes WHERE report=? AND episode=?").get(report, episode);
+    if (row) return JSON.parse(String(row.detail));
+  }
+
+  view(root: number): Catalogue | undefined {
+    const row = this.db.prepare("SELECT view FROM learning_catalogues WHERE report=?").get(root);
+    if (row) return JSON.parse(String(row.view));
+  }
+
+  savedReport(root: number, job: number) {
+    const row = this.db.prepare("SELECT record,run_id FROM learning_reports WHERE id=? AND html IS NOT NULL").get(root);
+    const view = this.view(root);
+    if (!row || !view || row.run_id !== view.run) throw new Error("Нет сохранённого отчёта с группами.");
+    const other = this.db.prepare(`SELECT id FROM job_runs WHERE job_id=? AND status='running' AND id < ? AND
+      (json_extract(input,'$.reportId')=? OR json_extract(input,'$.resumeRunId')=?)`).get(JOB, job, root, view.run!);
+    if (other) throw new Error("Этот отчёт уже обновляется.");
+    return { view, record: JSON.parse(String(row.record)) as RecordSummary };
+  }
+
+  saveSeverity(graded: Catalogue) {
+    const current = this.view(graded.root!);
+    if (!current || current.run !== graded.run) throw new Error("Отчёт изменился во время оценки.");
+    // A ticket may have been linked or unlinked while the classifier was running.
+    const byId = new Map(current.groups.map(g => [g.id, g]));
+    current.groups = graded.groups.map(g => ({ ...byId.get(g.id)!, severity: g.severity }));
+    this.refresh(current);
+  }
+
+  owner(root: number, episode: string) {
+    return this.view(root)?.groups.find(g => g.episodes.some(e => e.id === episode));
+  }
+
+  prepare(data: ReportData) {
+    const prefix = groupKey(data.root!, "");
+    const keys = this.db.prepare(`SELECT episode_key FROM tickets WHERE episode_key LIKE ?
+      UNION SELECT episode_key FROM deleted_episodes WHERE episode_key LIKE ?`).all(prefix+"%", prefix+"%");
+    return prepare(data, this.view(data.root!), new Set(keys.map(r => String(r.episode_key).slice(prefix.length))));
+  }
+
+  bind(root: number, run: number, group: string, choice: string) {
+    const view = this.view(root);
+    if (!view || view.run !== run) throw new TicketError("Открой обновлённый отчёт.");
+    if (choice !== "new" && !this.db.prepare("SELECT 1 FROM tickets WHERE episode_key=?").get(groupKey(root,choice)))
+      throw new TicketError("Тикет удалён.");
+    try { bind(view, group, choice); }
+    catch { throw new TicketError("Связь уже изменилась. Открой обновлённый отчёт."); }
+    this.refresh(view);
+    return { ok: true };
+  }
+
+  private refresh(view: Catalogue, legacy?: Record<string,number>, episodes?: ReturnType<typeof details>) {
+    const root = view.root!, page = this.pages.get(reportId(root));
+    const html = renderView(view);
+    const full = html.includes("Открыть все эпизоды") ? renderView(view, Infinity) : html;
+    if (page && (page.made?.jobRunId !== view.run || page.by !== "agent" || page.folder !== LEARNING_FOLDER))
+      throw new TicketError("Страница отчёта изменилась.");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const updated = this.db.prepare("UPDATE learning_reports SET html=? WHERE id=? AND run_id=?").run(full,root,view.run!);
+      if (!updated.changes) throw new TicketError("Запуск уже изменился.");
+      this.db.prepare(`INSERT INTO learning_catalogues(report,view,legacy_metrics) VALUES(?,?,?)
+        ON CONFLICT(report) DO UPDATE SET view=excluded.view`).run(root, JSON.stringify(view), legacy ? JSON.stringify(legacy) : null);
+      if (episodes) {
+        const save = this.db.prepare("UPDATE learning_episodes SET detail=? WHERE report=? AND episode=?");
+        for (const e of episodes) {
+          if (!save.run(JSON.stringify(e.detail),root,e.id).changes) throw new TicketError("Нет исходного эпизода.");
+        }
+      }
+      if (page) this.pages.update(page.id, { html }, "agent");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // Rebuild the old presentation entirely from persisted steps. Never run a
+  // model, edit the original result, or infer membership from similar titles.
+  upgrade(root: number, run: number, preview: boolean) {
+    const row = this.db.prepare(`SELECT j.result,r.record FROM learning_reports r JOIN job_runs j ON j.id=r.run_id
+      WHERE r.id=? AND r.run_id=? AND j.job_id=? AND j.status='done' AND r.remaining=0`).get(root,run,JOB);
+    if (!row || this.view(root)) throw new TicketError("Нет подходящего старого отчёта.");
+    if (this.db.prepare("SELECT 1 FROM tickets WHERE json_extract(discussion,'$.report')=?").get(root))
+      throw new TicketError("У отчёта есть обсуждения отдельных эпизодов.");
+    const result = JSON.parse(String(row.result));
+    const record = JSON.parse(String(row.record)) as RecordSummary;
+    const snapshot = this.previous<Snapshot>(run,"collect")!;
+    const steps = this.db.prepare(`SELECT key,value FROM job_steps WHERE run_id=? AND status='done'
+      AND (key LIKE 'verify-%' OR key LIKE 'aggregate-synthesis-%') ORDER BY started_at,key`).all(run);
+    const checked: Finding[] = [];
+    let rejected = 0;
+    for (const s of steps.filter(s => String(s.key).startsWith("verify-"))) {
+      const v = JSON.parse(String(s.value));
+      if (!v.issues.every((x:string) => x.includes("отклонена находка"))) throw new TicketError("Не все части были проверены.");
+      rejected += v.issues.length;
+      checked.push(...v.findings);
+    }
+    const selected = record.episodes.map(e => checked.find(f => f.id === e.id &&
+      JSON.stringify(f.evidence.map(q => q.ref)) === JSON.stringify(e.refs)));
+    if (!selected.every((f): f is Finding => !!f)) throw new TicketError("Не совпадают доказательства.");
+    const groups: ReportData["groups"] = [];
+    const issues: string[] = [];
+    let offset = 0;
+    for (const step of steps.filter(s => String(s.key).startsWith("aggregate-"))) {
+      const text = JSON.parse(String(step.value)).text;
+      const n = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"")).groups
+        .reduce((n:number,p:{ids:string[]}) => n+p.ids.length,0);
+      const slice = selected.slice(offset,offset+n);
+      if (step.key !== "aggregate-synthesis-" + hash(slice.map(f => f.id))) throw new TicketError("Изменился состав группы.");
+      groups.push(...summarize(slice,text,issues).groups);
+      offset += n;
+    }
+    if (issues.length || !offset || offset !== selected.length || groups.length !== result.metrics.problems ||
+      new Set(selected.map(f => f.id)).size !== offset) throw new TicketError("Не удалось восстановить все группы.");
+    const data: ReportData = { ...result, root, run, cfg: record.cfg, snapshot, groups, preliminary: true, benchmark: false };
+    const view = prepare(data);
+    const metrics = { raw: checked.length+rejected, repaired: 0, rejected, duplicates: checked.length-offset,
+      investigated: result.metrics.selected, unprocessed: 0, skippedFields: snapshot.errors.filter(e => e.includes("поле с возможным секретом")).length };
+    const html = renderView(view);
+    const invalid = selected.some(f => !html.includes("id=\"e-"+f.id+"\"") || !this.episode(root,f.id));
+    if (invalid) throw new TicketError("На странице нет всех эпизодов.");
+    if (!preview) this.refresh(view,metrics,details(data));
+    return { preview, groups: groups.length, episodes: offset, ...metrics, length: html.length };
+  }
+
+  removeReport(id: number, run: number) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const page = this.pages.get(reportId(id));
+      if (page && (page.made?.jobRunId !== run || page.folder !== LEARNING_FOLDER || page.by !== "agent"))
+        throw new Error("Страница отчёта изменилась.");
+      if (this.db.prepare("SELECT 1 FROM job_runs WHERE job_id=? AND status='running'").get(JOB))
+        throw new Error("Анализ ещё идёт.");
+      if (this.db.prepare("SELECT 1 FROM tickets WHERE json_extract(discussion,'$.report')=? OR episode_key LIKE ?").get(id, groupKey(id,"")+"%"))
+        throw new Error("У отчёта есть связанные тикеты.");
+      // The report owns its catalogue and episode details via ON DELETE CASCADE.
+      const deleted = this.db.prepare("DELETE FROM learning_reports WHERE id=? AND run_id=?").run(id, run);
+      if (!deleted.changes) throw new Error("Отчёт не найден или уже изменился.");
+      if (page) this.pages.delete(page.id);
+      this.db.exec("COMMIT");
+      return { removed: id };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  clear(expected: number[]) {
+    const reports = this.db.prepare("SELECT id,run_id FROM learning_reports ORDER BY id").all();
+    if (JSON.stringify(reports.map(r => r.id)) !== JSON.stringify(expected) ||
+        this.db.prepare("SELECT 1 FROM job_runs WHERE job_id=? AND status='running'").get(JOB))
+      throw new Error("Список отчётов изменился или анализ ещё идёт.");
+    const pages = reports.map(r => this.pages.get(reportId(Number(r.id))));
+    if (pages.some((p, i) => p && p.made?.jobRunId !== reports[i].run_id))
+      throw new Error("Обнаружена посторонняя страница.");
+    const summary = this.pages.get(LEARNING_SUMMARY);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec("DELETE FROM learning_catalogues; DELETE FROM learning_episodes; DELETE FROM learning_reports");
+      for (const p of pages) if (p) this.pages.delete(p.id);
+      if (summary?.folder === LEARNING_FOLDER && summary.html.includes("data-learning-summary")) this.pages.delete(summary.id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return { removed: reports.length };
+  }
+
   get(id: string) {
+    const focus = /^learning-friction-(\d+)-g-([a-f0-9]{20})$/.exec(id);
+    if (focus) {
+      const view = this.view(Number(focus[1]));
+      const g = view && (view.groups.find(p => p.id === focus[2] || p.binding === focus[2]) ??
+        view.groups.find(p => p.history.includes(focus[2])));
+      if (view && g) return { id, title: g.title, html: renderView(view, Infinity, g.id) };
+      return;
+    }
+    const target = /^learning-friction-(\d+)-e-([a-f0-9]{20})$/.exec(id);
+    if (target) {
+      const root = Number(target[1]), detail = this.episode(root, target[2]);
+      if (detail) return { id, title: "Контекст и цитаты", html: renderEpisode(root, target[2], detail, this.owner(root, target[2])) };
+      return;
+    }
     const archive = /^learning-friction-archive-(\d+)$/.exec(id);
     if (archive) {
       const offset = Number(archive[1]);
       if (!Number.isSafeInteger(offset)) return;
       const items = this.items(offset);
-      return { id, title: "Архив отчётов", html: renderIndex(items.slice(0, keep), offset, items.length > keep) };
+      return { id, title: "Архив отчётов", html: this.missed() + renderIndex(items.slice(0, keep), offset, items.length > keep) };
     }
     const match = /^learning-friction-(\d+)$/.exec(id);
     if (!match) return;
@@ -86,9 +286,7 @@ export class LearningStore {
     if (r?.html) return { id, title: String(r.title), html: String(r.html) };
   }
 
-  // Called on startup as well so a missed 08:00 tick is visible even before the next report.
-  refresh(now = Date.now()) {
-    const items = this.items(0);
+  private missed(now = Date.now()) {
     const missed: string[] = [];
     const today = Math.floor((now - 5 * 3600000) / DAY) * DAY + 5 * 3600000; // 08:00 MSK
     const fired = this.db.prepare("SELECT 1 FROM cron_runs WHERE job_id = ? AND scheduled_for = ? AND status = 'sent'");
@@ -96,20 +294,13 @@ export class LearningStore {
       for (let at = today; at > Number(schedule.since) && at > now - 30 * DAY; at -= DAY)
         if (!fired.get(schedule.id, at)) missed.push(rangeTitle(at - DAY, at));
     }
-    if (!items.length && !missed.length) return;
-    const records = this.records(now - 60 * DAY);
-    const html = renderSummary([7, 30].map(days => compare(records, now, days)), missed,
-      renderIndex(items.slice(0, keep), 0, items.length > keep));
-    const pages = this.pages;
-    if (!pages.folder(LEARNING_FOLDER)) pages.createFolder({ id: LEARNING_FOLDER, title: "Отчёты LearnHarness" }, "agent");
-    const page = pages.get(LEARNING_SUMMARY);
-    if (!page) pages.create({ id: LEARNING_SUMMARY, title: summaryTitle, folder: LEARNING_FOLDER, html }, "agent");
-    else if (page.folder !== LEARNING_FOLDER || !page.html.includes('data-learning-summary')) throw new Error("Название страницы сводки уже занято.");
-    else pages.update(LEARNING_SUMMARY, { html, position: 0 }, "agent");
+    return missed.length ? `<details><summary>Пропущено запусков — ${missed.length}</summary>${missed.join("<br>")}</details>` : "";
   }
 
   publish(input: {
     root: number; run: number; entry?: number; trigger: JobTrigger; window: LearningWindow;
+    view: Catalogue;
+    episodes: { id: string; detail: EpisodeDetail }[]; allTime: boolean;
     record: RecordSummary; remaining: boolean; html?: string; full?: string; headline: string;
   }) {
     const { root, run, entry, trigger, window, record, remaining, html, full, headline } = input;
@@ -119,9 +310,20 @@ export class LearningStore {
     const existing = pages.get(id);
     if (existing && (!previous || existing.made?.jobRunId !== previous.run_id))
       throw new Error("Идентификатор отчёта занят другой страницей.");
-    this.db.prepare(`INSERT INTO learning_reports VALUES (?,?,?,?,?,?,?,?,?)
+    const title = input.allTime ? allTitle : window.title;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`INSERT INTO learning_reports VALUES (?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET run_id=excluded.run_id, html=excluded.html, record=excluded.record, remaining=excluded.remaining`)
-      .run(root, run, window.title, window.source, trigger, window.end, full ?? html ?? null, JSON.stringify(record), Number(remaining));
+      .run(root, run, title, window.source, trigger, window.end, full ?? html ?? null, JSON.stringify(record), Number(remaining));
+      this.db.prepare("INSERT OR REPLACE INTO learning_catalogues(report,view) VALUES (?,?)").run(root, JSON.stringify(input.view));
+      const save = this.db.prepare("INSERT OR REPLACE INTO learning_episodes VALUES (?,?,?)");
+      for (const e of input.episodes) save.run(root, e.id, JSON.stringify(e.detail));
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
     // Archive only pages owned by this job, after the complete body has been saved.
     const archived = this.db.prepare(`SELECT r.id, r.run_id FROM learning_reports r
       WHERE r.html IS NOT NULL AND r.id NOT IN (SELECT id FROM learning_reports WHERE html IS NOT NULL ORDER BY id DESC LIMIT ?)
@@ -131,14 +333,14 @@ export class LearningStore {
       const page = pages.get(key);
       if (page && page.folder === LEARNING_FOLDER && page.by === "agent" && page.made?.jobRunId === old.run_id) pages.delete(key);
     }
-    this.refresh();
-    if (!html) return LEARNING_SUMMARY;
+    if (!html) return "learning-friction-archive-0";
+    if (!pages.folder(LEARNING_FOLDER)) pages.createFolder({ id: LEARNING_FOLDER, title: "Отчёты LearnHarness" }, "agent");
     const fields = { html, headline, tag: { agent: "Из чата", user: "Вручную", cron: "По расписанию" }[trigger],
       origin: { runId: entry ?? 0, jobRunId: run } };
     if (existing && pages.get(id)) pages.update(id, fields, "agent");
     else if (!archived.some(r => r.id === root) && pages.pages().length < 200) {
-      pages.create({ id, title: window.title, folder: LEARNING_FOLDER, ...fields }, "agent");
-      pages.update(id, { position: 1 }, "agent");
+      pages.create({ id, title, folder: LEARNING_FOLDER, ...fields }, "agent");
+      pages.update(id, { position: 0 }, "agent");
     }
     return id;
   }

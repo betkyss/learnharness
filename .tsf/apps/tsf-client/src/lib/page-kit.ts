@@ -231,6 +231,49 @@ function kitRuntime(pageId: string) {
       paint(box, ratings[text] ?? 0);
     });
   addEventListener("message", (event) => {
+    if (event.source === parent && event.data?.tsf === "facts") {
+      const { episode, facts } = event.data;
+      if (!/^[a-f0-9]{20}$/.test(episode)) return;
+      const slot = document.querySelector<HTMLElement>(`[data-facts="${episode}"]`);
+      if (!slot) return;
+      slot.replaceChildren();
+      if (!facts) {
+        slot.textContent = "Не удалось загрузить эпизод. Открой его ещё раз.";
+        delete slot.dataset.loaded;
+        return;
+      }
+      const labels = { facts: "Что произошло", tutor: "LearnHarness", learner: "Твоя реакция", ending: "Чем закончилось", helped: "Что помогло" };
+      for (const [k,label] of Object.entries(labels)) {
+        const value = facts[k];
+        if (!value || value === "Недостаточно данных") continue;
+        const line = document.createElement("p"), strong = document.createElement("b");
+        strong.textContent = label;
+        line.append(strong, " ", value);
+        slot.append(line);
+      }
+      return;
+    }
+    if (event.source === parent && event.data?.tsf === "episode-states") {
+      document.querySelectorAll<HTMLElement>("[data-discussion]").forEach(node => {
+        const status = event.data.states[node.dataset.discussion!];
+        node.querySelectorAll<HTMLButtonElement>("[data-past]").forEach(b => {
+          if (event.data.states[b.dataset.past!] === "Тикет удалён") {
+            b.textContent = "Тикет удалён";
+            const bind = b.parentElement?.querySelector<HTMLButtonElement>("[data-bind]");
+            if (bind) bind.disabled = true;
+            b.disabled = true;
+          }
+        });
+        const action = node.querySelector<HTMLButtonElement>("[data-discuss]");
+        if (!action) return;
+        action.dataset.open = status ? "1" : "";
+        node.querySelector<HTMLElement>("[data-status]")!.textContent = status ?? "";
+        action.hidden = action.disabled = status === "Тикет удалён";
+        action.textContent = status ? "Открыть тикет" : "Разобрать с агентом";
+        action.title = status ? "" : "Создать тикет и запросить платный ответ агента";
+      });
+      return;
+    }
     const payload = event.data as { tsf?: string; ratings?: Record<string, number> };
     if (event.source !== parent || payload?.tsf !== "ratings" || !payload.ratings) return;
     ratings = { ...payload.ratings };
@@ -248,6 +291,16 @@ function kitRuntime(pageId: string) {
     );
   });
   document.addEventListener("click", (event) => {
+    const action = (event.target as Element).closest<HTMLElement>("[data-discuss],[data-bind],[data-past]");
+    if (action && event.isTrusted && pageId.startsWith("learning-friction-")) {
+      const group = action.closest<HTMLElement>("[data-group]");
+      if (!group) return;
+      const op = action.dataset.bind ? "bind" : action.dataset.past ? "past" : action.dataset.open ? "open" : "discuss";
+      const choice = action.dataset.bind ?? (action.dataset.past ?? group.dataset.discussion)?.split(":").at(-1);
+      const run = group.closest<HTMLElement>("[data-run]")?.dataset.run;
+      parent.postMessage({ tsf: "group", text: [op,group.dataset.group,choice,run].join("/") }, "*");
+      return;
+    }
     const report = (event.target as Element).closest("[data-learning]");
     if (report && event.isTrusted && pageId.startsWith("learning-friction-")) {
       parent.postMessage({ tsf: "learning", text: report.getAttribute("data-learning") }, "*");
@@ -272,6 +325,40 @@ function kitRuntime(pageId: string) {
   drawTimes();
   drawRatings();
   setInterval(drawTimes, 30_000);
+  if (pageId.startsWith("learning-friction-")) {
+    const groups = document.querySelectorAll<HTMLElement>(".friction .problem");
+    const count = (n: number) => n % 100 >= 11 && n % 100 <= 14 ? "эпизодов" :
+      n % 10 === 1 ? "эпизод" : [2,3,4].includes(n % 10) ? "эпизода" : "эпизодов";
+    function filter(group: HTMLElement, expand = false) {
+      const key = document.querySelector<HTMLInputElement>('input[name="outcome"]:checked')?.value ?? "all";
+      const entries = [...group.querySelectorAll<HTMLElement>(".episode")];
+      const hits = entries.filter(e => key === "all" || e.dataset.outcome === key);
+      group.closest<HTMLElement>(".card")!.hidden = hits.length === 0;
+      const visible = expand ? entries : hits;
+      for (const entry of entries) entry.hidden = !visible.includes(entry);
+      const titles = [...new Set(visible.map(e => e.querySelector(".lesson")!.textContent))];
+      group.querySelector("[data-lessons]")!.textContent = (titles[0] ?? "") + (titles.length > 1 ? " и ещё " + (titles.length-1) : "");
+      const n = entries.length;
+      group.querySelector("[data-count]")!.textContent = (hits.length === n ? "" : hits.length + " из ") + n + " " + count(n);
+      const more = group.querySelector<HTMLButtonElement>("[data-extra]")!;
+      more.hidden = hits.length === n || expand;
+      more.textContent = "Показать ещё " + (n - hits.length);
+    }
+    document.querySelectorAll('input[name="outcome"]').forEach(input =>
+      input.addEventListener("change", () => groups.forEach(g => filter(g))));
+    groups.forEach(g => {
+      g.querySelector("[data-extra]")?.addEventListener("click", () => filter(g, true));
+      g.querySelectorAll<HTMLElement>("[data-facts]").forEach(slot => {
+        const detail = slot.closest("details")!;
+        detail.addEventListener("toggle", () => {
+          if (!detail.open || slot.dataset.loaded) return;
+          slot.dataset.loaded = "1";
+          slot.textContent = "Загружаю эпизод…";
+          parent.postMessage({ tsf: "facts", text: slot.dataset.facts }, "*");
+        });
+      });
+    });
+  }
   const current = document.querySelector<HTMLElement>("[data-current-episode]");
   if (current && pageId.startsWith("learning-friction-")) {
     current.querySelector("details.evidence")?.setAttribute("open", "");

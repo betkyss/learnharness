@@ -22,6 +22,7 @@ import {
   type WireEntry,
 } from "@tsf/shared";
 import { toQuestions } from "../../harness_engineering/classifier/tools/ask-classifier-model.ts";
+import { discuss, reply } from "../learning-friction/discussion.ts";
 import type { Factory } from "../factory/factory.ts";
 import type { ThemeInput } from "../factory/themes.ts";
 import { IMAGE_FILE, ImageError, imagesDir, saveUpload } from "../images/index.ts";
@@ -488,6 +489,38 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
         factory.tickets.finishLearning(param(req.params.id), runId, approved);
       if (!ticket) throw invalid("Запрос уже закрыт или не найден.");
       res.json(ticket);
+    },
+    learningUpgrade: (req, res) => {
+      const b = body(req);
+      res.json(factory.learning.upgrade(Number(req.params.id), int(b.run, "run") ?? 0, b.preview !== false));
+    },
+    learningFacts: (req,res) => {
+      const e = factory.learning.episode(Number(req.params.id),param(req.params.episode));
+      if (!e) throw notFound("Эпизод не найден.");
+      const { facts, tutor, learner, ending, helped } = e;
+      res.json({ facts, tutor, learner, ending, helped });
+    },
+    learningBind: (req,res) => {
+      const b = body(req);
+      res.json(factory.learning.bind(Number(req.params.id), int(b.run,"run") ?? 0, str(b,"group",20) ?? "", str(b,"choice",20) ?? ""));
+    },
+    learningDiscuss: (req, res) => {
+      res.json(discuss(factory, Number(req.params.id), str(body(req), "group", 20) ?? ""));
+    },
+    learningReply: (req, res) => {
+      const b = body(req);
+      res.json(reply(factory, param(req.params.id), str(b, "action") ?? "", str(b, "text", 8000), int(b.option, "option"), int(b.turn, "turn")));
+    },
+    learningClear: (req, res) => {
+      const { reports } = body(req);
+      if (!Array.isArray(reports) || !reports.every(Number.isSafeInteger)) throw invalid("Укажи номера старых отчётов.");
+      res.json(factory.learning.clear(reports));
+    },
+    learningDelete: (req, res) => {
+      const id = Number(param(req.params.id));
+      const { run } = body(req);
+      if (!Number.isSafeInteger(id) || typeof run !== "number" || !Number.isSafeInteger(run)) throw invalid("Укажи номера отчёта и запуска.");
+      res.json(factory.learning.removeReport(id, run));
     },
     learningReport: (req, res) => {
       const report = factory.learning.get(param(req.params.id));

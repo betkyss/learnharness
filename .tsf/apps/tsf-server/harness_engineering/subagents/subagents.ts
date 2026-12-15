@@ -1,6 +1,7 @@
 // Specialized subagents, as two extensions. `subagents` gives the factory agent subagent_run, subagent_read and
 // subagent_stop. `subagent` is what every subagent runs with first: who it is, its budget (with "wrap up now" at 80%),
 // check_spend and check_time. Only subagents select it; it never shows in the factory agent's harness.
+import { isLessonSource } from "../../src/learning-friction/discussion.ts";
 import { join } from "node:path";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import { duration, tierLabel, usd } from "@tsf/shared";
@@ -40,8 +41,15 @@ export function subagentBaseExtension(deps: FactoryDeps): ExtensionEntry {
       // The last turn after the time limit is for the answer: every tool call is refused until the subagent writes it.
       hooks: [
         hook(ToolTask, {
-          beforeTool: (_call, api) =>
-            deps.subagents.inLastTurn(api.conversationId as number) ? { block: "Time is up and your tools are off. Answer now in text with what you have." } : undefined,
+          beforeTool: (call, api) => {
+            const id = api.conversationId as number;
+            if (deps.subagents.inLastTurn(id)) return { block: "Time is up and your tools are off. Answer now in text with what you have." };
+            if (call.name !== "read" || !deps.subagents.byConversation(id)?.parent.id?.startsWith("discussion:")) return;
+            const { rootDir, tsfDir } = deps.config.paths;
+            const cwd = deps.settings.get().workspace === "root" ? rootDir : tsfDir;
+            if (!isLessonSource(rootDir, cwd, (call.arguments as { path?: string }).path))
+              return { block: "Читай только исходники и промпты в src." };
+          },
         }),
       ],
       sections: [

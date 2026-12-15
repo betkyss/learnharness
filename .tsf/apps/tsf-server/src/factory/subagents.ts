@@ -182,6 +182,11 @@ export class SubagentService {
       .filter((i) => i.notify && i.id !== except);
   }
 
+  byRequest(request: string) {
+    const row = this.db.prepare("SELECT id FROM subagents WHERE request = ?").get(request);
+    return row && this.get(String(row.id));
+  }
+
   get(id: string): SubagentInfo | undefined {
     const row = this.row(id);
     return row ? this.info(row) : undefined;

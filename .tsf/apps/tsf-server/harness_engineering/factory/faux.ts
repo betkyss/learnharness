@@ -14,6 +14,32 @@ const PAGE_HTML = `<div class="stack">
 
 export const FAUX_RULES: FauxRule[] = [
   (turn) => {
+    if (turn.lastUser.includes("Данные разбора:") && turn.lastUser.includes('"episodes":')) {
+      return say(JSON.stringify({
+        answer: "Вопрос пропущен. Предлагаю уточнить правило перехода.",
+        options: ["Изменить промпт", "Добавить проверку вопроса"].map(change => ({
+          change, expected: "Ответ перед сменой темы", tradeoffs: "Простой вариант, возможен лишний шаг",
+          check: "Повторить вопрос перед переходом",
+          additional: [{ change: "Уточнить правило практики", expected: "Возврат к упражнению", check: "Повторить упражнение" }],
+        })),
+      }));
+    }
+    if (turn.lastUser.startsWith('{"stage":') && turn.lastUser.includes("Почему? Тест Pages"))
+      return say(JSON.stringify({ groups: JSON.parse(turn.lastUser).groups }));
+    if (turn.lastUser.startsWith("[") && turn.lastUser.includes("Почему? Тест Pages"))
+      return say(JSON.stringify({ groups: [{ title: "Пропущен вопрос", ids: JSON.parse(turn.lastUser).map((e: { id: number }) => e.id) }] }));
+    if (turn.lastUser.startsWith("{") && turn.lastUser.includes("Почему? Тест Pages")) {
+      const { chat, events } = JSON.parse(turn.lastUser);
+      const ref = events[0].ref;
+      return say(JSON.stringify({ findings: [{ chat, start: ref, evidence: [ref],
+        title: "Пропущен вопрос", category: "Вопросы", concept: "Порядок", facts: "Смена темы",
+        difficulty: "Остался вопрос", tutor: "Сменил тему", learner: "Уточнил", ending: "Без ответа",
+        helped: "Недостаточно данных", hypothesis: "Пропуск", alternatives: "Пауза", improvement: "Ответить",
+        test: "Проверить", outcome: events[0].text.includes("уточнение") ? "unchecked" : "unanswered", area: "strategy", impact: "среднее", confidence: "высокая",
+        value: "высокая", prolonged: false, methods: [], clarifications: [], repeats: [], requests: [] }] }));
+    }
+  },
+  (turn) => {
     if (turn.lastUser !== "Ask the test upstream questions") return undefined;
     if (turn.results.length) return say(turn.results[0].text);
     return call("kanban_ask_questions", {

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { outcomes, type Finding } from "../src/learning-friction/analysis.ts";
+import { bind, catalogue } from "../src/learning-friction/catalogue.ts";
+import { groupFindings } from "../src/learning-friction/grouping.ts";
+import type { JobContext } from "#jobs";
+import { outcomes, summarize, type Finding } from "../src/learning-friction/analysis.ts";
 import { DAY, defaults } from "../src/learning-friction/config.ts";
 import { counts, project } from "../src/learning-friction/history.ts";
-import { compare, record } from "../src/learning-friction/periods.ts";
+import { details } from "../src/learning-friction/cards.ts";
 import { render } from "../src/learning-friction/report.ts";
+import { rankGroups, type Assessment } from "../src/learning-friction/severity.ts";
+import { record } from "../src/learning-friction/periods.ts";
 import type { ReportData } from "../src/learning-friction/run.ts";
 
 const end = 60 * DAY;
@@ -26,57 +31,29 @@ function episode(id: string, outcome: Finding["outcome"], extra: Partial<Finding
 
 function report(findings: Finding[]): ReportData {
   const snapshot = { lessons: [lesson], end, files: 1, errors: [] };
-  const daily = record(end, [lesson], findings, defaults, false);
   return {
     snapshot, groups: [{ title: "Проверка", episodes: findings }], insight: "Итог", cfg: defaults,
     metrics: { ...counts([lesson], 90), sections: 2, assessed: 2, selected: 2, investigated: 2,
       findings: findings.length, problems: 1, recurring: 1 },
     errors: [], costs: { total: 0, agent: 0, subagent: 0, code: 0, classify: 0 }, benchmark: false,
-    comparisons: [compare([daily], end, 7), compare([daily], end, 30)],
   };
 }
 
-const ids = (html: string) => [...html.matchAll(/<details class="episode" id="e-([^"]+)"/g)].map(m => m[1]);
+const ids = (html: string) => [...html.matchAll(/<article class="episode" id="e-([^"]+)"/g)].map(m => m[1]);
 
-test("one row per episode, outcome filters, independent clarification scale and closed, escaped evidence", () => {
-  const html = render(report([
-    episode("success", "changed", { clarifications: ["a", "b"] }),
-    episode("zero", "unchecked"),
-    episode("important", "unchecked", { impact: "высокое", clarifications: ["c"] }),
-  ]));
-  assert.deepEqual(ids(html), ["important", "zero", "success"]);
-  assert.match(html, /В 2 из 3 эпизодов LearnHarness не проверил, понял ли ты тему/);
-  assert.match(html, /id="only-unchecked"[^]*?<b class="amount">2<\/b>/);
-  assert.match(html, /id="only-changed"[^]*?<b class="amount">1<\/b>/);
-  assert.doesNotMatch(html, /id="only-unknown"|<details[^>]* open|<script>|NaN|Infinity/);
+test("Pages ranked list and compact insight cards keep priority, outcome filters and accessible labels", () => {
+  const items = (Object.keys(outcomes) as Finding["outcome"][]).map(k => episode(k, k));
+  const html = render(report([...items, episode("blocked", "ongoing", { impact: "критическое" })]));
+  assert.deepEqual(ids(html).slice(0, 4), ["blocked", "unanswered", "moved", "unchecked"]);
   assert.match(html, /name="outcome" value="all" checked/);
-  assert.match(html, /e-important"[^]*?width:50%/);
-  assert.match(html, /e-zero"[^]*?width:0%/);
-  assert.equal(html.match(/<blockquote>/g)?.length, 6);
-  assert.match(html, /Почему\? \$&amp;[^]*?Пример &lt;script&gt;/);
-  assert.match(html, /Предыдущие 7 дней<\/dt><dd>нет данных/);
-  assert.match(html, /Последние 7 дней<\/dt><dd>Охват 14.3%/);
-  assert.doesNotMatch(html, /<table>/);
-});
-
-test("the chart, episode labels, expanded details and comparisons use the same direct wording", () => {
-  const html = render(report([
-    episode("miss", "unchecked"), episode("another", "changed"), episode("details", "more"),
-  ]));
-  assert.match(html, /Удалось ли тебе разобраться\?/);
-  const plain = html.replace(/<\/?strong>/g, "");
-  for (const [key, label] of Object.entries({
-    unchecked: "LearnHarness не проверил, понял ли ты тему",
-    changed: "Ты понял, когда LearnHarness объяснил по-другому",
-    more: "Ты понял, когда LearnHarness объяснил подробнее",
-  })) {
-    assert.ok(plain.includes(`id="only-${key}"><span>${label}</span>`));
-    const row = plain.split(`data-outcome="${key}">`).at(-1)!.split("</summary>")[0];
-    assert.ok(row.includes(label));
-    assert.ok(plain.includes(`<b>${label}</b>`));
-    assert.ok(plain.includes(`${label} — 1`));
+  assert.match(html, /class="list"/);
+  assert.match(html, /Диалог продолжается/);
+  assert.match(html, /Исход неизвестен/);
+  for (const f of items) {
+    assert.ok(html.includes('id="only-' + f.outcome + '"'));
+    assert.ok(html.includes('data-outcome="' + f.outcome + '"'));
   }
-  assert.doesNotMatch(html, /тьютор|ученик/iu);
+  assert.doesNotMatch(html, /NaN|Infinity|Сравнение за|data-send|\[\[/);
 });
 
 test("legacy wording is changed in generated prose only, preserving original evidence", () => {
@@ -93,38 +70,124 @@ test("legacy wording is changed in generated prose only, preserving original evi
   assert.doesNotMatch(html.replace(/<blockquote>.*?<\/blockquote>/g, ""), /тьютор/iu);
 });
 
-test("critical episodes first, then unanswered, moved and unchecked; all outcomes remain distinct", () => {
-  const items = (Object.keys(outcomes) as Finding["outcome"][]).map(k => episode(k, k));
-  const html = render(report([...items, episode("blocked", "ongoing", { impact: "критическое" })]));
-  assert.deepEqual(ids(html).slice(0, 4), ["blocked", "unanswered", "moved", "unchecked"]);
-  assert.match(html, /<h1>blocked<\/h1>/);
-  assert.equal(html.match(/class="result"/g)?.length, items.length);
-  assert.match(html, /Диалог продолжается/);
-  assert.match(html, /Исход неизвестен/);
-  assert.doesNotMatch(html, /NaN|Infinity/);
-});
-
-test("resolved headline credits the useful method; partial reports do not claim no problems", () => {
-  const data = report([episode("example", "changed", { methods: ["Образец"] })]);
-  assert.match(render(data), /<b>Что помогло<\/b> — Пример с числами/);
-  const partial = render({ ...data, groups: [], errors: ["<сбой>"], metrics: { ...data.metrics, findings: 0, selected: 0, investigated: 0 } });
+test("partial reports link to Jobs without claiming absence of problems", () => {
+  const data = report([]);
+  const partial = render({ ...data, errors: ["<сбой>"], metrics: { ...data.metrics, selected: 0, investigated: 0 } });
   assert.match(partial, /Частичный анализ/);
-  assert.match(partial, /&lt;сбой&gt;/);
-  assert.doesNotMatch(partial, /проблем в обработанных данных нет|<fieldset|role="radiogroup"|0 из 0/);
+  assert.doesNotMatch(partial, /сбой|Подробнее|Как прошёл анализ/);
+  assert.doesNotMatch(partial, /проблем в обработанных данных нет|name="outcome"/);
 });
 
-test("large report keeps smaller cases and counts, never publishes a cut-off quotation", () => {
+test("147 real-size cards fit, with separate intact quotes and an archive fallback for very long lists", () => {
   const large = "слишком длинный фрагмент ".repeat(20_000);
-  const html = render(report([
-    episode("long", "unanswered", { evidence: [{ ...lesson.events[0], text: large }] }),
-    episode("oversize", "moved", { facts: large }),
-    episode("fits", "unchecked"),
-  ]));
+  const items = Array.from({ length: 147 }, (_, i) => episode(String(i).padStart(20, "0"), "unchecked", {
+    title: "Тема ".repeat(36), facts: "Сменилась тема", evidence: [{ ...lesson.events[0], text: large }],
+  }));
+  const data: ReportData = { ...report(items), root: 61, window: { start: 0, end, source: "local", title: "Период" } };
+  const html = render(data);
   assert.ok(html.length <= 400_000);
-  assert.deepEqual(ids(html), ["long", "fits"]);
-  assert.match(html, /Цитаты к этому эпизоду остались/);
-  assert.match(html, /data-outcome="moved">LearnHarness перешёл дальше, пока ты ещё путался. За пределами страницы осталось эпизодов — 1/);
-  assert.doesNotMatch(html, /слишком длинный фрагмент/);
-  assert.equal(html.match(/<blockquote>/g)?.length, 2);
-  assert.ok(html.endsWith("</footer></div>"));
+  assert.equal(ids(html).length, 147);
+  assert.equal(html.match(/data-discuss disabled/g)?.length, 1);
+  assert.equal(html.match(/Контекст и цитаты/g)?.length, 147);
+  assert.doesNotMatch(html, /слишком длинный фрагмент|data-send|Сравнение за/);
+  assert.ok(details(data).every(e => e.detail.quotes[0].text === large));
+  assert.match(render(data, 10_000), /Открыть все эпизоды/);
+  assert.equal(ids(render(data, Infinity)).length, 147);
+});
+
+test("global synthesis brings six terminology episodes from different parts together, retaining a distinct issue and a secondary link", async () => {
+  const cases = ["Запуск через Bun","Эвристика","Экземпляр и модель","Модель в коде","Сопоставимые задачи","through-agent","Не вернулся к упражнению"];
+  const findings = cases.map((title,i) => episode("ep"+i, i === 2 ? "more" : i === 3 ? "changed" : "unchecked", {
+    title, chat: i ? "second" : "first",
+    evidence: Array.from({length: 23}, () => ({ ...lesson.events[0], text: title.repeat(60) })),
+  }));
+  const steps = new Map<string,unknown>();
+  const stages: string[] = [];
+  const job = {
+    factory: { learning: { previous: () => undefined } },
+    signal: new AbortController().signal,
+    note() {},
+    async step(key:string,fn:()=>unknown) {
+      const result = await fn();
+      steps.set(key,result);
+      return result;
+    },
+    async agent(key:string,prompt:string) {
+      const request = JSON.parse(prompt);
+      stages.push(request.stage ?? "local");
+      const episodes = request.episodes ?? request;
+      const ids = episodes.filter((e:{title:string}) => e.title !== cases.at(-1)).map((e:{id:number}) => e.id);
+      const other = episodes.find((e:{title:string}) => e.title === cases.at(-1));
+      const groups = ids.length ? [{ title:"Новый термин до объяснения",ids }] : [];
+      if (other) groups.push({ title:"Нет возврата",ids:[other.id] });
+      if (request.stage) {
+        assert.equal(episodes.length,7);
+        Object.assign(groups[1], { related:[ids[0]] });
+      }
+      return { status:"done",cost:0,text:JSON.stringify({groups}) };
+    },
+  } as unknown as JobContext;
+  const errors: string[] = [];
+  const result = await groupFindings(job,findings,0,50,errors);
+  assert.deepEqual(errors,[]);
+  assert.ok(stages.filter(s => s==="local").length > 1);
+  assert.deepEqual(stages.slice(-2), ["global","audit"]);
+  assert.deepEqual(result.groups.map(p => p.episodes.length),[6,1]);
+  assert.equal(result.groups[1].related?.length,1);
+  assert.equal(result.groups[0].episodes.filter(e => e.outcome === "unchecked").length,4);
+  assert.equal(new Set(result.groups.flatMap(p => p.episodes.map(e => e.id))).size,7);
+  for (const bad of [[1,1],[1],[1,3]]) {
+    const issues: string[] = [];
+    const fallback = summarize(findings.slice(0,2),JSON.stringify({groups:[{title:"Ошибка",ids:bad}]}),issues,true);
+    assert.ok(issues.length);
+    assert.equal(fallback.groups.flatMap(p => p.episodes).length,2);
+  }
+  const short = await groupFindings(job,findings,15,15,errors);
+  assert.equal(short.preliminary,true);
+  assert.equal(short.remaining,true);
+  assert.equal(short.groups.length,7);
+});
+
+test("continuation preserves the ticket on a growing group, asks before split/merge, retains history", () => {
+  const a = episode("a","unchecked"), b = episode("b","more"), c = episode("c","first");
+  const initial = catalogue({ ...report([a]), root:7, run:7 });
+  const first = initial.groups[0].id;
+  const next = catalogue({ ...report([a,b]), root:7, run:8 }, initial, new Set([first]));
+  assert.equal(next.groups[0].id,first);
+  assert.equal(next.groups[0].review,undefined);
+  const split = catalogue({ ...report([]), root:7, run:9,
+    groups:[{title:"Одна",episodes:[a]},{title:"Вторая",episodes:[b,c]}] }, next, new Set([first]));
+  const [one,two] = split.groups;
+  assert.deepEqual(one.review,[first]);
+  assert.deepEqual(two.review,[first]);
+  bind(split,one.id,first);
+  assert.throws(() => bind(split,two.id,first));
+  bind(split,two.id,"new");
+  const merged = catalogue({ ...report([a,b,c]), root:7,run:10 },split,new Set([first,two.id]));
+  assert.deepEqual(merged.groups[0].review,[first,two.id]);
+  bind(merged,merged.groups[0].id,two.id);
+  assert.equal(merged.groups[0].binding,two.id);
+  assert.ok(merged.groups[0].history.includes(first));
+  assert.equal(merged.groups[0].review,undefined);
+});
+
+test("group severity precedes lesson breadth, primary count and stable ties, regardless of lesson titles and related links", () => {
+  const cases: [string, Assessment["reason"] | undefined, string[]][] = [
+    ["pending", undefined, ["a", "b"]], ["unclear", "other", ["a"]],
+    ["brief", "brief", ["a","b","c"]], ["answer", "clarified", ["a"]],
+    ["redirect", "redirected", ["a"]], ["repeat", "repeated", ["a"]],
+    ["same", "repeated", ["a","a","a"]], ["different", "repeated", ["a","b"]],
+    ["blocked", "blocked", ["b"]],
+  ];
+  const data = report([]);
+  data.snapshot.lessons = ["a","b","c"].map(id => ({ ...lesson, id }));
+  data.groups = cases.map(([title,,ids]) => ({ title, episodes: ids.map((chat,i) => episode(title+i,"changed",{chat})) }));
+  data.groups[4].related = data.groups[2].episodes;
+  const view = catalogue(data);
+  for (const [i,g] of view.groups.entries()) {
+    const reason = cases[i][1];
+    g.severity = !reason ? undefined : reason === "other" ? { stamp: g.id, reason } : { stamp:g.id, reason, episode:g.episodes[0].id };
+  }
+  rankGroups(view.groups, record(end, data.snapshot.lessons, data.groups.flatMap(g => g.episodes), defaults, false));
+  assert.deepEqual(view.groups.map(g => g.title), ["blocked","different","same","redirect","repeat","answer","brief","unclear","pending"]);
 });

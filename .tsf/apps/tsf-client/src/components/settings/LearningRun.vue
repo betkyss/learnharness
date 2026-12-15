@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { LEARNING_BUDGET, LEARNING_JOB, learningWindow, sourceName, type JobRunInfo, type LearningWindow } from "@tsf/shared";
-import { runJob } from "../../lib/store";
+import { factory, runJob } from "../../lib/store";
 
 const props = defineProps<{ resume?: JobRunInfo }>();
 const emit = defineEmits<{ started: [run: JobRunInfo] }>();
@@ -26,6 +26,11 @@ const error = computed(() => {
   if (typeof budget.value !== "number" || budget.value < 0) return "Укажи бюджет.";
   try { selected(); } catch (e) { return (e as Error).message; }
   return "";
+});
+const overlap = computed(() => {
+  if (props.resume || error.value) return false;
+  const w = selected();
+  return factory.value?.learningPeriods?.some(r => r.source === w.source && r.start < w.end && w.start < r.end);
 });
 async function start() {
   if (busy.value || error.value) return;
@@ -68,6 +73,7 @@ async function start() {
       {{ selected().title }} МСК, {{ sourceName(selected().source) }}. Диалоги получат внешние модели.
       Последний ответ может превысить бюджет. Если уроков нет, стоимость $0.
     </span>
+    <span v-if="overlap" class="notice warn">Этот период пересекается с прошлым отчётом. Повторный анализ тех же реплик оплачивается заново.</span>
     <span v-if="error && (from && to || typeof budget !== 'number' || budget < 0 || choice === 'length')" class="bad">{{ error }}</span>
   </form>
 </template>
