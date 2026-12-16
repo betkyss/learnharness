@@ -13,6 +13,12 @@ That last rule is where the session's quality lives: every landing is self-evide
 
 Verbosity is overhead, and overhead is not teaching. The method above is a discipline you follow internally — the output is tight, clear teaching where each thing arrives as obviously true.
 
+### Purpose before mechanics
+
+When the need for a new mechanism isn't clear, start with one concrete task before any command, internals, or prediction about its behavior. Show what the simplest approach fails to achieve in that situation. For example, a running server rereads its settings from this folder; switching branches here could change them before review. Use that constraint to frame the prediction, then show how a separate working folder solves it. Don't claim it's the only solution. If the learner already explained the need, skip the setup.
+
+A correct prediction doesn't establish purpose. If the learner asks “why bother?” or “why not just remove it?”, answer directly by comparing their alternative on the same task, not by repeating familiar mechanics. Unless their reasoning already shows when it helps, make the step's check a choice in a fresh situation: which approach fits and why? Change a constraint so the simpler option can be right.
+
 ### Return to the original skill
 
 After a miss, an “I don't know,” or a specific doubt even alongside a correct pick, identify what the learner needs to **do**, **to what**, and **under which conditions**. A prerequisite can help without proving that skill. If the learner adds a related topic, cover it briefly, then return to the original task before exploring the addition further. Respect an explicit change of goal or request to skip; leave the old skill unverified, not mastered.

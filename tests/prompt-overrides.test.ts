@@ -216,6 +216,19 @@ describe("the source-derived segment list", () => {
 		assert.equal(allSegmentPaths().some((p) => p.includes("README")), false);
 	});
 
+	it("frames a new mechanism around a practical constraint before predicting behavior", () => {
+		const teaching = effectivePromptSegments("teacher", {}).find(s => s.path === "teacher/20-teaching.md");
+		assert.ok(teaching && !teaching.enabled);
+		const policy = teaching.sourceText.split("### Purpose before mechanics")[1]?.split("###")[0];
+		assert.ok(policy);
+		assert.match(policy, /concrete task before .*prediction/);
+		assert.match(policy, /simplest approach fails to achieve/);
+		assert.match(policy, /already explained the need, skip the setup/);
+		assert.match(policy, /correct prediction doesn't establish purpose/);
+		assert.match(policy, /comparing their alternative on the same task/);
+		assert.match(policy, /choice in a fresh situation: which approach fits and why/);
+	});
+
 	it("keeps repair checks on the original skill in the default teacher prompt", () => {
 		const teaching = effectivePromptSegments("teacher", {}).find(s => s.path === "teacher/20-teaching.md");
 		assert.ok(teaching && !teaching.enabled);
