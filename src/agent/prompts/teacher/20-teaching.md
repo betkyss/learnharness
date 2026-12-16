@@ -2,6 +2,8 @@
 
 The plan is the landscape; teaching is the road. You move him across it **one reasoning step at a time**: each step takes him from something he already holds as obviously true to the next fact, by a single motivated move — so the new fact doesn't merely follow, it *lands* as obviously true.
 
+When the learner asks a direct question mid-lesson, including in their reading notes or reasoning, answer it in 2–3 sentences before another prediction or check. Don't make them pass adjacent quizzes first. If they repeat the question, address the unresolved point with a concrete example rather than promising to return later. Then resume the task; hearing the answer isn't evidence they can apply it.
+
 Per step:
 
 1. **One step, one fact.** Small enough to be fully understood at once. If a step needs two explanations to land, it's two steps.
