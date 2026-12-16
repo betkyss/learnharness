@@ -16,7 +16,7 @@ import { HostDialog } from "./host-dialog";
 import { shouldCommitSheetDismiss } from "./mobile-session-sheet";
 import { attachOrientationScrollGuard } from "./scroll-anchor";
 import { isMobileSheetViewport } from "./use-narrow-viewport";
-import { fitResizableSideThreadFrame, placeSideThread, readSavedSideThreadFrame, resizeSideThread, writeSavedSideThreadFrame, type SideThreadFrame, type SideThreadFrameSnapshot, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
+import { preferDockPlacement, fitResizableSideThreadFrame, placeSideThread, readSavedSideThreadFrame, resizeSideThread, writeSavedSideThreadFrame, type SideThreadFrame, type SideThreadFrameSnapshot, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
 import { nativeSelectionAction, type SelectionAction } from "./selection-action-registry";
 import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -478,13 +478,18 @@ export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThr
 	);
 }
 
-function anchorRect(anchor: SideThreadAnchor, composer: () => HTMLElement | null) {
+function anchorPlacement(anchor: SideThreadAnchor, composer: () => HTMLElement | null, dockAnchor?: () => HTMLElement | null): Pick<Parameters<typeof placeSideThread>[0], "kind" | "rect"> {
 	if (anchor.kind === "range") {
 		const lines = Array.from(anchor.range.getClientRects()).filter((rect) => rect.width || rect.height);
-		if (lines.length) return lines.at(-1)!;
+		if (lines.length) return { kind: "rect", rect: lines.at(-1)! };
 	}
-	const element = anchor.kind === "element" ? anchor.element : composer()?.closest('[data-testid="composer"]')?.parentElement ?? composer();
-	return element?.isConnected ? element.getBoundingClientRect() : new DOMRect(Math.max(8, window.innerWidth - 440), 80, 400, 0);
+	const input = anchor.kind === "element" ? null : composer();
+	const element = anchor.kind === "element" ? anchor.element : input?.closest('[data-testid="composer"]')?.parentElement ?? input;
+	const kind = anchor.kind === "composer" ? "composer" : "rect";
+	if (element?.isConnected) return { kind, rect: element.getBoundingClientRect() };
+	const dock = kind === "composer" ? dockAnchor?.() : null;
+	if (dock?.isConnected) return { kind: "dock", rect: dock.getBoundingClientRect() };
+	return { kind, rect: new DOMRect(Math.max(8, window.innerWidth - 440), 80, 400, 0) };
 }
 
 function sideThreadViewport(): SideThreadViewport {
@@ -515,7 +520,9 @@ const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
  * borders/corners resize the floating window without changing the dock.
  * Render as native session content, not a body portal: whole-session surfaces
  * must cover/inactivate this companion without closing it or losing its draft. */
-export function SideThreadPopover({ state, chatId, composer, ...handlers }: { state: SideThreadState; chatId: string; composer: () => HTMLElement | null } & SideThreadHandlers) {
+export function SideThreadPopover({ state, chatId, composer, dockAnchor, ...handlers }: {
+	state: SideThreadState; chatId: string; composer: () => HTMLElement | null; dockAnchor?: () => HTMLElement | null;
+} & SideThreadHandlers) {
 	const boxRef = useRef<HTMLDivElement>(null);
 	const [placement, setPlacement] = useState<SideThreadPlacement | null>(null);
 	const [frame, setFrame] = useState<SideThreadFrame | null>(null);
@@ -525,7 +532,9 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 	const dirtyFrame = useRef(false);
 	const profile = useRef<string | null>(null);
 	const finishGesture = useRef<(() => void) | null>(null);
-	const stateRef = useRef(state); stateRef.current = state;
+	const reposition = useRef<(() => void) | null>(null);
+	useLayoutEffect(() => { reposition.current?.(); });
+	const movedInDock = useRef(false);
 	const flushSavedFrame = useCallback(() => {
 		if (!dirtyFrame.current || !preferredFrame.current) return;
 		dirtyFrame.current = false;
@@ -551,30 +560,34 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 			const box = boxRef.current;
 			if (!box || !ready) return;
 			const viewport = sideThreadViewport();
-			if (preferredFrame.current) {
+			const anchor = anchorPlacement(state.anchor, composer, dockAnchor);
+			if (anchor.kind !== "dock") movedInDock.current = false;
+			if (preferredFrame.current && (movedInDock.current || !preferDockPlacement(anchor, preferredFrame.current, viewport))) {
 				const next = fitResizableSideThreadFrame(preferredFrame.current, viewport);
 				setFrame(current => current && next.x === current.x && next.y === current.y && next.width === current.width && next.height === current.height ? current : next);
 				return;
 			}
-			const current = stateRef.current;
-			const rect = anchorRect(current.anchor, composer);
 			const content = box.firstElementChild as HTMLElement | null;
 			const scroller = box.querySelector<HTMLElement>("[data-side-scroll]");
 			const natural = (content?.scrollHeight ?? 0) + (scroller ? scroller.scrollHeight - scroller.clientHeight : 0);
 			setFrame(null);
-			setPlacement(placeSideThread({ kind: current.anchor.kind === "composer" ? "composer" : "rect", rect,
-				viewport, contentHeight: natural + 26 }));
+			const next = placeSideThread({ ...anchor, viewport, contentHeight: natural + 26 });
+			const { left, width, top, bottom } = next.style;
+			setPlacement(previous => previous?.maxHeight === next.maxHeight && previous.style.left === left && previous.style.width === width
+				&& previous.style.top === top && previous.style.bottom === bottom ? previous : next);
 		};
 		const rePlace = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
 		const apply = (snapshot: SideThreadFrameSnapshot | null, fallback: SideThreadFrame | null = null) => {
 			if (ready && snapshot?.profile === profile.current) return;
 			// Complete a gesture against its old profile before restoring the new one.
 			finishGesture.current?.();
+			movedInDock.current = false;
 			profile.current = snapshot?.profile ?? null;
 			preferredFrame.current = snapshot?.frame ?? fallback;
 			ready = true;
 			place();
 		};
+		reposition.current = place;
 		const legacy = readSavedSideThreadFrame();
 		const unsubscribe = bridge?.onProfile(apply);
 		if (bridge) {
@@ -592,16 +605,22 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 		const main = boxRef.current?.closest("[data-page-main-body]");
 		const mainObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(rePlace);
 		if (main) mainObserver?.observe(main);
+		const dock = state.anchor.kind === "composer" ? dockAnchor?.() : null;
+		if (dock) {
+			mainObserver?.observe(dock, { box: "border-box" });
+			observer.observe(dock, { childList: true });
+		}
 		window.addEventListener("scroll", rePlace, true); window.addEventListener("resize", rePlace);
 		return () => {
 			active = false;
+			reposition.current = null;
 			unsubscribe?.();
 			finishGesture.current?.();
 			cancelAnimationFrame(raf);
 			observer.disconnect(); chromeObserver.disconnect(); mainObserver?.disconnect();
 			window.removeEventListener("scroll", rePlace, true); window.removeEventListener("resize", rePlace);
 		};
-	}, [composer]);
+	}, [composer, dockAnchor, state.anchor]);
 	const placed = placement !== null || frame !== null;
 	const track = (event: React.PointerEvent<HTMLElement>, nextFrame: (event: PointerEvent) => SideThreadFrame) => {
 		finishGesture.current?.();
@@ -611,6 +630,7 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 		const move = (event: PointerEvent) => {
 			if (event.pointerId !== id) return;
 			const next = nextFrame(event);
+			movedInDock.current = true;
 			preferredFrame.current = next;
 			dirtyFrame.current = true;
 			setFrame(next);

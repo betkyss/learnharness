@@ -110,7 +110,7 @@ test("Cite Save returns focus and the chip-end caret to the original thinking fi
 			<button type="button" data-testid="cite" onClick={() => {
 				const { text, start, end, prefix, suffix } = citation;
 				const action = createCiteAction({ chatId: citation.chatId, composer: () => original.current, openEditor: setTarget });
-				assert.ok(action.invoke({ messageId: citation.messageId, selector: { text, start, end, prefix, suffix }, range: document.createRange() }));
+				assert.ok(action.invoke({ messageId: citation.messageId, selector: { text, start, end, prefix, suffix }, viewport: document.body, range: document.createRange() }));
 			}}>Cite</button>
 			{target && <CitationCommentPopover target={target} transcript={null} composer={() => other.current}
 				onClose={() => setTarget(null)} onSend={() => {

@@ -39,7 +39,7 @@ export interface SideThreadRestoreHistory {
 	historyReady: boolean;
 }
 export type SideThreadAction =
-	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; thread?: SideChatThread }
+	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; thread?: SideChatThread; mode?: "popover" | "panel" }
 	| { type: "restore"; identity: SideThreadIdentity; thread?: SideChatThread; streamText?: string }
 	| { type: "snapshot"; thread: SideChatThread; answering?: boolean; text?: string }
 	| { type: "start"; threadId: string }
@@ -49,6 +49,15 @@ export type SideThreadAction =
 	| { type: "done"; thread: SideChatThread }
 	| { type: "mode"; mode: "popover" | "panel" }
 	| { type: "close" };
+const SIDE_THREAD_MODE_KEY = "lh:side-thread-mode:v2";
+/** The last explicit Pin/Unpin choice survives closing the companion. */
+function preferredSideThreadMode(): "popover" | "panel" | undefined {
+	try { const mode = globalThis.localStorage?.getItem(SIDE_THREAD_MODE_KEY); return mode === "panel" || mode === "popover" ? mode : undefined; }
+	catch { return undefined; }
+}
+function rememberSideThreadMode(mode: "popover" | "panel") {
+	try { globalThis.localStorage?.setItem(SIDE_THREAD_MODE_KEY, mode); } catch { /* storage unavailable */ }
+}
 export function sideThreadReducer(state: SideThreadState | null, action: SideThreadAction): SideThreadState | null {
 	if (action.type === "close") return null;
 	if (action.type === "restore") return {
@@ -59,7 +68,7 @@ export function sideThreadReducer(state: SideThreadState | null, action: SideThr
 		const threadId = action.thread?.id ?? `side_${action.segmentId}`;
 		if (state?.threadId === threadId) return { ...state, restored: undefined, ...(action.passage ? { pendingPassage: action.passage } : {}) };
 		return { threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "",
-			mode: state?.mode ?? "popover", anchor: action.anchor, pendingPassage: action.passage };
+			mode: state?.mode ?? action.mode ?? "popover", anchor: action.anchor, pendingPassage: action.passage };
 	}
 	if (!state) return state;
 	if (action.type === "mode") return { ...state, mode: action.mode, restored: undefined };
@@ -284,7 +293,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		const segmentId = sideSegmentId(messagesRef.current, source);
 		if (!segmentId) return;
 		const thread = threadsRef.current.find((entry) => entry.anchor.messageId === segmentId);
-		dispatch({ type: "open", segmentId, anchor, passage, thread });
+		dispatch({ type: "open", segmentId, anchor, passage, thread, mode: preferredSideThreadMode() });
 		if (thread) attach(thread);
 		else detach();
 	}, [attach, cancelRestore, detach, dispatch]);
@@ -301,7 +310,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		cancelRestore();
 	}, [cancelRestore, detach, dispatch]);
 	const changeMode = useCallback((mode: SideThreadState["mode"]) => {
-		cancelRestore(); dispatch({ type: "mode", mode });
+		cancelRestore(); rememberSideThreadMode(mode); dispatch({ type: "mode", mode });
 	}, [cancelRestore, dispatch]);
 	const ask = useCallback(async (text: string, retry = false, expectedThreadId?: string): Promise<boolean> => {
 		const current = stateRef.current;

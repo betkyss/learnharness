@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
@@ -35,7 +35,7 @@ import { WorkGroup } from "@/components/work-group";
 import { groupWorkParts } from "@/components/work-groups";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { BrailleSpinner, LoadingIndicator } from "@/components/braille-spinner";
-import { ToolPartRenderer } from "@/components/plugin-renderers";
+import { ToolPartRenderer, transcriptToolDisplay } from "@/components/plugin-renderers";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
 import { MalformedQuestion } from "@/components/malformed-question";
@@ -88,7 +88,7 @@ import { ArrowRightIcon, MessageCircleQuestionIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDockContent } from "./plugin-question-dock";
-import { PluginQuestionPart } from "./plugin-question-part";
+import { PluginQuestionPart, pluginQuestionTranscript } from "./plugin-question-part";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
 import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal, type PluginQuestionDismissalTarget } from "./plugin-question-dismissal";
 import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
@@ -120,8 +120,9 @@ import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginPageActionContext, type PluginSessionViewInput } from "@/src/core";
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
-import type { JobRecord, LhViewMessage, Phase3, PlanTree, QuestionAnswerData, QuestionFormDraft, SerializedPlanStatuses, TurnUsage, SessionPricing } from "@/src/core";
+import type { JobRecord, LhViewMessage, LhViewPart, Phase3, PlanTree, QuestionAnswerData, QuestionFormDraft, SerializedPlanStatuses, TurnUsage, SessionPricing } from "@/src/core";
 import { isSubagentSteer, newestLearnerTurnFrom } from "./transcript-rows";
+import { transcriptStepDividers, type TranscriptPartDisplay } from "./transcript-step-dividers";
 import { PhaseDivider } from "@/components/phase-divider";
 import {
 	CompactionCutDivider,
@@ -324,6 +325,11 @@ function SideEntryButton({ sourceMessageId, hasHistory = false, expanded, onTogg
 	</div>;
 }
 
+function isToolRetry(part: LhViewPart) {
+	return !part.pluginProblem && !part.pluginQuestion && part.type.startsWith("tool-") &&
+		part.state === "output-error" && part.errorText !== "Operation aborted";
+}
+
 /** Memoized transcript row so streaming tokens on the last assistant message
  *  never re-render settled historical messages and their syntax-highlighted blocks. */
 interface TranscriptRowProps {
@@ -334,6 +340,7 @@ interface TranscriptRowProps {
 	phase: Phase3 | undefined;
 	prevPhase: Phase3 | undefined;
 	activeMessageId: string | null;
+	liveTail?: boolean;
 	activeMarkdownPartId: string | null;
 	sourceTextParts: ReadonlyMap<string, string>;
 	sideEntryMap: ReadonlyMap<number, string> | undefined;
@@ -356,6 +363,7 @@ const TranscriptRow = memo(function TranscriptRow({
 	phase,
 	prevPhase,
 	activeMessageId,
+	liveTail = false,
 	activeMarkdownPartId,
 	sourceTextParts,
 	sideEntryMap,
@@ -369,6 +377,8 @@ const TranscriptRow = memo(function TranscriptRow({
 	onOpenPlan,
 	onRetryMalformed,
 }: TranscriptRowProps) {
+	const { snapshot: plugins } = usePlugins();
+	const jobs = useContext(JobsContext);
 	if (m.role === "user" && isSubagentSteer(m)) {
 		return <SubagentSteerCard message={m} />;
 	}
@@ -410,15 +420,37 @@ const TranscriptRow = memo(function TranscriptRow({
 	}
 	const flippedToTeach = m.role === "assistant" && phase === "teach" && prevPhase !== "teach";
 	const teachIdx = flippedToTeach ? teachStepIndex(m.parts) : -1;
-	const entries = m.role === "assistant" ? groupWorkParts(m.parts, teachIdx, activeMessageId, activeMarkdownPartId) : [];
-	let anchoredStep: string | undefined;
-	const renderEntry = (entry: typeof entries[number]) => {
-		if (entry.type === "work") return <WorkGroup key={entry.key} entry={entry} activeMarkdownPartId={activeMarkdownPartId} />;
-		const { part, index: pi } = entry;
+	const shownInDock = (part: LhViewPart) => part.pluginQuestion?.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPluginQuestionId;
+	const malformedByIndex = new Map<number, TranscriptRowProps["malformedQuestions"][number]>();
+	const displayOf = (part: LhViewPart, pi: number): TranscriptPartDisplay => {
+		if (part.pluginProblem) return "visible";
+		if (part.pluginQuestion) return pluginQuestionTranscript(part, shownInDock(part)).kind === "hidden" ? "plain-tool" : "visible";
+		if (isToolRetry(part)) return "plain-tool";
+		switch (part.type) {
+			case "step-start":
+				return pi === teachIdx ? "teach" : sideEntryMap?.has(pi) ? "side-entry" : "step";
+			case "text":
+			case "reasoning":
+				return part.text?.trim() ? "visible" : "plain-tool";
+			case "data-plan-block":
+				return "visible";
+			case "tool-quiz":
+			case "tool-probe":
+			case "tool-ask_user_question":
+			case "tool-explain":
+			case "tool-recall": {
+				const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
+				if (malformed) malformedByIndex.set(pi, malformed);
+				return malformed || part.state === "output-available" ? "visible" : "plain-tool";
+			}
+			default:
+				return part.type.startsWith("tool-") ? transcriptToolDisplay(part, plugins.toolRenderers, jobs) : "plain-tool";
+		}
+	};
+	const renderPart = (part: LhViewPart, pi: number) => {
 		if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
-		if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPluginQuestionId} />;
+		if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={shownInDock(part)} />;
 		const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
-		const teachBoundary = flippedToTeach && teachIdx === pi;
 		switch (part.type) {
 			case "text": {
 				const sourceId = textPartMessageId(part.id);
@@ -430,12 +462,7 @@ const TranscriptRow = memo(function TranscriptRow({
 				);
 			}
 			case "step-start":
-				return (
-					<Fragment key={`step-${pi}`}>
-						{renderSideEntry(sideEntryMap?.get(pi))}
-						{teachBoundary ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
-					</Fragment>
-				);
+				return null; // Boundaries are rendered between work-group segments.
 			case "data-plan-block":
 				return (
 					<PlanBlock
@@ -449,7 +476,7 @@ const TranscriptRow = memo(function TranscriptRow({
 			case "tool-ask_user_question":
 			case "tool-explain":
 			case "tool-recall": {
-				const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
+				const malformed = malformedByIndex.get(pi);
 				if (malformed) return (
 					<MalformedQuestion
 						key={pi}
@@ -470,6 +497,51 @@ const TranscriptRow = memo(function TranscriptRow({
 				return null;
 			}
 		}
+	};
+	const renderAssistantParts = () => {
+		// Decide on raw steps before the fork's Activity fold consumes them.
+		const dividers = transcriptStepDividers(m.parts.map(displayOf), liveTail);
+		const nodes: ReactNode[] = [];
+		const anchored = new Set<string>();
+		let nextAnchor = 0;
+		const anchorThrough = (end: number) => {
+			for (; nextAnchor < end; nextAnchor++) {
+				const source = m.parts[nextAnchor]?.sourceMessageId;
+				if (!source || anchored.has(source) || sourceTextParts.has(source)) continue;
+				anchored.add(source);
+				nodes.push(<span key={`anchor-${source}`} id={messageAnchorId(source)} />);
+			}
+		};
+		let start = 0;
+		const renderSegment = (end: number) => {
+			for (const entry of groupWorkParts(m.parts.slice(start, end), -1, activeMessageId, activeMarkdownPartId)) {
+				if (entry.type === "work") {
+					anchorThrough(start + entry.parts.at(-1)!.index + 1);
+					nodes.push(<Fragment key={`${start}-${entry.key}`}>
+						<WorkGroup entry={entry} activeMarkdownPartId={activeMarkdownPartId} />
+						{/* Keep the retry visible without removing the fold's diagnostic. */}
+						{entry.parts.map(({ part, key }) => isToolRetry(part) && <SystemLine key={key} testId="tool-retry">Retrying…</SystemLine>)}
+					</Fragment>);
+				} else {
+					const pi = start + entry.index;
+					anchorThrough(pi + 1);
+					nodes.push(renderPart(entry.part, pi));
+				}
+			}
+			anchorThrough(end);
+		};
+		for (const [pi, part] of m.parts.entries()) {
+			if (part.type !== "step-start" || !(dividers.has(pi) || teachIdx === pi || sideEntryMap?.has(pi))) continue;
+			renderSegment(pi);
+			anchorThrough(pi + 1);
+			nodes.push(<Fragment key={`step-${pi}`}>
+				{renderSideEntry(sideEntryMap?.get(pi))}
+				{teachIdx === pi ? <PhaseDivider phase="teach" /> : dividers.has(pi) ? <Separator className="my-3" /> : null}
+			</Fragment>);
+			start = pi;
+		}
+		renderSegment(m.parts.length);
+		return nodes;
 	};
 	return (
 		<>
@@ -493,16 +565,7 @@ const TranscriptRow = memo(function TranscriptRow({
 			) : (
 				<Message from="assistant" className="max-w-full" data-transcript-row="" data-older-transcript-row={isOlderRow ? "" : undefined}>
 					<MessageContent className="w-full min-w-0">
-						{entries.map(entry => {
-							const content = renderEntry(entry);
-							if (entry.type === "work") return content;
-							// Work grouping can omit step-start. Anchor a textless legacy
-							// question at its first visible entry even without a divider.
-							const source = entry.part.sourceMessageId;
-							if (!source || source === anchoredStep || sourceTextParts.has(source)) return content;
-							anchoredStep = source;
-							return <Fragment key={entry.key}><span id={messageAnchorId(source)} />{content}</Fragment>;
-						})}
+						{renderAssistantParts()}
 					</MessageContent>
 					{m.role === "assistant" && renderSideEntry(sideEntryMap?.get(m.parts.length))}
 				</Message>
@@ -1590,6 +1653,8 @@ export function Chat({
 	 * is null, and the thinking field is left alone by design. */
 	const dictationWasActiveRef = useRef(false);
 	const composerInputRef = useRef<HTMLDivElement>(null);
+	// The shell stays mounted through composer, quiz and practice variants.
+	const sideDockAnchor = useCallback(() => sessionFindScopeRef.current?.querySelector<HTMLElement>("[data-attachment-composer]") ?? null, []);
 
 	// CITE (2026-10-31): selected tutor text → a citation chip in the
 	// composer, then its comment popover. The transcript's scroll element
@@ -2770,6 +2835,7 @@ export function Chat({
 											phase={phases[mi]}
 											prevPhase={mi > 0 ? phases[mi - 1] : sessionStartPhase}
 											activeMessageId={rowActiveId}
+											liveTail={isLastRow && status === "streaming"}
 											activeMarkdownPartId={rowActiveMarkdownPartId}
 											sourceTextParts={sourceTextParts}
 											sideEntryMap={m === dockSideRow && dockSideSource ? undefined : sideEntries.get(m.id)}
@@ -2981,7 +3047,7 @@ export function Chat({
 				/>
 				</Conversation>
 				{sideProps && (showMobileSide ? <SideThreadSheet {...sideProps} />
-					: !mobileViewport && sideState?.mode === "popover" ? <SideThreadPopover {...sideProps} composer={sideThreadComposer} /> : null)}
+					: !mobileViewport && sideState?.mode === "popover" ? <SideThreadPopover {...sideProps} composer={sideThreadComposer} dockAnchor={sideDockAnchor} /> : null)}
 
 				{/* The session-scoped focuses (chrome-melt wave, 2026-09-19): mounted
 				    INSIDE the session area — absolute inset-0 siblings of the scroller,

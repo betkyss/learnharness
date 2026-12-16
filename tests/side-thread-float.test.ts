@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, parseSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_MIN_HEIGHT, SIDE_THREAD_WIDTH, type SideThreadResizeEdge } from "../components/side-thread-float.ts";
+import { preferDockPlacement, clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, parseSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_MIN_HEIGHT, SIDE_THREAD_WIDTH, type SideThreadResizeEdge } from "../components/side-thread-float.ts";
 
 const viewport = { width: 1400, height: 900 };
 
@@ -9,6 +9,13 @@ describe("placeSideThread", () => {
 		const p = placeSideThread({ kind: "composer", rect: { left: 492, right: 1196, top: 790, bottom: 845 }, viewport, contentHeight: 300 });
 		assert.deepEqual(p.style, { left: 492, width: 704, bottom: 900 - 790 + 8 });
 		assert.equal(p.maxHeight, Math.min(0.6 * 900, 790 - 8 - 8));
+	});
+
+	it("keeps a dock-anchored popover inside a short viewport even when it must overlap the dock", () => {
+		const viewport = { width: 650, height: 220 };
+		const p = placeSideThread({ kind: "dock", rect: { left: 30, right: 620, top: 28, bottom: 185 }, viewport, contentHeight: 300 });
+		assert.equal(p.maxHeight, 0.6 * viewport.height);
+		assert.equal(viewport.height - p.style.bottom! - p.maxHeight, 8);
 	});
 
 	it("opens below a passage, and flips above when the content no longer fits below", () => {
@@ -114,4 +121,13 @@ describe("eight-edge/corner resizing", () => {
 		assert.equal(wide.width, 850);
 		assert.equal(fitResizableSideThreadFrame({ ...wide, x: 700 }, viewport).width, 850);
 	});
+});
+
+it("temporarily replaces a saved frame only when the dock leaves too little room", () => {
+	const saved = { x: 100, y: 120, width: 420, height: 350 };
+	const rect = { left: 30, right: 820, top: 100, bottom: 900 };
+	assert.equal(preferDockPlacement({ kind: "dock", rect }, saved, viewport), true);
+	assert.equal(preferDockPlacement({ kind: "dock", rect: { ...rect, top: 600 } }, saved, viewport), false);
+	assert.equal(preferDockPlacement({ kind: "composer", rect }, saved, viewport), false);
+	assert.deepEqual(saved, { x: 100, y: 120, width: 420, height: 350 });
 });
