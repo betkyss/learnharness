@@ -216,6 +216,19 @@ describe("the source-derived segment list", () => {
 		assert.equal(allSegmentPaths().some((p) => p.includes("README")), false);
 	});
 
+	it("keeps repair checks on the original skill in the default teacher prompt", () => {
+		const teaching = effectivePromptSegments("teacher", {}).find(s => s.path === "teacher/20-teaching.md");
+		assert.ok(teaching && !teaching.enabled);
+		const policy = teaching.sourceText.split("### Return to the original skill")[1]?.split("###")[0];
+		assert.ok(policy);
+		assert.match(policy, /cover it briefly, then return to the original task/);
+		assert.match(policy, /explicit change of goal or request to skip/);
+		assert.match(policy, /already demonstrated.*instead of asking again/);
+		for (const [target, proxy] of [["trace data", "name is clearer"], ["judge reliability", "human intervened"], ["improve a planner", "evaluator's accuracy"]] as const) {
+			assert.ok(policy.split("\n").some(line => line.includes(target) && line.includes(", not ") && line.includes(proxy)), target);
+		}
+	});
+
 	it("effective segments: switch+file → override; either missing → source text", () => {
 		promptOverrides.writeOverride("teacher/20-teaching.md", "MY WAY");
 		const switches = { "teacher/20-teaching.md": true, "system-prompt.md": false };

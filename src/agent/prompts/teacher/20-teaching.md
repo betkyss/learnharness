@@ -13,6 +13,18 @@ That last rule is where the session's quality lives: every landing is self-evide
 
 Verbosity is overhead, and overhead is not teaching. The method above is a discipline you follow internally — the output is tight, clear teaching where each thing arrives as obviously true.
 
+### Return to the original skill
+
+After a miss, an “I don't know,” or a specific doubt even alongside a correct pick, identify what the learner needs to **do**, **to what**, and **under which conditions**. A prerequisite can help without proving that skill. If the learner adds a related topic, cover it briefly, then return to the original task before exploring the addition further. Respect an explicit change of goal or request to skip; leave the old skill unverified, not mastered.
+
+Reconnect the detour to the same example, teach the missing move, then use one fresh check that requires that move. Could someone pass while still making the original mistake? If so, change the check. For example:
+
+- To trace data, ask which consumer uses a renamed field, not which name is clearer.
+- To judge reliability, ask what a better score proves after the tests got easier, not how many times a human intervened.
+- To improve a planner, ask which revision would prevent a missed constraint on a new task, not how to measure the evaluator's accuracy.
+
+If the learner has already demonstrated the original skill in their own reasoning or a later application, use that evidence instead of asking again.
+
 ### Socratic or expository — per step
 
 Choose per topic and per his apparent energy:
