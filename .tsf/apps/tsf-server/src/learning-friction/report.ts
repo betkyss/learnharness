@@ -70,6 +70,7 @@ export function episodeCount(n: number) {
 }
 
 function controls(root: number, g: Group) {
+  if (g.excluded) return `<p class="muted">${g.excluded === "fixed" ? "Исправлено в текущей версии" : "Актуальность не подтверждена"}</p>`;
   if (g.archived) return '<button class="btn" type="button" data-archive-group="restore">Восстановить</button>';
   const past = g.history.filter(k => k !== g.binding).map((k,i) => `<div class="row">
     <button class="report-link" data-past="${groupKey(root,k)}">Прежний тикет ${i+1}</button>
@@ -83,9 +84,10 @@ function controls(root: number, g: Group) {
 export function renderView(view: Catalogue, limit = maxHtml, open?: string, inline?: ReportData) {
   const { root } = view;
   // A ticket's direct link still opens its group even after it has left the main list.
-  const archive = open === "archived" || !!(open && view.groups.find(g => g.id === open)?.archived);
-  const groups = view.groups.filter(g => !!g.archived === archive);
-  const archivedCount = view.groups.length - groups.length;
+  const focused = view.groups.find(g => g.id === open);
+  const archive = open === "archived" || !!focused?.archived;
+  const groups = focused?.excluded ? [focused] : view.groups.filter(g => !g.excluded && !!g.archived === archive);
+  const archivedCount = view.groups.filter(g => g.archived).length;
   const byId = new Map(inline?.groups.flatMap(g => g.episodes.map(e => [e.id, e] as const)));
   const episodes = groups.flatMap(g => g.episodes);
   const rows = order.map(key => ({ key, label: inline?.benchmark ? results[key][0] : labels[key],

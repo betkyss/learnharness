@@ -9,7 +9,7 @@ import { counts, hash, type Snapshot } from "./history.ts";
 import { compare, record } from "./periods.ts";
 import { details } from "./cards.ts";
 import { prepare, renderView } from "./report.ts";
-import { checkCurrent } from "./current.ts";
+import { checkCurrent, type Decision as CurrentDecision } from "./current.ts";
 import { productSources } from "./product.ts";
 import { assessGroups } from "./severity.ts";
 import { examples, evaluate } from "./examples.ts";
@@ -57,9 +57,47 @@ async function gradeSaved(job: JobContext) {
     pageId, link: "#" + pageId, severityOnly: true, preliminary: view.preliminary, metrics, costs, errors };
 }
 
+async function verifySaved(job: JobContext) {
+  const { reportId, budget } = job.input;
+  if (job.trigger !== "user" || typeof reportId !== "number" || !Number.isSafeInteger(reportId) ||
+      typeof budget !== "number" || !Number.isFinite(budget) || budget <= 0 || job.input.resumeRunId !== undefined)
+    throw new Error("Для проверки актуальности вручную укажи номер отчёта и бюджет.");
+  const store = job.factory.learning;
+  const { view, record } = store.savedReport(reportId, job.runId);
+  const { problems, lessons, ids, previous } = store.savedProblems(view, record);
+  if (!problems.length) throw new Error("В отчёте нет групп для проверки.");
+  const snapshot = await job.step("saved-report", () => ({run:view.run!, ids}));
+  if (snapshot.run !== view.run || hash(snapshot.ids) !== hash(ids)) throw new Error("Группы отчёта изменились.");
+  const errors: string[] = [];
+  const result = await checkCurrent(job, problems, lessons, 0, budget, errors, previous);
+  const costs = expenses(job);
+  if (costs.total > budget) errors.push("Последний ответ провайдера превысил остаток бюджета.");
+  const checks = result.checks.map((c,i) => ({...c, group:ids[i]}));
+  const metrics = { ...result.metrics, problems:result.groups.length,
+    findings:result.groups.reduce((n,g) => n + g.episodes.length,0) };
+  // An incomplete pass must never empty an existing report. A retry reuses valid decisions.
+  const published = await job.step("publish", async () => {
+    if (metrics.unchecked) return false;
+    if ((await productSources(job.rootDir)).version !== result.version)
+      throw new Error("Исходники LearnHarness изменились во время проверки. Отчёт сохранён без изменений.");
+    job.signal.throwIfAborted();
+    const decisions = new Map<string,CurrentDecision>();
+    for (const c of checks) if (c.status !== "unchecked") decisions.set(c.group,c);
+    store.saveVerification(reportId, snapshot.run, decisions);
+    return true;
+  });
+  const pageId = "learning-friction-" + reportId;
+  const summary = `Актуальность №${reportId}. Проверено ${checks.length-metrics.unchecked} из ${checks.length} групп. ` +
+    (published ? `Подтверждено — ${metrics.problems}, исправлено — ${metrics.fixed}, недостаточно доказательств — ${metrics.uncertain}.` :
+      "Отчёт не изменён. Повтори проверку для оставшихся групп.");
+  return { summary, pageId, link:"#"+pageId, verificationOnly:true, published, metrics, costs, errors,
+    verification:{version:result.version,checks} };
+}
+
 export async function analyze(job: JobContext) {
   const started = job.factory.jobs.getRun(job.runId)!.startedAt;
   const store = job.factory.learning;
+  if (job.input.mode === "verify") return verifySaved(job);
   if (job.input.mode === "severity") return gradeSaved(job);
   // Read only TSF results for retrospective requests. changeAt is epoch ms.
   if (job.input.mode === "history") {

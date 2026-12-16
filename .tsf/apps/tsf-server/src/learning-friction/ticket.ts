@@ -13,6 +13,7 @@ export function createLearningTicket(factory: Pick<FactoryDeps, "learning" | "ti
   const view = factory.learning.view(report);
   const g = view?.groups.find(p => p.id === group);
   if (!g || view?.run !== run) throw new TicketError("Открой обновлённый отчёт.");
+  if (g.excluded) throw new TicketError("Актуальность проблемы не подтверждена.");
   if (g.archived) throw new TicketError("Сначала верни группу из архива.");
   if (g.review) throw new TicketError("Проверь связь проблемы с прежним тикетом.");
   const key = groupKey(report, g.binding);
@@ -23,7 +24,8 @@ export function createLearningTicket(factory: Pick<FactoryDeps, "learning" | "ti
   // Store overlapping turns once, retaining source order and the evidence boundary per episode.
   const turns: (Omit<EpisodeDetail["quotes"][number], "at"> & { ref: number })[] = [];
   const seen = new Map<string, number>();
-  const episodes = [...g.episodes, ...g.related].map(({ id }, index) => {
+  const excluded = new Set(view.groups.flatMap(p => p.excluded ? p.episodes.map(e => e.id) : []));
+  const episodes = [...g.episodes, ...g.related.filter(e => !excluded.has(e.id))].map(({ id }, index) => {
     const e = factory.learning.episode(report, id);
     if (!e) throw new TicketError("Не найден эпизод отчёта. Тикет не создан.");
     const { quotes, nearby, ...detail } = e;

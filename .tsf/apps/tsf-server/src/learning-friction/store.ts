@@ -9,7 +9,8 @@ import { type RecordSummary } from "./periods.ts";
 import { details, type EpisodeDetail } from "./cards.ts";
 import { bind, groupKey, type Catalogue } from "./catalogue.ts";
 import { hash, type Snapshot } from "./history.ts";
-import { type Finding, summarize } from "./analysis.ts";
+import { type Finding, type Problem, summarize } from "./analysis.ts";
+import type { Decision } from "./current.ts";
 import type { ReportData } from "./run.ts";
 import { TicketError } from "../factory/tickets.ts";
 import { prepare, renderView, renderEpisode, renderIndex, type ReportItem } from "./report.ts";
@@ -74,8 +75,12 @@ export class LearningStore {
 
   private items(offset: number) {
     return this.db.prepare(`SELECT id, run_id AS runId, title, source, trigger, html IS NULL AS empty,
-      json_extract(record, '$.partial') AS partial, json_array_length(record, '$.episodes') AS episodes
-      FROM learning_reports ORDER BY end DESC, id DESC LIMIT ? OFFSET ?`).all(keep + 1, offset) as unknown as ReportItem[];
+      json_extract(record, '$.partial') AS partial,
+      CASE WHEN c.report IS NULL THEN json_array_length(record, '$.episodes') ELSE
+        (SELECT COALESCE(SUM(json_array_length(g.value,'$.episodes')),0) FROM json_each(c.view,'$.groups') g
+         WHERE NOT COALESCE(json_extract(g.value,'$.archived'),0) AND json_extract(g.value,'$.excluded') IS NULL)
+      END AS episodes
+      FROM learning_reports LEFT JOIN learning_catalogues c ON c.report=learning_reports.id ORDER BY end DESC, id DESC LIMIT ? OFFSET ?`).all(keep + 1, offset) as unknown as ReportItem[];
   }
 
   allTime(root: number) {
@@ -108,6 +113,54 @@ export class LearningStore {
     return { view, record: JSON.parse(String(row.record)) as RecordSummary };
   }
 
+  // Use only the evidence that was selected for the published episodes. Do not
+  // regenerate the groups or ask the investigator to interpret the lessons again.
+  savedProblems(view: Catalogue, record: RecordSummary) {
+    const rows = this.db.prepare(`SELECT key,value FROM job_steps WHERE run_id=? AND status='done'
+      AND (key LIKE 'checked-%' OR key LIKE 'corrected-%' OR key LIKE 'verify-%')`).all(view.run!);
+    const refs = new Map(record.episodes.map(e => [e.id, JSON.stringify(e.refs)]));
+    const findings = new Map<string,Finding>();
+    for (const step of rows) {
+      const result = JSON.parse(String(step.value));
+      for (const f of (result.checked ?? result).findings as Finding[]) {
+        if (refs.get(f.id) === JSON.stringify(f.evidence.map(e => e.ref))) findings.set(f.id,f);
+      }
+    }
+    const kinds = new Map(record.activity.map(l => [l.chat,l.kind]));
+    const lessons = new Map<string,"teach" | "practice">();
+    const groups = view.groups.filter(g => !g.archived);
+    const problems: Problem[] = groups.map(g => ({
+      title:g.title, behavior:g.behavior, effect:g.effect,
+      episodes:g.episodes.map(e => {
+        const f = findings.get(e.id);
+        const kind = f && kinds.get(hash(f.chat));
+        if (!f || !kind) throw new Error("Сохранённые доказательства эпизода не совпадают с отчётом.");
+        lessons.set(f.chat,kind);
+        return f;
+      }),
+    }));
+    const last = this.db.prepare(`SELECT id FROM job_runs WHERE job_id=? AND status='done'
+      AND json_extract(input,'$.mode')='verify' AND json_extract(input,'$.reportId')=? ORDER BY id DESC LIMIT 1`).get(JOB,view.root!);
+    return { problems, ids:groups.map(g => g.id), lessons:Array.from(lessons, ([id,kind]) => ({id,kind})),
+      previous:last ? Number(last.id) : undefined };
+  }
+
+  saveVerification(root: number, run: number, checks: Map<string, Decision>) {
+    // Read again inside publication so ratings, archive choices and ticket links made during the run survive.
+    const current = this.view(root);
+    if (!current || current.run !== run) throw new Error("Отчёт изменился во время проверки.");
+    for (const g of current.groups) {
+      if (g.archived) continue;
+      const decision = checks.get(g.id);
+      if (!decision) throw new Error("Состав групп изменился во время проверки.");
+      if (decision.status === "present") delete g.excluded;
+      else g.excluded = decision.status;
+      if (decision.status !== "uncertain") g.proof = decision.proof;
+      else delete g.proof;
+    }
+    this.refresh(current);
+  }
+
   saveSeverity(graded: Catalogue) {
     const current = this.view(graded.root!);
     if (!current || current.run !== graded.run) throw new Error("Отчёт изменился во время оценки.");
@@ -131,7 +184,7 @@ export class LearningStore {
   setGroupArchived(root: number, run: number, group: string, archived: boolean) {
     const view = this.view(root);
     const item = view?.groups.find(g => g.id === group);
-    if (!view || view.run !== run || !item) throw new TicketError("Открой обновлённый отчёт.");
+    if (!view || view.run !== run || !item || item.excluded) throw new TicketError("Открой обновлённый отчёт.");
     if (!!item.archived !== archived) {
       if (archived) item.archived = true;
       else delete item.archived;
@@ -169,7 +222,11 @@ export class LearningStore {
           if (!save.run(JSON.stringify(e.detail),root,e.id).changes) throw new TicketError("Нет исходного эпизода.");
         }
       }
-      if (page) this.pages.update(page.id, { html }, "agent");
+      if (page) {
+        const count = view.groups.reduce((n,g) => n + (g.excluded || g.archived ? 0 : g.episodes.length),0);
+        const headline = page.headline?.replace(/эпизодов — \d+/, "эпизодов — " + count);
+        this.pages.update(page.id, { html, headline }, "agent");
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");

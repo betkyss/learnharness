@@ -20,7 +20,7 @@ export function learningEpisodeTool(deps: FactoryDeps) {
       const t = deps.tickets.episode(key);
       const { title, facts, ending, outcome, quotes } = e;
       return toolText(JSON.stringify({ title, lesson: e.lesson, facts, ending, outcome,
-        problem: group && { group: group.id, run: view?.run, archived: !!group.archived, proof:group.proof, title: group.title, primary: group.episodes.map(e => e.id), related: group.related.map(e => e.id), review: !!group.review,
+        problem: group && { group: group.id, run: view?.run, archived: !!group.archived, excluded:group.excluded, proof:group.proof, title: group.title, primary: group.episodes.map(e => e.id), related: group.related.map(e => e.id), review: !!group.review,
           severity: levels[levelOf(group.severity)].label, evidence: group.severity?.episode,
           reason: group.severity?.episode ? reasons[group.severity.reason].text : undefined },
         tutor: e.tutor, learner: e.learner, helped: e.helped,

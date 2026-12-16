@@ -129,7 +129,7 @@ type Factory = Awaited<ReturnType<typeof boot>>;
 async function run(f: Factory, input = {} as Row, expected = "done") {
   const r = await f.api.call<JobRunInfo>("jobRun", { params: { id: JOB }, body: { input: { source: "local", ...input }, waitMs: 30_000 } });
   assert.equal(r.status, expected, JSON.stringify({ status: r.status, error: r.error, steps: r.steps.map(s => s.note) }));
-  const result = r.result as { metrics: Record<string,number>; pageId?: string; errors: string[]; costs: { total: number; severity: number; verification: number };
+  const result = r.result as { published?:boolean; metrics: Record<string,number>; pageId?: string; errors: string[]; costs: { total: number; severity: number; verification: number };
     verification: { version:string; checks: { status:string; episodes:string[] }[] };
     benchmark: { found: number; missed: number; extra: number; discarded: number };
     remaining: boolean; link: string; window: { title: string; start: number; end: number }; comparison: ReturnType<typeof compare>; record: ReturnType<typeof record> };
@@ -180,6 +180,70 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
     assert.equal(hist.result.comparison.after.chats, 1);
     assert.equal(hist.result.comparison.after.unansweredShare, 1);
     assert.equal(hist.r.cost, 0);
+  } finally { await f.close(); }
+});
+
+test("verify an existing report using only saved evidence, keep archives, grades, direct links and ticket snapshots", async () => {
+  reset();
+  replies = "separate";
+  for (let i=0; i<4; i++) write("lesson"+i, sample);
+  const f = await boot(undefined, setup);
+  try {
+    const { r, result } = await run(f,{filter:false});
+    const id = result.pageId!;
+    const reportId = r.id;
+    const store = f.factory.learning;
+    const [a,b,c,archived] = store.view(reportId)!.groups;
+    const ticket = (group:string) => f.api.call<Ticket>("learningTicket", {params:{id:String(reportId)},body:{group,run:r.id}});
+    const existing = await ticket(b.id);
+    const context = f.factory.tickets.reportContext(existing.id);
+    store.setGroupArchived(reportId,r.id,archived.id,true);
+    const before = store.view(reportId)!;
+    const saved = store.get(id)!.html;
+    const request = {mode:"verify",reportId,budget:1};
+    rmSync(dir,{recursive:true});
+    writeFileSync(prompt,rule+"\n"+fix);
+    await run(f,{...request,budget:0},"failed");
+    await run(f,{...request,resumeRunId:r.id},"failed");
+    verdicts = ["present","fixed","forged"];
+    const partial = await run(f,request);
+    assert.equal(partial.result.metrics.unchecked,1);
+    assert.equal(partial.result.published,false);
+    assert.equal(partial.html,saved);
+    assert.deepEqual(store.view(reportId),before);
+    verdicts = ["uncertain"];
+    const checked = await run(f,request);
+    for (const {r:check} of [partial,checked]) {
+      assert.ok(check.steps.every(s => s.kind === "code" || s.kind === "agent" && s.key.startsWith("product-")));
+      assert.ok(!check.steps.some(s => s.key === "collect"));
+    }
+    assert.equal(checked.result.published,true);
+    assert.equal(checked.result.metrics.problems,1);
+    assert.equal(checked.result.metrics.fixed,1);
+    assert.equal(checked.result.metrics.uncertain,1);
+    assert.equal(checked.result.pageId,id);
+    assert.match(checked.html,/Все 1</);
+    assert.ok(checked.html.includes(a.id));
+    for (const g of [b,c,archived]) assert.ok(!checked.html.includes(g.id));
+    assert.match(store.get(id+"-g-"+b.id)!.html,/Исправлено в текущей версии/);
+    assert.doesNotMatch(store.get(id+"-g-"+b.id)!.html,/data-create-ticket/);
+    assert.ok(store.get(id+"-archived")!.html.includes(archived.id));
+    assert.match(store.get("learning-friction-archive-0")!.html,/Эпизодов — 1/);
+    assert.equal(store.view(reportId)!.run,r.id);
+    assert.deepEqual(store.view(reportId)!.groups.map(g=>[g.id,g.severity,g.binding]),before.groups.map(g=>[g.id,g.severity,g.binding]));
+    assert.deepEqual(f.factory.jobs.getRun(reportId)!.result,r.result);
+    assert.equal(f.factory.tickets.reportContext(existing.id),context);
+    assert.equal(f.factory.tickets.list().length,1);
+    await assert.rejects(ticket(c.id));
+    const repeated = await run(f,request);
+    assert.ok(repeated.r.steps.every(s => s.kind === "code"));
+    assert.equal(repeated.html,checked.html);
+    writeFileSync(prompt,rule);
+    verdicts = [];
+    const changed = await run(f,request);
+    assert.equal(changed.result.metrics.problems,3);
+    assert.equal((await ticket(b.id)).id,existing.id);
+    assert.match(changed.html,/Все 3</);
   } finally { await f.close(); }
 });
 

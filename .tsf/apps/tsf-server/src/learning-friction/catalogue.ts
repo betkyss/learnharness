@@ -17,6 +17,7 @@ export type Group = {
   review?: string[];
   severity?: Assessment;
   archived?: boolean;
+  excluded?: "fixed" | "uncertain";
   proof?: SourceProof;
 };
 export type Catalogue = {
