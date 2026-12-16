@@ -1,8 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 
 export const name = "LearnHarness manual run, report, direct Queue ticket, human requests and disabled schedule";
 export async function run(t) {
+  mkdirSync(join(t.root,"src/agent"), { recursive:true });
+  writeFileSync(join(t.root,"src/agent/system-prompt.md"), "Сразу переходи к новой теме.");
+  execFileSync("git", ["init","-q"], {cwd:t.root});
+  execFileSync("git", ["add","src/agent/system-prompt.md"], {cwd:t.root});
   const dir = join(t.root, "data/chats");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "lesson.json"), JSON.stringify({
@@ -44,6 +49,9 @@ export async function run(t) {
   await expand.getByText("Низкая").waitFor();
   await expand.click();
   await action.waitFor();
+  await frame.getByText("src/agent/system-prompt.md:1").click();
+  await frame.getByText("Промпт требует смены темы.").waitFor();
+  await frame.getByText("Сразу переходи к новой теме.").waitFor();
   const linked = async () => (await t.api("GET", "/v1/tickets")).filter(t => t.episodeKey);
   if ((await linked()).length) errors.push("automatic ticket");
   if (await frame.locator(".episode [data-create-ticket]").count()) errors.push("per-episode ticket");
@@ -166,6 +174,7 @@ export async function run(t) {
   await p.keyboard.press("Escape");
   await p.evaluate(id => { location.hash = "run-" + id; }, second.id);
   await p.locator(".quality").getByText(/Критичность определена для 1 из 1/).waitFor();
+  await p.locator(".quality").getByText(/По исходникам подтверждено — 1/).waitFor();
   await p.locator(".quality").getByText(/Расход на оценку/).waitFor();
   return errors;
 }

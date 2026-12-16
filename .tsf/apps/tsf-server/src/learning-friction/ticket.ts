@@ -39,12 +39,13 @@ export function createLearningTicket(factory: Pick<FactoryDeps, "learning" | "ti
   const context = JSON.stringify({
     report, run, group: g.id, problem: g.title, behavior: g.behavior, effect: g.effect, severity,
     reason: g.severity?.episode ? reasons[g.severity.reason].text : undefined,
-    evidence: g.severity?.episode, episodes, turns,
+    evidence: g.severity?.episode, proof:g.proof, episodes, turns,
   });
   const lines = [
     "Исправь ошибку LearnHarness и проверь исправление на эпизодах из отчёта.",
     "**Проблема** — " + plain(g.title), plain(g.behavior), plain(g.effect),
     "Критичность — " + severity + ". [Отчёт №" + report + "](#" + groupLink(report, g.binding) + "). Источник — " + sourceName(episodes[0].source),
+    ...(g.proof ? [`Подтверждение в \`${g.proof.path}:${g.proof.line}\` — ${plain(g.proof.reason)}`] : []),
     "Если нужно моё решение, предложи варианты в «Запросе к человеку».",
   ];
   for (const related of [false, true]) {

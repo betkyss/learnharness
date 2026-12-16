@@ -1,4 +1,5 @@
 import type { ClassifierQuestion } from "#classifier";
+import type { SourceProof } from "./product.ts";
 import { hash, list, row, sensitive, type Event, type Row } from "./history.ts";
 import { payload, type Investigation } from "./sections.ts";
 
@@ -175,6 +176,7 @@ export const synthesis = safety + reportVoice + `Сопоставь эпизод
 Одна основная группа для каждого id. Выбирай наиболее подтверждённое затруднение, при равенстве — более раннее в диалоге. В других группах указывай его только в related. Не называй причину доказанной и единичный случай систематическим. Не дублируй эпизоды. Верни только JSON {"groups":[{"title":"короткое название проблемы","behavior":"что делает LearnHarness","effect":"как это мешает учиться","ids":[1],"related":[]}]} на русском. ids и related — целые номера эпизодов, используй каждый номер в ids ровно один раз. Описание и последствие по одной короткой фразе, без подсчётов, внешних действий и цитат.`;
 
 export interface Problem {
+  proof?: SourceProof;
   title: string;
   episodes: Finding[];
   related?: Finding[];

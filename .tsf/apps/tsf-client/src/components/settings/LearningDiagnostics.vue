@@ -9,7 +9,7 @@ interface Result {
   severityOnly?: boolean;
   errors: string[];
   metrics: Record<string,number>;
-  costs: { total: number; classify: number; agent: number; subagent: number; repair?: number; global?: number; severity?: number };
+  costs: { total: number; classify: number; agent: number; subagent: number; repair?: number; global?: number; verification?: number; severity?: number };
 }
 const props = defineProps<{ run: JobRunInfo }>();
 const data = computed(() => props.run.result as Result | undefined);
@@ -36,6 +36,11 @@ const issues = computed(() => {
     <div v-if="m.unprocessed">Осталось обработать секций — {{ m.unprocessed }}</div>
     <div v-if="m.raw != null">Находок — {{ m.raw }}, исправлено — {{ m.repaired }}, отклонено — {{ m.rejected }}, повторов — {{ m.duplicates }}</div>
     <div v-if="m.pendingRepair">Ожидают исправления ссылок — {{ m.pendingRepair }}</div>
+    <div v-if="m.unchecked != null">
+      По исходникам подтверждено — {{ m.problems }}, уже исправлено — {{ m.fixed }},
+      недостаточно доказательств — {{ m.uncertain }}, осталось проверить — {{ m.unchecked }}.
+      Расход на проверку — {{ usd(costs.verification ?? 0) }}.
+    </div>
     <div>Уникальных эпизодов — {{ m.findings }}, проблем — {{ m.problems }}, повторяющихся — {{ m.recurring }}</div>
     </template>
     <div v-if="m.graded != null">
@@ -47,7 +52,7 @@ const issues = computed(() => {
     <div v-if="legacy || data.preliminary" class="warn">Предварительная группировка. Проверка между частями не завершена.</div>
     <div v-if="!data.severityOnly" class="muted">
       Отбор секций {{ usd(costs.classify - (costs.severity ?? 0)) }}, исследования {{ usd(costs.subagent - (costs.repair ?? 0)) }},
-      исправление ссылок {{ usd(costs.repair ?? 0) }}, обобщение {{ usd(costs.agent - (costs.global ?? 0)) }},
+      исправление ссылок {{ usd(costs.repair ?? 0) }}, обобщение {{ usd(costs.agent - (costs.global ?? 0) - (costs.verification ?? 0)) }},
       сопоставление и проверка {{ usd(costs.global ?? 0) }}. Всего за запуск {{ usd(costs.total) }}.
     </div>
     <div v-for="[reason,n] of issues" :key="reason" class="warn">{{ reason }} — {{ n }}</div>

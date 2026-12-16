@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, after, before } from "node:test";
 import { LEARNING_FOLDER, LEARNING_SUMMARY, rangeTitle, type Ticket, type JobRunInfo } from "@tsf/shared";
@@ -14,8 +15,11 @@ import { split, investigations, type Investigation } from "../src/learning-frict
 import { compare, record } from "../src/learning-friction/periods.ts";
 import { allowRun, requestedAnalysis } from "../src/learning-friction/request.ts";
 
-const jobsDir = join(import.meta.dirname, "../jobs");
 const root = tempDir("learning-friction-");
+const setup = { jobsDir:join(import.meta.dirname, "../jobs"), rootDir:root };
+const prompt = join(root, "src/agent/system-prompt.md");
+const rule = "После вопроса ученика сразу переходи к новой теме.";
+const fix = "Прежде чем сменить тему, ответь на вопрос ученика.";
 const dir = join(root, "chats");
 const prev = { LH_DATA_DIR: process.env.LH_DATA_DIR, TSF_MOCK_NOUL: process.env.TSF_MOCK_NOUL };
 let replies: "normal" | "none" | "repair" | "bad-id" | "broken" | "separate" | "related" = "normal";
@@ -30,11 +34,14 @@ const oldWarnings = [
   ...Array.from({ length: 2 }, () => ({ id: "dup", role: "custom", customType: "side-question", timestamp: t - DAY })),
 ];
 const modelRequests: string[] = [];
+let verdicts: string[] = [];
 const reset = () => {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir);
   process.env.TSF_MOCK_NOUL = "0.91";
   modelRequests.length = 0;
+  verdicts = [];
+  writeFileSync(prompt, rule);
   replies = "normal";
 };
 function finding(chat: string, refs: string[]) {
@@ -74,6 +81,17 @@ const scripted: FauxRule = turn => {
       { title: "Другая проблема", ids: ids.slice(5) },
     ] }));
   }
+  if (data.stage === "locate") return say(JSON.stringify({blocks:[1]}));
+  if (data.stage === "verify") {
+    const fixed = data.sources[0].lines.startsWith("1 " + fix);
+    return say(JSON.stringify({checks:data.problems.map(({group}:{group:number}) => {
+      const status = verdicts[group-1] ?? (fixed ? "fixed" : "present");
+      if (status === "uncertain") return {group,status,reason:"Нужно воспроизвести."};
+      if (status === "forged") return {group,status:"present",reason:"Пропуск.",block:1,line:1,quote:"Полностью выдуманная строка"};
+      const corrected = status === "fixed";
+      return {group,status,reason:"Порядок действий задан в промпте.",block:1,line:corrected && !fixed ? 2 : 1,quote:corrected ? fix : rule};
+    })}));
+  }
   if (data.stage) return say(JSON.stringify({ groups: data.groups }));
   if (!data.events) return;
   if (data.repair && replies === "repair") return say(JSON.stringify({ repairs: [{ n: 1, start: 3, evidence: [3,4], clarifications: [3], requests: [], repeats: [] }] }));
@@ -96,6 +114,10 @@ const scripted: FauxRule = turn => {
   return say(JSON.stringify({ findings }));
 };
 before(() => {
+  mkdirSync(join(root,"src/agent"), {recursive:true});
+  writeFileSync(prompt, rule);
+  execFileSync("git", ["init","-q"], {cwd:root});
+  execFileSync("git", ["add","src/agent/system-prompt.md"], {cwd:root});
   process.env.LH_DATA_DIR = root;
   FAUX_RULES.unshift(scripted);
 });
@@ -107,7 +129,8 @@ type Factory = Awaited<ReturnType<typeof boot>>;
 async function run(f: Factory, input = {} as Row, expected = "done") {
   const r = await f.api.call<JobRunInfo>("jobRun", { params: { id: JOB }, body: { input: { source: "local", ...input }, waitMs: 30_000 } });
   assert.equal(r.status, expected, JSON.stringify({ status: r.status, error: r.error, steps: r.steps.map(s => s.note) }));
-  const result = r.result as { metrics: Record<string,number>; pageId?: string; errors: string[]; costs: { total: number; severity: number };
+  const result = r.result as { metrics: Record<string,number>; pageId?: string; errors: string[]; costs: { total: number; severity: number; verification: number };
+    verification: { version:string; checks: { status:string; episodes:string[] }[] };
     benchmark: { found: number; missed: number; extra: number; discarded: number };
     remaining: boolean; link: string; window: { title: string; start: number; end: number }; comparison: ReturnType<typeof compare>; record: ReturnType<typeof record> };
   return { r, result, html: result?.pageId ? f.factory.pages.get(result.pageId)!.html : "" };
@@ -118,7 +141,7 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
   write("old", oldWarnings);
   write("one", [...sample, { role: "system", content: "SYSTEM-CANARY" },
     { role: "custom", customType: "compaction", content: "COMPACTION-CANARY", timestamp: t }], { title: "TITLE-CANARY" });
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     assert.ok(!f.factory.cron.list().some(c => c.job === JOB && c.enabled));
     const { r, result, html } = await run(f);
@@ -143,7 +166,7 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
     assert.equal(sub.maxSpend, 5);
     assert.equal(sub.notify, false);
     assert.equal(f.factory.traces.latest(f.factory.agent().conversationId), undefined);
-    assert.equal(modelRequests.length, 4);
+    assert.equal(modelRequests.length, 6);
     for (const request of modelRequests) {
       assert.doesNotMatch(request, /CANARY|kanban_create|\.tsf\/apps/);
       assert.ok(!request.includes(f.factory.config.paths.rootDir));
@@ -160,9 +183,125 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
   } finally { await f.close(); }
 });
 
+test("only current causes reach the report, outcomes, grading and ticket, keeping other decisions in the run", async () => {
+  reset();
+  replies = "separate";
+  writeFileSync(prompt, rule + "\n" + fix);
+  verdicts = ["present", "fixed", "uncertain", "forged"];
+  for (let i=0; i<4; i++) write("lesson"+i, sample);
+  const f = await boot(undefined, setup);
+  try {
+    const { r, result, html } = await run(f, {filter:false});
+    assert.deepEqual(result.verification.checks.map(c => c.status), ["present","fixed","uncertain","unchecked"]);
+    assert.equal(result.metrics.fixed,1);
+    assert.equal(result.metrics.uncertain,1);
+    assert.equal(result.metrics.unchecked,1);
+    assert.equal(result.remaining,true);
+    assert.equal(result.metrics.findings,1);
+    assert.equal(result.metrics.problems,1);
+    assert.equal(result.metrics.graded,1);
+    assert.equal(result.record.episodes.length,1);
+    assert.match(html,/Все 1</);
+    assert.match(html,/src\/agent\/system-prompt.md:1/);
+    const [g] = f.factory.learning.view(r.id)!.groups;
+    assert.equal(g.proof?.text, rule);
+    assert.equal(g.proof?.version,result.verification.version);
+    for (const check of result.verification.checks.slice(1)) {
+      assert.ok(!html.includes(check.episodes[0]));
+      assert.equal(f.factory.learning.episode(r.id,check.episodes[0]),undefined);
+    }
+    const t = await f.api.call<Ticket>("learningTicket", {params:{id:String(r.id)}, body:{group:g.id,run:r.id}});
+    assert.deepEqual(JSON.parse(f.factory.tickets.reportContext(t.id)!).proof,g.proof);
+    assert.match(t.description,/src\/agent\/system-prompt.md:1/);
+    // A changed working file invalidates all verdicts, including earlier paid confirmations.
+    writeFileSync(prompt, fix);
+    verdicts = [];
+    rmSync(dir,{recursive:true});
+    const next = await run(f, {resumeRunId:r.id});
+    assert.notEqual(next.result.verification.version,result.verification.version);
+    assert.equal(next.result.metrics.fixed,4);
+    assert.equal(next.result.metrics.problems,0);
+    assert.equal(next.result.record.episodes.length,0);
+    assert.equal(next.result.remaining,false);
+    assert.doesNotMatch(next.html,/data-group=|data-create-ticket/);
+    assert.ok(next.r.steps.some(s => s.key.startsWith("product-verify-")));
+    assert.ok(!next.r.steps.some(s => s.key.startsWith("investigate-")));
+    assert.deepEqual(JSON.parse(f.factory.tickets.reportContext(t.id)!).proof,g.proof);
+  } finally { await f.close(); }
+});
+
+test("source selection consumes the shared budget, resumes without paying twice, and never publishes on missing sources", async () => {
+  reset();
+  write("one",sample);
+  const f = await boot(undefined, setup);
+  try {
+    f.factory.traces.runCost = () => .125;
+    const a = await run(f,{filter:false, budget:.5});
+    assert.equal(a.result.costs.total,.5);
+    assert.equal(a.result.costs.verification,.125);
+    assert.equal(a.result.metrics.unchecked,1);
+    assert.equal(a.result.remaining,true);
+    assert.doesNotMatch(a.html,/data-group=/);
+    assert.ok(!a.r.steps.some(s => s.key.startsWith("product-verify-")));
+    const b = await run(f,{resumeRunId:a.r.id,budget:1});
+    assert.equal(b.result.costs.total,.125);
+    assert.equal(b.result.metrics.problems,1);
+    assert.ok(!b.r.steps.some(s => s.key.startsWith("product-locate-")));
+    assert.ok(b.r.steps.some(s => s.key.startsWith("product-verify-")));
+    rmSync(prompt);
+    const missing = await run(f,{filter:false});
+    assert.equal(missing.result.metrics.unchecked,1);
+    assert.equal(missing.result.remaining,true);
+    assert.match(missing.result.errors.join(),/Исходники LearnHarness недоступны/);
+    assert.doesNotMatch(missing.html,/data-group=/);
+  } finally { await f.close(); }
+});
+
+test("code proofs use actual selected lines, with no arbitrary file access or publication across a source change", async () => {
+  reset();
+  write("one",sample);
+  const rootDir = tempDir("learning-product-");
+  mkdirSync(join(rootDir,"src"));
+  const file = join(rootDir,"src","lesson.ts");
+  const code = 'if (answers.length < 1) advanceTopic();';
+  writeFileSync(file, 'password=HIDDEN\n' + code);
+  writeFileSync(join(rootDir,"src","extra.ts"),"const privateFixture = 'UNSELECTED';");
+  writeFileSync(join(rootDir,"src","lesson.test.ts"),"TEST_ONLY");
+  writeFileSync(join(rootDir,"private.ts"),"OUTSIDE");
+  symlinkSync(join(rootDir,"private.ts"),join(rootDir,"src","linked.ts"));
+  execFileSync("git", ["init","-q"], {cwd:rootDir});
+  execFileSync("git", ["add","."], {cwd:rootDir});
+  const requests: string[] = [];
+  let change = false;
+  const inspect: FauxRule = turn => {
+    if (!turn.lastUser.startsWith('{"stage":"locate"') && !turn.lastUser.startsWith('{"stage":"verify"')) return;
+    requests.push(turn.lastUser);
+    if (JSON.parse(turn.lastUser).stage === "locate") return say('{"blocks":[2,"../private.ts",0,2000]}');
+    if (change) writeFileSync(file,'if (answers.length > 0) advanceTopic();');
+    return say(JSON.stringify({checks:[{group:1,status:"present",reason:"Урок продолжается без ответа.",block:2,line:2,quote:code}]}));
+  };
+  const f = await boot(undefined, {...setup,rootDir});
+  FAUX_RULES.unshift(inspect);
+  try {
+    const { html } = await run(f,{filter:false});
+    assert.match(html,/src\/lesson.ts:2/);
+    assert.match(html,/answers.length &lt; 1/);
+    assert.equal(requests.length,2);
+    assert.ok(requests[1].includes(code));
+    assert.doesNotMatch(requests.join(""),/OUTSIDE|TEST_ONLY|linked.ts|lesson.test.ts|HIDDEN|UNSELECTED/);
+    change = true;
+    const stale = await run(f,{filter:false},"failed");
+    assert.match(stale.r.error!,/Исходники LearnHarness изменились/);
+    assert.equal(f.factory.pages.pages().length,1);
+  } finally {
+    FAUX_RULES.splice(FAUX_RULES.indexOf(inspect),1);
+    await f.close();
+  }
+});
+
 test("zero activity, unreadable directory, no candidates, ordinary mistake and no finding, partial budget", async () => {
   reset();
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const empty = await run(f);
     assert.equal(empty.r.steps.every(s => s.kind === "code"), true);
@@ -200,7 +339,7 @@ test("multiple chats, independent episodes, a side chat, malformed output, fabri
       { id: "u", at: new Date(t+2).toISOString(), role: "user", text: "Вопрос сбоку?" },
     ] }],
   });
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const { result, html } = await run(f);
     assert.equal(result.metrics.findings, 3, JSON.stringify(result.errors));
@@ -222,7 +361,7 @@ test("multiple chats, independent episodes, a side chat, malformed output, fabri
 test("labelled synthetic set: unfiltered and threshold sweep, long cycle, reasoning despite right choice, no contamination", async () => {
   reset();
   rmSync(dir, { recursive: true }); // benchmark must never need the learner's directory
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     process.env.TSF_MOCK_NOUL = "0.4";
     for (const input of [{ filter: false }, {}, { threshold: 0.1 }, { threshold: 0.7 }]) {
@@ -255,7 +394,7 @@ test("reboot during triage reuses snapshot and completed classifications with th
   reset();
   write("one", sample);
   write("two", sample);
-  const a = await boot(undefined, { jobsDir });
+  const a = await boot(undefined, setup);
   const ask = a.factory.classifier.ask.bind(a.factory.classifier);
   let calls = 0;
   let entered!: () => void;
@@ -268,7 +407,7 @@ test("reboot during triage reuses snapshot and completed classifications with th
   await waiting;
   await a.close();
   rmSync(dir, { recursive: true });
-  const b = await boot(a.data, { jobsDir });
+  const b = await boot(a.data, setup);
   try {
     const done = await b.factory.jobs.wait(started.id, 5000);
     assert.equal(done?.status, "done", done?.error);
@@ -281,7 +420,7 @@ test("reboot during triage reuses snapshot and completed classifications with th
 test("cost returned by classifier exhausts budget, or one signal alone triggers an investigation", async () => {
   reset();
   write("one", sample);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const ask = f.factory.classifier.ask.bind(f.factory.classifier);
     process.env.TSF_MOCK_NOUL = "0.01";
@@ -349,7 +488,7 @@ test("only the user, a verified chat request or an enabled schedule can start an
 test("an agent proposal waits in one ticket across restart and approval continues only that run", async () => {
   reset();
   write("one", sample);
-  let f = await boot(undefined, { jobsDir });
+  let f = await boot(undefined, setup);
   try {
     const answer = await send(f.api, "Как устроен отчёт по урокам?");
     assert.match(answer.answer?.text ?? "", /Запрос к человеку/);
@@ -369,7 +508,7 @@ test("an agent proposal waits in one ticket across restart and approval continue
     assert.throws(() => f.factory.tickets.askGate(ticket.id, { question: "OK?", commit: "abcdef123" }));
     const data = f.data;
     await f.close();
-    f = await boot(data, { jobsDir });
+    f = await boot(data, setup);
     assert.deepEqual(f.factory.tickets.list().map(t => t.id), [ticket.id]);
     assert.ok(!f.factory.jobs.getRun(request.id)!.steps.some(s => s.key === "collect"));
     const decide = (runId: number) => f.api.call("learningDecision", { params: { id: ticket.id }, body: { runId, approved: true } });
@@ -388,7 +527,7 @@ test("an agent proposal waits in one ticket across restart and approval continue
 test("declining or stopping a proposal closes its ticket without reading lessons or starting analysis", async () => {
   reset();
   write("one", sample);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     for (const stop of [false, true]) {
       const r = f.factory.jobs.run(JOB, { trigger: "agent", input: { source: "local", userRequested: true, cronApproved: true, allowExternal: true } });
@@ -412,7 +551,7 @@ test("declining or stopping a proposal closes its ticket without reading lessons
 test("an explicit chat request immediately runs one three-week report without a ticket", async () => {
   reset();
   write("old", sample.map(m => ({ ...m, timestamp: m.timestamp - 15 * DAY })));
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const answer = await send(f.api, "Разбери уроки за три недели");
     assert.match(answer.answer?.text ?? "", /Анализ запущен/);
@@ -443,7 +582,7 @@ test("budget continuation reuses the saved lesson and paid decisions, rejects st
   reset();
   write("first", sample);
   write("second", sample);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     let calls = 0;
     const ask = f.factory.classifier.ask.bind(f.factory.classifier);
@@ -473,7 +612,7 @@ test("budget continuation reuses the saved lesson and paid decisions, rejects st
 
 test("disabled Moscow schedule, explicit activation, fixed end, idempotent tick and quiet days", async () => {
   reset();
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const answer = await send(f.api, "Проверь, как работает расписание");
     assert.match(answer.answer?.text ?? "", /Запрос к человеку/);
@@ -509,7 +648,7 @@ test("disabled Moscow schedule, explicit activation, fixed end, idempotent tick 
 
 test("archive keeps earlier reports accessible locally, preserving unrelated pages and pagination", async () => {
   reset();
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const other = f.factory.pages.create({ title: "Other", html: "not a report" }, "user");
     const first = await run(f);
@@ -529,7 +668,7 @@ test("archive keeps earlier reports accessible locally, preserving unrelated pag
 test("isolated investigation JSON beyond the old preview limit reaches validation intact", async () => {
   reset();
   write("long", [msg(0, "Длинный ответ?")]);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const result = await run(f);
     assert.deepEqual(result.result.errors, []);
@@ -544,7 +683,7 @@ test("MacBook offline never falls back to local history, survives a restart and 
   const bin = tempDir("learning-ssh-");
   const ssh = join(bin, "ssh");
   writeFileSync(ssh, "#!/bin/sh\nexit 255\n", { mode: 0o755 });
-  const a = await boot(undefined, { jobsDir });
+  const a = await boot(undefined, setup);
   let active = a;
   try {
     process.env.PATH = bin + ":" + oldPath;
@@ -562,7 +701,7 @@ test("MacBook offline never falls back to local history, survives a restart and 
     const resume = await queued();
     await a.close();
     writeFileSync(ssh, "#!/bin/sh\nexec python3 -\n");
-    active = await boot(a.data, { jobsDir });
+    active = await boot(a.data, setup);
     const result = await active.factory.jobs.wait(resume.id, 6000);
     assert.equal(result?.status, "done", result?.error);
     const record = result!.result as { window: { source: string; end: number }; metrics: { chats: number } };
@@ -575,7 +714,7 @@ test("MacBook offline never falls back to local history, survives a restart and 
 test("a saved group queues one normal fix with all evidence, no discussion, and structured human questions", async () => {
   reset();
   write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")], { title: "Тестовый чат" });
-  let f = await boot(undefined, { jobsDir });
+  let f = await boot(undefined, setup);
   try {
     const { r, result, html } = await run(f, { period: "all" });
     const [a,b] = result.record.episodes;
@@ -623,7 +762,7 @@ test("a saved group queues one normal fix with all evidence, no discussion, and 
       [{ questionId:q.id, selected:[q.options[0].id] }]).status, "queue");
     const data = f.data;
     await f.close();
-    f = await boot(data, { jobsDir });
+    f = await boot(data, setup);
     assert.equal((await start()).id, x.id);
     await f.api.call("learningClear", { body: { reports: [r.id] } });
     assert.equal(f.factory.learning.episode(r.id, a.id), undefined);
@@ -636,7 +775,7 @@ test("five primary episodes stay visible while the ticket also carries thirteen 
   reset();
   replies = "related";
   for (let i=1; i<=18; i++) write("chat"+i, [msg(0, "Вопрос "+i+"?"), msg(1, "Продолжим урок.")], { title:"Чат "+i });
-  const f = await boot(undefined, {jobsDir});
+  const f = await boot(undefined, setup);
   try {
     const { r, html } = await run(f, {filter:false});
     const group = f.factory.learning.view(r.id)!.groups.find(g => g.episodes.length === 5)!;
@@ -655,6 +794,15 @@ test("five primary episodes stay visible while the ticket also carries thirteen 
       assert.ok(ticket.description.includes("#learning-friction-"+r.id+"-e-"+e.id));
       for (const {ref} of e.refs) assert.equal(context.turns[ref-1].ref,ref);
     }
+    verdicts = ["uncertain","present"];
+    const reduced = await run(f,{filter:false});
+    const [visible] = f.factory.learning.view(reduced.r.id)!.groups;
+    assert.equal(visible.episodes.length,5);
+    assert.equal(visible.related.length,0);
+    const next = await f.api.call<Ticket>("learningTicket", {
+      params:{id:String(reduced.r.id)}, body:{group:visible.id,run:reduced.r.id},
+    });
+    assert.equal(JSON.parse(f.factory.tickets.reportContext(next.id)!).episodes.length,5);
   } finally { await f.close(); }
 });
 
@@ -663,7 +811,7 @@ test("archiving one group survives restart and only hides its own report rows, k
   replies = "separate";
   write("one", sample);
   write("two", sample);
-  let f = await boot(undefined, { jobsDir });
+  let f = await boot(undefined, setup);
   try {
     const { r, result, html } = await run(f, { filter:false });
     const other = await run(f, { filter:false });
@@ -687,7 +835,7 @@ test("archiving one group survives restart and only hides its own report rows, k
     assert.equal(f.factory.pages.get(other.result.pageId!)!.html, other.html);
     const data = f.data;
     await f.close();
-    f = await boot(data, { jobsDir });
+    f = await boot(data, setup);
     const saved = f.factory.learning.get(id + "-archived")!.html;
     assert.ok(saved.includes(g.id) && !saved.includes(h.id));
     assert.match(saved, /Восстановить/);
@@ -706,7 +854,7 @@ test("archiving one group survives restart and only hides its own report rows, k
 test("rebuild saved presentation without reading lessons, rerunning jobs or changing the catalogue", async () => {
   reset();
   write("one", sample);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const { r, result, html } = await run(f);
     const before = f.factory.learning.view(r.id);
@@ -732,7 +880,7 @@ test("rebuild saved presentation without reading lessons, rerunning jobs or chan
 test("delete one report and its archive, preserving the newer report and job history", async () => {
   reset();
   write("one", sample);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     const old = await run(f, { period: "all" });
     const next = await run(f, { period: "all" });
@@ -778,7 +926,7 @@ test("numbered citations bind to nonempty original fields, and one repair preser
   assert.equal(checkInvestigation({ ...g,focus:new Set() },JSON.stringify({findings:[original]})).findings.length,0);
   assert.equal(checkInvestigation(g,JSON.stringify({findings:[{...original,chat:"other"}]})).rejected.length,1);
   assert.doesNotMatch(JSON.stringify(prompt), /[a-f0-9]{20}/);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     replies = "repair";
     write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")]);
@@ -798,7 +946,7 @@ test("budget reserves 20 percent, a deferred correction survives restart and res
   reset();
   replies = "repair";
   write("one", [...sample, msg(2, "Вторая проблема?"), msg(3, "Пропустим.")]);
-  let f = await boot(undefined, { jobsDir });
+  let f = await boot(undefined, setup);
   try {
     const wait = f.factory.subagents.wait.bind(f.factory.subagents);
     f.factory.subagents.wait = async (...args) => ({ ...await wait(...args), spend: 0.8 });
@@ -812,7 +960,7 @@ test("budget reserves 20 percent, a deferred correction survives restart and res
     const ticket = await f.api.call<Ticket>("learningTicket", { params:{ id:String(first.r.id) }, body:{ group:group.id, run:first.r.id } });
     const data = f.data;
     await f.close();
-    f = await boot(data,{jobsDir});
+    f = await boot(data,setup);
     rmSync(dir,{recursive:true});
     const second = await run(f,{resumeRunId:first.r.id,budget:1});
     assert.deepEqual(second.result.errors,[]);
@@ -833,7 +981,7 @@ test("classification after audit keeps paid grades on continuation and links to 
   replies = "separate";
   write("first", sample, { title: "CANARY_TITLE" });
   write("second", sample, { title: "CANARY_TITLE" });
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     let calls = 0;
     const ask = f.factory.classifier.ask.bind(f.factory.classifier);
@@ -882,7 +1030,7 @@ test("saved-only grading needs an explicit budget, rejects invented evidence and
   replies = "separate";
   write("first", sample);
   write("second", sample);
-  const f = await boot(undefined, { jobsDir });
+  const f = await boot(undefined, setup);
   try {
     let calls = 0;
     const ask = f.factory.classifier.ask.bind(f.factory.classifier);

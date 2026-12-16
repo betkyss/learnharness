@@ -128,6 +128,8 @@ export function renderView(view: Catalogue, limit = maxHtml, open?: string, inli
         <span data-lessons>${esc(lessons[0])}${lessons.length > 1 ? " и ещё " + (lessons.length-1) : ""}</span>
         <span data-count>${episodeCount(g.episodes.length)}</span></span></summary>
       <p>${prose(g.behavior)} ${prose(g.effect)}</p>
+      ${g.proof ? `<details class="proof"><summary class="muted small">${esc(g.proof.path)}:${g.proof.line}</summary>
+        <p>${esc(g.proof.reason)}</p><code>${esc(g.proof.text)}</code></details>` : ""}
       ${root ? controls(root,g) : ""}
       ${entries}<button type="button" class="report-link" data-extra hidden></button>
       </details>`;

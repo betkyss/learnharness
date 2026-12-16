@@ -1,4 +1,5 @@
 import type { Finding } from "./analysis.ts";
+import type { SourceProof } from "./product.ts";
 import { hash } from "./history.ts";
 import type { ReportData } from "./run.ts";
 import type { Assessment } from "./severity.ts";
@@ -16,6 +17,7 @@ export type Group = {
   review?: string[];
   severity?: Assessment;
   archived?: boolean;
+  proof?: SourceProof;
 };
 export type Catalogue = {
   root?: number;
@@ -49,6 +51,7 @@ export function catalogue(data: ReportData, old?: Catalogue, tickets = new Set<s
       id, title: p.title, binding: same?.binding ?? id, review, history,
       // Preserve the choice on continuation, but never hide a merged active problem.
       ...(before.length && before.every(g => g.archived) ? { archived: true } : {}),
+      ...(p.proof ? { proof:p.proof } : {}),
       behavior: p.behavior || (p.episodes.length > 1 ? "Пример из группы\n" : "") + p.episodes[0].tutor, effect: p.effect || p.episodes[0].difficulty,
       episodes: p.episodes.map(item), related: (p.related ?? []).map(item),
     };

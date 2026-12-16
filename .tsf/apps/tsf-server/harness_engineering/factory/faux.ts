@@ -14,6 +14,10 @@ const PAGE_HTML = `<div class="stack">
 
 export const FAUX_RULES: FauxRule[] = [
   (turn) => {
+    if (turn.lastUser.startsWith('{"stage":"locate"') && turn.lastUser.includes("Почему? Тест Pages"))
+      return say('{"blocks":[1]}');
+    if (turn.lastUser.startsWith('{"stage":"verify"') && turn.lastUser.includes("Почему? Тест Pages"))
+      return say('{"checks":[{"group":1,"status":"present","reason":"Промпт требует смены темы.","block":1,"line":1,"quote":"Сразу переходи к новой теме."}]}');
     if (turn.lastUser.startsWith('{"stage":') && turn.lastUser.includes("Почему? Тест Pages"))
       return say(JSON.stringify({ groups: JSON.parse(turn.lastUser).groups }));
     if (turn.lastUser.startsWith("[") && turn.lastUser.includes("Почему? Тест Pages"))

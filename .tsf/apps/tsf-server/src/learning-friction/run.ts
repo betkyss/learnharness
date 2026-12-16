@@ -9,6 +9,8 @@ import { counts, hash, type Snapshot } from "./history.ts";
 import { compare, record } from "./periods.ts";
 import { details } from "./cards.ts";
 import { prepare, renderView } from "./report.ts";
+import { checkCurrent } from "./current.ts";
+import { productSources } from "./product.ts";
 import { assessGroups } from "./severity.ts";
 import { examples, evaluate } from "./examples.ts";
 import { investigations, payload, split, type Decision, type Investigation } from "./sections.ts";
@@ -19,9 +21,10 @@ function history(job: JobContext, end: number, days: number, omit = 0) {
 }
 
 function expenses(job: JobContext) {
-  const costs = { classify: 0, subagent: 0, agent: 0, code: 0, total: 0, repair: 0, global: 0, severity: 0 };
+  const costs = { classify: 0, subagent: 0, agent: 0, code: 0, total: 0, repair: 0, global: 0, severity: 0, verification: 0 };
   for (const step of job.factory.jobs.getRun(job.runId)!.steps) {
     if (step.key.startsWith("repair-")) costs.repair += step.cost;
+    if (step.key.startsWith("product-")) costs.verification += step.cost;
     if (step.key.startsWith("severity-")) costs.severity += step.cost;
     if (/^group-(global|audit)-/.test(step.key)) costs.global += step.cost;
     costs[step.kind] += step.cost;
@@ -90,7 +93,7 @@ export async function analyze(job: JobContext) {
   if (!allowRun(job)) {
     if (job.trigger === "cron") throw new Error("Не подтверждён автоматический анализ.");
     const subject = benchmark ? "синтетические примеры" : window.title + " МСК, " + sourceName(window.source);
-    const data = benchmark ? "Внешние модели получат только тестовые примеры." : "Внешние модели получат диалоги из уроков.";
+    const data = benchmark ? "Внешние модели получат только тестовые примеры." : "Внешние модели получат диалоги и фрагменты кода и промптов LearnHarness.";
     await job.step("consent", () => store.confirm(job,
       `Запуск №${job.runId} — ${subject}. ${data} Бюджет $${cfg.budget}. Последний ответ может превысить бюджет.`));
   }
@@ -159,28 +162,36 @@ export async function analyze(job: JobContext) {
   })));
   const investigated = await investigate(job, groups, cfg, spent, errors, previous);
   const previousIds = previous ? new Set(store.view(root)?.groups.flatMap(g => g.episodes.map(e => e.id))) : undefined;
-  const findings = deduplicate(investigated.findings, previousIds);
-  const summary = await groupFindings(job, findings, investigated.spent, cfg.budget, errors, previous);
+  const candidates = deduplicate(investigated.findings, previousIds);
+  const summary = await groupFindings(job, candidates, investigated.spent, cfg.budget, errors, previous);
   const { entry } = summary;
+  // Benchmarks measure detection on synthetic lessons, independently of the installed product.
+  const current = benchmark ? undefined : await checkCurrent(job, summary.groups, snapshot.lessons, summary.spent, cfg.budget, errors, previous);
+  const published = current?.groups ?? summary.groups;
+  const included = new Set(published.flatMap(g => g.episodes.map(e => e.id)));
+  const findings = candidates.filter(f => included.has(f.id));
   const daily = record(end, snapshot.lessons, findings, cfg, errors.length > 0, window.start);
   const metrics = {
     ...stats, sections: decisions.size, assessed: classification.filter(d => !d.skipped).length,
     selected: classification.filter(d => d.selected).length, ...investigated.stats,
-    duplicates: investigated.findings.length - findings.length, skippedFields: snapshot.errors.filter(e => e.includes("поле с возможным секретом")).length,
+    duplicates: investigated.findings.length - candidates.length, skippedFields: snapshot.errors.filter(e => e.includes("поле с возможным секретом")).length,
     unprocessed: classification.filter(d => d.skipped || d.selected).length - investigated.stats.investigated,
-    findings: findings.length, problems: summary.groups.length, recurring: summary.groups.filter(g => g.episodes.length > 1).length,
+    ...current?.metrics, findings: findings.length, problems: published.length, recurring: published.filter(g => g.episodes.length > 1).length,
   };
-  const data: ReportData = { ...summary, run: job.runId, snapshot, metrics, errors, cfg, benchmark, window,
+  const data: ReportData = { ...summary, groups:published, run: job.runId, snapshot, metrics, errors, cfg, benchmark, window,
     root: benchmark ? undefined : root };
   const episodes = details(data);
   const prior = previous ? store.view(root) : undefined;
   const view = prepare(data, prior);
-  const grading = await assessGroups(job, view, new Map(episodes.map(e => [e.id, e.detail])), daily, summary.spent, cfg.budget, errors, prior);
-  const remaining = investigated.remaining || summary.remaining || classification.some(d => !!d.skipped) || !!grading.ungraded;
+  const grading = await assessGroups(job, view, new Map(episodes.map(e => [e.id, e.detail])), daily, current?.spent ?? summary.spent, cfg.budget, errors, prior);
+  const remaining = investigated.remaining || summary.remaining || !!current?.metrics.unchecked || classification.some(d => !!d.skipped) || !!grading.ungraded;
   const costs = expenses(job);
   if (costs.total > cfg.budget) errors.push("Последний ответ провайдера превысил остаток бюджета.");
   daily.partial = view.partial = errors.length > 0;
-  const pageId = await job.step("publish", () => {
+  const pageId = await job.step("publish", async () => {
+    if (current?.version && (await productSources(job.rootDir)).version !== current.version)
+      throw new Error("Исходники LearnHarness изменились во время проверки. Устаревший отчёт не опубликован.");
+    job.signal.throwIfAborted();
     const headline = `Уроков — ${stats.chats}, эпизодов — ${findings.length}${errors.length ? ", частичный отчёт" : ""}`;
     if (benchmark) {
       const pages = job.factory.pages;
@@ -202,7 +213,7 @@ export async function analyze(job: JobContext) {
   const status = !stats.chats ? "Уроков не было. Стоимость $0" : errors.length ? "Частичный отчёт" : "Отчёт";
   return { summary: `${status} — ${window.title} МСК. Проверено ${metrics.assessed} из ${metrics.sections} частей. ${pageId}`,
     pageId, link: "#" + pageId, window, remaining, preliminary: summary.preliminary, metrics: { ...metrics, ...grading }, costs, errors, classification, elapsedMs: Date.now() - started,
-    ...(benchmark ? { benchmark: evaluate(findings, work, decisions), cfg } : { record: daily }) };
+    ...(benchmark ? { benchmark: evaluate(findings, work, decisions), cfg } : { record: daily, verification: { version:current?.version, checks:current?.checks } }) };
 }
 
 export interface ReportData {

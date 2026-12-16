@@ -70,7 +70,7 @@ async function start() {
     </label>
     <button class="btn primary" type="submit" :disabled="busy || !!error">{{ resume ? "Продолжить анализ" : "Создать отчёт" }}</button>
     <span v-if="!error" class="notice faint">
-      {{ selected().title }} МСК, {{ sourceName(selected().source) }}. Диалоги получат внешние модели.
+      {{ selected().title }} МСК, {{ sourceName(selected().source) }}. Внешние модели получат диалоги и фрагменты кода и промптов LearnHarness.
       Последний ответ может превысить бюджет. Если уроков нет, стоимость $0.
     </span>
     <span v-if="overlap" class="notice warn">Этот период пересекается с прошлым отчётом. Повторный анализ тех же реплик оплачивается заново.</span>

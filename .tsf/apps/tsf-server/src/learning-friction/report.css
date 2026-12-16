@@ -27,6 +27,9 @@
 .friction .lesson { font-size:.91em; font-weight:400; margin-left:6px }
 .friction .episode p { font-weight:400; margin:6px 0 }
 .friction .badge.warn .report-link { color:inherit; padding:0 }
+.friction .proof { margin:0 0 12px }
+.friction .proof summary { width:fit-content; padding:2px 0; font-weight:400; text-decoration:underline; text-underline-offset:3px }
+.friction .proof code { white-space:pre-wrap; overflow-wrap:anywhere }
 .friction .group-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
 .friction [data-archive-group="archive"] { color:var(--muted); background:transparent }
 .friction [data-archive-group="archive"]:hover { color:var(--text) }
