@@ -373,6 +373,18 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.match(teacher, /nothing to rush/, "the goal reiteration composes");
 	});
 
+	it("answers direct questions before diagnostics and mid-lesson checks without bypassing plan confirmation", () => {
+		const probe = composeInstructions("prober");
+		const teacher = composeInstructions("teacher");
+		assert.match(probe, /2–3 plain sentences before any diagnostic question or plan/);
+		assert.match(probe, /Never count your explanation or its repetition as evidence/);
+		assert.match(probe, /no experience is enough to start from the basics/);
+		assert.match(probe, /don't survey every topic before handing off/);
+		assert.match(teacher, /still unanswered, give the gist .* before presenting the plan/);
+		assert.match(teacher, /first full teaching step for after confirmation/);
+		assert.match(teacher, /direct question mid-lesson.*before another prediction or check/);
+	});
+
 	it("the prober brackets the learner's edge without a rigid question sequence or forced miss", () => {
 		const prober = composeInstructions("prober");
 		assert.match(prober, /A single question can reveal several strands/);
