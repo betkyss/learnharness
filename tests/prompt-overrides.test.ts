@@ -229,6 +229,16 @@ describe("the source-derived segment list", () => {
 		}
 	});
 
+	it("carries an explicit syntax gap from assessment into the prediction rules", () => {
+		const probe = effectivePromptSegments("prober", {}).find(s => s.path === "prober/10-probe-doctrine.md");
+		const teacher = effectivePromptSegments("teacher", {}).find(s => s.path === "teacher/28-predictions.md");
+		assert.ok(probe && !probe.enabled && teacher && !teacher.enabled);
+		assert.match(probe.sourceText, /stop probing through that notation, even after a correct pick/);
+		assert.match(probe.sourceText, /exact unfamiliar operation or argument and the pending task/);
+		assert.match(teacher.sourceText, /assessment or learner flags unfamiliar syntax.*pause predictions/);
+		assert.match(teacher.sourceText, /Teach one missing operation first.*Check that the learner can read or use.*return to the original task/);
+	});
+
 	it("effective segments: switch+file → override; either missing → source text", () => {
 		promptOverrides.writeOverride("teacher/20-teaching.md", "MY WAY");
 		const switches = { "teacher/20-teaching.md": true, "system-prompt.md": false };
