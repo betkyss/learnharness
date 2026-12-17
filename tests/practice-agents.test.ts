@@ -373,6 +373,15 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.match(teacher, /nothing to rush/, "the goal reiteration composes");
 	});
 
+	it("grounds predictions in the ordinary interaction before varying one condition", () => {
+		const teacher = composeInstructions("teacher");
+		const rule = teacher.split("\n").find(line => line.includes("Predict the change, not the roles"));
+		assert.ok(rule);
+		assert.match(rule, /unfamiliar participants or handoffs.*short chain: who starts it.*who receives each result/);
+		assert.match(rule, /intermediary or repeated back-and-forth.*sequence diagram.*Then change one condition/);
+		assert.match(rule, /Skip the recap when the learner has already demonstrated the flow/);
+	});
+
 	it("answers direct questions before diagnostics and mid-lesson checks without bypassing plan confirmation", () => {
 		const probe = composeInstructions("prober");
 		const teacher = composeInstructions("teacher");
