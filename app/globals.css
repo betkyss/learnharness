@@ -1243,6 +1243,14 @@ blockquote[data-streamdown="blockquote"] { padding-left: var(--lh-md-quote-inset
 	--lh-traffic-lights-width: 92px;
 	--lh-traffic-lights-height: 60px;
 }
+/* A desktop window has no outer scrolling surface. Keep overflowing
+   descendants from extending the document or scrolling the shell on focus.
+   The transcript and side panels own their individual scrollports. */
+html.lh-electron[data-lh-platform="darwin"] body {
+	position: fixed;
+	inset: 0;
+	overflow: clip;
+}
 .lh-electron[data-lh-platform="darwin"] .lh-lights-gutter {
 	padding-left: calc(var(--lh-traffic-lights-width) / var(--lh-zoom));
 }
