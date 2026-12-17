@@ -488,3 +488,15 @@ describe("depthAnchor force", () => {
 		assert.ok(r("loner") < 60, `the orphan follows gravity to the center, not the ring (r=${r("loner").toFixed(0)})`);
 	});
 });
+
+it("settles a newly added lesson together before any drag, not on independent rim anchors", () => {
+	const previous = new Map([["left", { x: -900, y: 0 }], ["right", { x: 900, y: 0 }]]);
+	const members = Array.from({ length: 60 }, (_, i) => `lesson-${i}`);
+	const nodes = [...previous.keys(), ...members].map(node);
+	const edges = members.slice(1).map((to, i) => ({ from: members[i]!, to }));
+	const positions = incrementalLayout(nodes, edges, previous, { clusters: [{ members }] });
+	for (const axis of ["x", "y"] as const) {
+		const values = members.map(id => positions.get(id)![axis]);
+		assert.ok(Math.max(...values) - Math.min(...values) < 900);
+	}
+});

@@ -118,3 +118,15 @@ describe("seedMissingNodePositions (ledger stragglers)", () => {
 		assert.equal(out.size, 0);
 	});
 });
+
+it("keeps missing members near the saved lesson without moving existing points", () => {
+	const saved = { x: 800, y: 40 };
+	const known = new Map([["saved", saved], ["other", { x: -800, y: 0 }]]);
+	const members = ["saved", "new1", "new2"];
+	const out = seedMissingNodePositions([...members, "other"].map(id => ({ id })), known, [{ members }]);
+	assert.equal(out.get("saved"), saved);
+	for (const id of members.slice(1)) {
+		const p = out.get(id)!;
+		assert.ok(Math.hypot(p.x - saved.x, p.y - saved.y) < 50);
+	}
+});
