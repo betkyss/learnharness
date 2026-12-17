@@ -533,6 +533,38 @@ export interface IncrementalLayoutOptions {
 	impLinks?: ReadonlyArray<ImpLink>;
 }
 
+/** One starting area per lesson, not one independent rim anchor per node.
+ * Existing members locate the area when a lesson grows. Only return new
+ * coordinates: the saved layout remains authoritative. */
+export function clusterSeeds(
+	clusters: NonNullable<IncrementalLayoutOptions["clusters"]>,
+	known: ReadonlyMap<string, Position>,
+	center: Position,
+	radius: number,
+): Map<string, Position> {
+	const seeds = new Map<string, Position>();
+	for (const { members } of clusters) {
+		if (members.length < 2) continue;
+		let x = 0, y = 0, count = 0;
+		const missing: string[] = [];
+		for (const id of members) {
+			const p = known.get(id);
+			if (!p) missing.push(id);
+			else { x += p.x; y += p.y; count++; }
+		}
+		if (!missing.length) continue;
+		const angle = seededRandom(members[0]!)() * 2 * Math.PI;
+		const cx = count ? x / count : center.x + radius * Math.cos(angle);
+		const cy = count ? y / count : center.y + radius * Math.sin(angle);
+		missing.forEach((id, i) => {
+			const theta = angle + i * 2.39996323;
+			const r = 18 * Math.sqrt(i + 1);
+			seeds.set(id, { x: cx + r * Math.cos(theta), y: cy + r * Math.sin(theta) });
+		});
+	}
+	return seeds;
+}
+
 /**
  * One incremental settle. `nodes`/`edges` describe the CURRENT graph;
  * `previous` is the positions ledger (empty on the very first settle —
@@ -607,9 +639,10 @@ export function incrementalLayout(
 	rimRadius += 4;
 
 	// Seed every node.
+	const seeds = hasCore && options.clusters ? clusterSeeds(options.clusters, anchors, { x: cx, y: cy }, rimRadius) : undefined;
 	const simNodes: LayoutNode[] = nodes.map((node) => {
 		const rand = seededRandom(node.id);
-		const anchor = anchors.get(node.id);
+		const anchor = anchors.get(node.id) ?? seeds?.get(node.id);
 		let x: number;
 		let y: number;
 		if (anchor) {

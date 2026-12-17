@@ -73,7 +73,7 @@ import { ThinSelect } from "@/components/settings/controls";
 import Link from "next/link";
 import { GraphOutline } from "./graph-outline";
 import { FileTextIcon, ListTreeIcon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
-import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
+import { clusterSeeds, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, shouldRestoreCamera, usesPhoneGraphLayout, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
@@ -180,7 +180,7 @@ export function renameSessionsPatch(snapshot: Pick<GraphSnapshot, "sessions">, i
 
 /** Seed positions for nodes the ledger doesn't know yet (hygiene,
  *  2026-09-23 fix wave): they used to fall through to a ?? 0 and dump
- *  at the origin. Place them on a deterministic ring around the known
+ *  at the origin. Seed lesson members together; place stragglers on a ring around the known
  *  positions' centroid — angle hashed from the id (FNV-1a), golden-angle
  *  spiral offset so even hash collisions spread. Stable across
  *  remounts, far enough off the mass to see, and they relax with the
@@ -188,6 +188,7 @@ export function renameSessionsPatch(snapshot: Pick<GraphSnapshot, "sessions">, i
 export function seedMissingNodePositions(
 	nodes: readonly { id: string }[],
 	positions: Map<string, { x: number; y: number }>,
+	clusters: readonly { members: readonly string[] }[] = [],
 ): Map<string, { x: number; y: number }> {
 	if (positions.size === 0 || nodes.every((n) => positions.has(n.id))) return positions;
 	let minX = Infinity;
@@ -203,6 +204,7 @@ export function seedMissingNodePositions(
 	const cx = (minX + maxX) / 2;
 	const cy = (minY + maxY) / 2;
 	const radius = Math.max(maxX - minX, maxY - minY, 40) * 0.7 + 20;
+	for (const [id, point] of clusterSeeds(clusters, positions, { x: cx, y: cy }, radius)) positions.set(id, point);
 	const missing = nodes.filter((n) => !positions.has(n.id));
 	missing.forEach((n, i) => {
 		// FNV-1a hash → [0,1) → angle; the golden-angle spiral offset
@@ -1395,7 +1397,7 @@ export function GraphView({
 				// Hygiene (2026-09-23 fix wave): nodes the ledger doesn't know
 				// yet (raced mid-settle) get seeded ring positions instead of
 				// the old ?? 0 origin dump.
-				posRef.current = seedMissingNodePositions(snapshot.nodes, positions);
+				posRef.current = seedMissingNodePositions(snapshot.nodes, positions, snapshot.clusters);
 				return () => {
 					posRef.current = null;
 				};
@@ -1405,7 +1407,9 @@ export function GraphView({
 		// the SAME engine the server settle uses (d3-force via
 		// incrementalLayout, seeded deterministic) and freeze the result.
 		// Deterministic for a given node set across remounts.
-		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, new Map());
+		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, new Map(), {
+			clusters: snapshot.clusters, logicalEdges: snapshot.logicalEdges, impLinks: snapshot.impLinks,
+		});
 		return () => {
 			posRef.current = null;
 		};
