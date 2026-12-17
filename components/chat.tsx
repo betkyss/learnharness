@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
@@ -3431,6 +3431,7 @@ export function DockOverlay({
 	/** Hide the scroll-down button during initial pre-paint bottom settle so it never flashes on open. */
 	suppressScrollButton?: boolean;
 }) {
+	const [, refreshAnswerImages] = useReducer((revision: number) => revision + 1, 0);
 	const controller = useOptionalInteractionLayers();
 	const { isAtBottom, scrollToBottom, stopScroll, scrollRef } = useStickToBottomContext();
 	// Render-fresh bottom state (flicker round): the arrival block below reads
@@ -4222,6 +4223,7 @@ export function DockOverlay({
 					{hasReadingField && (
 						<ReadingThinkingField
 							imageDraft={pending && !pluginQuestion ? answerImageDraft : undefined}
+							onImageDraftChange={refreshAnswerImages}
 							sessionControl={!expanded && <DockInputSettings />}
 							inputRef={readingInputRef}
 							value={readingThinking}
@@ -4276,6 +4278,7 @@ export function DockOverlay({
 									onSubmit={onSubmitAnswer}
 									onPrepareSubmission={onPrepareBuiltin}
 									imageDraft={answerImageDraft}
+									onImageDraftChange={refreshAnswerImages}
 									hasPendingInput={onBuiltinPendingInput}
 									preparing={preparing}
 									initialDraft={initialQuestionDraft}
