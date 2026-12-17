@@ -37,6 +37,19 @@ test("leaves text and clipboard events claimed by a different editor alone", () 
 	assert.equal(claimClipboardImages(claimed, () => assert.fail("paste already claimed")), false);
 });
 
+test("capture(refresh) refreshes after acknowledging only the captured ids", () => {
+	const draft = new ClipboardImageDraft();
+	const png = (name: string) => new File(["image"], name, { type: "image/png" });
+	draft.add([png("reading.png")], "readingThinking");
+	draft.add([png("answer.png")]);
+	const seen: string[][] = [];
+	const snapshot = draft.capture(() => seen.push(draft.images.map(image => image.name)));
+	draft.add([png("newer.png")], "readingThinking");
+	assert.deepEqual(seen, [], "capture does not mutate or refresh the draft");
+	snapshot.accepted();
+	assert.deepEqual(seen, [["newer.png"]]);
+});
+
 test("concurrent picker batches reserve from the same queue as paste and keep phone photo conversion", async () => {
 	const draft = new ClipboardImageDraft();
 	const gif = (name: string) => new File([Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64")], name, { type: "image/gif" });

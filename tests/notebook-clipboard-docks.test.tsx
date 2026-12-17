@@ -1,12 +1,13 @@
-import React, { act } from "react";
+import React, { act, useReducer } from "react";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { QuestionDock } from "../components/question-dock.tsx";
 import { Chat } from "../components/chat.tsx";
-import { ChatSessionComposer, Composer } from "../components/composer.tsx";
-import { useLearnerImageClipboard } from "../components/learner-image-clipboard.tsx";
+import { ChatSessionComposer } from "../components/composer.tsx";
+import { PluginComposer } from "../components/plugin-composer.tsx";
+import { LearnerImageStrip, useLearnerImageClipboard, type LearnerImageClipboard } from "../components/learner-image-clipboard.tsx";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { ClipboardImageDraft } from "../components/clipboard-images.ts";
@@ -181,7 +182,31 @@ test("native practice captures images after finalization and clears only accepte
 	} finally { await f.close(); }
 });
 
-test("only the opted-in session composer treats images as sendable content rather than Next or Stop", async () => {
+test("clipboard hook refreshes picker and opening previews and calls onRemove only for explicit removal", async () => {
+	const f = fixture();
+	const draft = new ClipboardImageDraft();
+	let clipboard!: LearnerImageClipboard;
+	const removals: string[][] = [];
+	function Field() {
+		clipboard = useLearnerImageClipboard(true, draft, () => removals.push(draft.images.map(value => value.name)));
+		return <LearnerImageStrip clipboard={clipboard} />;
+	}
+	try {
+		await act(async () => f.root.render(<Field />));
+		await act(async () => clipboard.restoreOpening([image(1)]));
+		await act(async () => { await clipboard.addPicked([photo("picked.gif", 2)]); });
+		assert.deepEqual(thumbLabels(f.host), ["image-1", "picked.gif"]);
+		const snapshot = clipboard.capture();
+		assert.deepEqual(await snapshot.encode(new AbortController().signal), [image(1), image(2)]);
+		await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Remove image-1"]')!.click());
+		assert.deepEqual(removals, [["picked.gif"]]);
+		await act(async () => snapshot.accepted());
+		assert.deepEqual(thumbLabels(f.host), []);
+		assert.deepEqual(removals, [["picked.gif"]], "acceptance refreshes without calling the explicit removal callback");
+	} finally { await f.close(); }
+});
+
+test("learner composers treat images as sendable content rather than Next or Stop; plugin composers stay text-only", async () => {
 	const f = fixture();
 	let sends = 0, stops = 0, advances = 0;
 	function Session({ busy }: { busy: boolean }) {
@@ -202,8 +227,9 @@ test("only the opted-in session composer treats images as sendable content rathe
 		await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Remove steps.gif"]')!.click());
 		assert.equal(submitButton(f.host).getAttribute("aria-label"), "Stop");
 		await submit(); assert.equal(stops, 1);
-		await act(async () => f.root.render(<Composer value="" busy={false} canSend={false} onChange={() => {}} onSend={() => assert.fail("text-only composer")} onStop={() => {}} />));
-		await f.paste(editor(f.host), photo("ignored.gif"));
+		await act(async () => f.root.render(<PluginComposer value="" onChange={() => {}} onSend={() => assert.fail("text-only composer")} />));
+		const pluginField = f.host.querySelector('[role="textbox"]'); assert.ok(pluginField);
+		await f.paste(pluginField, photo("ignored.gif"));
 		assert.deepEqual(thumbLabels(f.host), []);
 		assert.equal(submitButton(f.host).disabled, true);
 	} finally { await f.close(); }
@@ -303,12 +329,17 @@ test("native reading-thinking and graded work share four slots without mixing th
 	const draft = new ClipboardImageDraft();
 	let capture: BuiltinSubmissionCapture | undefined;
 	let reading = "";
-	try {
-		await act(async () => f.root.render(<>
-			<ReadingThinkingField value="" revision={0} claim={false} imageDraft={draft} onChange={value => { reading = value; }} />
-			<QuestionDock toolName="quiz" toolCallId="check" input={quiz("Check?")} expanded dictationClaim={false} imageDraft={draft}
+	const input = quiz("Check?");
+	function LinkedFields() {
+		const [, refresh] = useReducer(revision => revision + 1, 0);
+		return <>
+			<ReadingThinkingField value="" revision={0} claim={false} imageDraft={draft} onImageDraftChange={refresh} onChange={value => { reading = value; }} />
+			<QuestionDock toolName="quiz" toolCallId="check" input={input} expanded dictationClaim={false} imageDraft={draft} onImageDraftChange={refresh}
 				onExpand={() => {}} onSubmit={() => assert.fail("prepare")} onPrepareSubmission={next => { capture = next; }} />
-		</>));
+		</>;
+	}
+	try {
+		await act(async () => f.root.render(<LinkedFields />));
 		const fields = f.host.querySelectorAll('[data-file-path-input]');
 		const [readingEditor, workEditor] = Array.from(fields);
 		assert.ok(readingEditor && workEditor);
@@ -317,6 +348,10 @@ test("native reading-thinking and graded work share four slots without mixing th
 		await f.paste(readingEditor, photo("reading-2.gif", 3));
 		await f.paste(readingEditor, photo("reading-3.gif", 4));
 		await f.paste(workEditor, photo("over-limit.gif", 5));
+		assert.match(f.host.querySelector("form [role=status]")?.textContent ?? "", /Up to 4 images/);
+		await f.paste(readingEditor, photo("still-over-limit.gif", 5));
+		assert.equal(f.host.querySelector("form [role=status]"), null, "moving the shared notice also refreshes the other field");
+		assert.match(f.host.querySelector('[data-testid="reading-thinking-field"] [role=status]')?.textContent ?? "", /Up to 4 images/);
 		assert.deepEqual(thumbLabels(f.host), ["reading-1.gif", "reading-2.gif", "reading-3.gif", "work.gif"]);
 		assert.equal(submitButton(f.host).disabled, true, "reading and work images do not replace the graded choice");
 		await act(async () => f.host.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
@@ -332,8 +367,13 @@ test("native reading-thinking and graded work share four slots without mixing th
 		});
 		assert.equal(prepared.readingThinking.text, "Text while reading");
 		assert.equal(prepared.thinking.text, "Text for this check");
+		await f.paste(workEditor, photo("over-limit.gif", 5));
+		assert.match(f.host.querySelector("form [role=status]")?.textContent ?? "", /Up to 4 images/);
+		await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Remove reading-1.gif"]')!.click());
+		assert.equal(f.host.querySelector("form [role=status]"), null, "removal clears the shared notice in the sibling");
+		await f.paste(readingEditor, photo("newer.gif", 5));
 		await act(async () => snapshot.accepted());
-		assert.deepEqual(thumbLabels(f.host), []);
+		assert.deepEqual(thumbLabels(f.host), ["newer.gif"], "acceptance refreshes both strips but leaves attachments added after capture");
 	} finally { await f.close(); }
 });
 

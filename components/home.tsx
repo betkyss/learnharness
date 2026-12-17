@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
@@ -14,14 +14,15 @@ import { Composer } from "@/components/composer";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
 import { joinDictation, useDictation } from "@/components/dictation";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
-import { preparePendingImages, stashOpeningImages, type PendingImage } from "@/components/mobile-image-attachments";
+import { ClipboardImageDraft } from "./clipboard-images";
+import { useLearnerImageClipboard } from "./learner-image-clipboard";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { SidebarToggle, SidebarToggleSpacer } from "@/components/sidebar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import type { ChatSettings } from "@/src/core";
-import { SessionStarter } from "@/components/start-session";
+import { OpeningImagesPreparing, SessionStarter } from "@/components/start-session";
 import { openingTextDraftKey, transferOpeningTextDraft } from "./text-draft-storage";
 import { useTextDraft } from "./use-text-draft";
 
@@ -62,26 +63,24 @@ export function Home({
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
-	// topic draft; the strip lives in the stats bar's middle slot.
+	// topic draft; recording shares the composer row.
 	const dictation = useDictation({
 		// Ref-first: the join reads the mirror so the send resuming after
 		// `await finish()` sees the dictated tail.
 		append: (t) => applyTopic(joinDictation(topicRef.current, t)),
 	});
 	const [busy, setBusy] = useState(false);
-	const startingRef = useRef(false);
+	const startingRef = useRef<AbortController | null>(null);
+	useLayoutEffect(() => () => startingRef.current?.abort(), []);
 	const starterRef = useRef(new SessionStarter());
 	const [draftSettings, setDraftSettings] = useState<ChatSettings>({});
-	const [startError, setStartError] = useState(false);
+	const [startError, setStartError] = useState<string>();
 	/* Run end focuses the topic input (owner, 2026-10-01): the hands are on
 	 * the keyboard from the stop. Falling edge only; this surface's only
 	 * dictation target IS this textarea, so no case-split is needed. */
 	const topicInputRef = useRef<HTMLDivElement>(null);
 	// Tab navigates INTO the topic composer (owner, keyboard round
-	// 2026-10-06): the only text field on this surface — and home's
-	// composer is its OWN textarea, not the shared Composer component,
-	// so the chain is the ref itself (the smoke caught a selector that
-	// matched nothing here).
+	// 2026-10-06): the only text field on this surface.
 	const cycleTopicField = useCallback(
 		(): readonly HTMLElement[] => (topicInputRef.current ? [topicInputRef.current] : []),
 		[],
@@ -105,31 +104,8 @@ export function Home({
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
 	const [practiceProps, setPracticeProps] = useState<{ id: string; name: string; statement: string }[]>([]);
 	const [chainSelectOpen, setChainSelectOpen] = useState(false);
-	const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
-	const pendingImagesRef = useRef<PendingImage[]>([]);
-	pendingImagesRef.current = pendingImages;
-	const [imageError, setImageError] = useState<string | null>(null);
-	const handleAttachImages = useCallback((files: FileList) => {
-		setImageError(null);
-		void preparePendingImages(files, pendingImagesRef.current.length).then(({ added, error: attachErr }) => {
-			if (added.length > 0) {
-				setPendingImages((prev) => {
-					const next = [...prev, ...added];
-					pendingImagesRef.current = next;
-					return next;
-				});
-			}
-			if (attachErr) setImageError(attachErr);
-		});
-	}, []);
-	const handleRemoveImage = useCallback((id: string) => {
-		setImageError(null);
-		setPendingImages((prev) => {
-			const next = prev.filter((item) => item.id !== id);
-			pendingImagesRef.current = next;
-			return next;
-		});
-	}, []);
+	const [imageDraft, setImageDraft] = useState(() => new ClipboardImageDraft());
+	const clipboard = useLearnerImageClipboard(!busy, imageDraft);
 	// The chain table is CONTROLLED off this id set (the lifted pick).
 	const pickedIds = useMemo(() => new Set(practiceProps.map((p) => p.id)), [practiceProps]);
 
@@ -148,10 +124,8 @@ export function Home({
 	};
 	const begin = async () => {
 		const originalText = topicRef.current;
-		const rawText = originalText.trim();
-		const images = pendingImagesRef.current.map((item) => item.image);
-		const t = rawText || (images.length > 0 ? "Image question" : "");
-		if (!t || startingRef.current) return;
+		const t = originalText.trim();
+		if (startingRef.current || (!t && !imageDraft.images.length)) return;
 		// Unconfigured: the send INTERCEPTS into the setup flow (the draft
 		// stays in the textarea; the learner sends it after Save).
 		if (!configured) {
@@ -174,9 +148,10 @@ export function Home({
 			openModelPicker();
 			return; // Preserve the draft and never create an orphan session.
 		}
-		startingRef.current = true;
+		const start = new AbortController();
+		startingRef.current = start;
 		setBusy(true);
-		setStartError(false);
+		setStartError(undefined);
 		try {
 			// The map context (owner, 2026-10-04): picks in EITHER mode ride
 			// the CREATION as graphContext — the server writes a
@@ -185,19 +160,20 @@ export function Home({
 			// chains among them); the prompt stays the learner's own words.
 			const target = await starterRef.current.start({
 				title: t,
-				settings: draftSettings,
+				settings: Object.keys(draftSettings).length ? draftSettings : undefined,
 				...(mode === "practice" ? { kind: "practice" } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
-			}, fetch);
-			const createdId = target.replace(/^\/chat\//, "");
-			if (createdId) transferOpeningTextDraft(draftKey, createdId, originalText);
-			if (images.length > 0 && createdId) stashOpeningImages(createdId, images);
+			}, fetch, JSON.stringify(catalog?.slots.strong), imageDraft, start.signal);
+			start.signal.throwIfAborted();
+			transferOpeningTextDraft(draftKey, target.slice("/chat/".length), originalText);
+			setImageDraft(new ClipboardImageDraft());
 			setDraftSettings({});
 			router.push(target);
-		} catch {
-			startingRef.current = false;
+		} catch (error) {
+			if (start.signal.aborted) return;
+			startingRef.current = null;
 			setBusy(false);
-			setStartError(true);
+			setStartError(error instanceof OpeningImagesPreparing ? error.message : OPENING_PROMPT_FAILURE);
 		}
 	};
 
@@ -305,15 +281,17 @@ export function Home({
 						{setupAction}
 					</div>
 
-					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{startError}</p>}
 					<div data-attachment-composer="" className="overflow-hidden rounded-[24px] border bg-composer lh-dock-shadow">
 						<Composer
-							busy={busy}
+							busy={false}
+							starting={busy}
+							sendLabel="Start session"
 							value={topic}
 							onChange={applyTopic}
 							onSend={start}
 							onStop={() => {}}
-							canSend={(topic.trim().length > 0 || dictation.active || pendingImages.length > 0) && !busy}
+							canSend={topic.trim().length > 0 || dictation.active}
 							inputRef={topicInputRef}
 							autoFocus={!rendering || !usesPhoneGraphLayout()}
 							onEscape={dictation.active ? dictation.cancel : undefined}
@@ -321,10 +299,7 @@ export function Home({
 							mobilePlaceholder={mode === "practice" ? "What to practice?" : "What to learn?"}
 							dictation={dictation}
 							mobileSessionControl={<MobileSessionControl draft={{ settings: draftSettings, onChange: setDraftSettings }} />}
-							pendingImages={pendingImages}
-							onAttachImages={handleAttachImages}
-							onRemoveImage={handleRemoveImage}
-							imageError={imageError}
+							clipboard={clipboard}
 						/>
 					</div>
 				</div>

@@ -1,6 +1,5 @@
 "use client";
 
-import { XIcon } from "lucide-react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
 export const SUPPORTED_UPLOAD_IMAGE_MIMES = new Set([
@@ -13,7 +12,6 @@ export const SUPPORTED_UPLOAD_IMAGE_MIMES = new Set([
 export const MAX_MOBILE_ATTACH_IMAGES = 4;
 const DIRECT_READ_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_CANVAS_EDGE = 2048;
-const OPENING_IMAGES_PREFIX = "lh.openingImages.";
 
 export interface PendingImage {
 	id: string;
@@ -159,83 +157,4 @@ export async function preparePendingImages(
 
 	const error = errors[0] ?? (overflow ? `Attached first ${room} of ${list.length} images (max ${maxCount}).` : null);
 	return { added, error };
-}
-
-export function stashOpeningImages(chatId: string, images: readonly ImageContent[]): boolean {
-	if (images.length === 0) return true;
-	try {
-		const storage = globalThis.sessionStorage;
-		const value = JSON.stringify(images);
-		storage.setItem(`${OPENING_IMAGES_PREFIX}${chatId}`, value);
-		return storage.getItem(`${OPENING_IMAGES_PREFIX}${chatId}`) === value;
-	} catch {
-		return false;
-	}
-}
-
-export function readOpeningImages(chatId: string): ImageContent[] {
-	try {
-		const raw = globalThis.sessionStorage.getItem(`${OPENING_IMAGES_PREFIX}${chatId}`);
-		if (!raw) return [];
-		const parsed: unknown = JSON.parse(raw);
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter(
-			(item): item is ImageContent =>
-				Boolean(item) &&
-				typeof item === "object" &&
-				(item as ImageContent).type === "image" &&
-				typeof (item as ImageContent).data === "string" &&
-				typeof (item as ImageContent).mimeType === "string",
-		);
-	} catch {
-		return [];
-	}
-}
-
-export function clearOpeningImages(chatId: string): void {
-	try {
-		globalThis.sessionStorage.removeItem(`${OPENING_IMAGES_PREFIX}${chatId}`);
-	} catch {
-		/* storage unavailable */
-	}
-}
-
-/** Compact preview row of attached images shown inside/above the composer pill before sending. */
-export function PendingImageStrip({
-	images,
-	onRemove,
-}: {
-	images: readonly PendingImage[];
-	onRemove: (id: string) => void;
-}) {
-	if (images.length === 0) return null;
-	return (
-		<div
-			data-testid="pending-image-strip"
-			className="flex items-center gap-2 overflow-x-auto px-2.5 pt-2 pb-1"
-		>
-			{images.map((item) => (
-				<div
-					key={item.id}
-					className="relative size-12 shrink-0 overflow-hidden rounded-xl border border-border bg-secondary"
-				>
-					{/* eslint-disable-next-line @next/next/no-img-element */}
-					<img
-						src={`data:${item.image.mimeType};base64,${item.image.data}`}
-						alt={item.name}
-						className="size-full object-cover"
-					/>
-					<button
-						type="button"
-						aria-label={`Remove ${item.name}`}
-						data-testid={`remove-pending-image-${item.id}`}
-						onClick={() => onRemove(item.id)}
-						className="absolute right-0.5 top-0.5 flex size-5 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm transition-colors hover:bg-destructive hover:text-destructive-foreground"
-					>
-						<XIcon className="size-3" />
-					</button>
-				</div>
-			))}
-		</div>
-	);
 }

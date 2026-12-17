@@ -51,17 +51,6 @@ export class ClipboardImageDraft {
 	notice = "";
 	noticeChannel: LearnerImageChannel = "content";
 	private nextId = 0;
-	private revision = 0;
-	private listeners = new Set<() => void>();
-	getSnapshot = () => this.revision;
-	subscribe = (listener: () => void) => {
-		this.listeners.add(listener);
-		return () => { this.listeners.delete(listener); };
-	};
-	private changed() {
-		this.revision++;
-		for (const listener of this.listeners) listener();
-	}
 
 	add(files: readonly File[], channel: LearnerImageChannel = "content") {
 		const next = [...this.images];
@@ -82,10 +71,9 @@ export class ClipboardImageDraft {
 		this.images = next;
 		this.notice = [...notices].join(" ");
 		this.noticeChannel = channel;
-		this.changed();
 	}
 
-	async addPicked(files: Iterable<File>) {
+	async addPicked(files: Iterable<File>, onChange?: () => void) {
 		const batch = Array.from(files);
 		if (!batch.length) return;
 		const room = Math.max(0, MAX_MOBILE_ATTACH_IMAGES - this.images.length);
@@ -93,7 +81,7 @@ export class ClipboardImageDraft {
 		this.images = [...this.images, ...reserved];
 		this.notice = batch.length > room ? imageCountNotice : "";
 		this.noticeChannel = "content";
-		this.changed();
+		onChange?.();
 		for (const item of reserved) {
 			try {
 				const prepared = await normalizeImageFile(item.file);
@@ -103,8 +91,9 @@ export class ClipboardImageDraft {
 				if (!this.images.includes(item)) continue;
 				this.images = this.images.filter(image => image !== item);
 				this.notice = error instanceof Error ? error.message : `Could not attach ${item.name}.`;
+				this.noticeChannel = item.channel;
 			}
-			this.changed();
+			onChange?.();
 		}
 	}
 
@@ -112,8 +101,10 @@ export class ClipboardImageDraft {
 		if (!images.length) return;
 		const room = Math.max(0, MAX_MOBILE_ATTACH_IMAGES - this.images.length);
 		this.images = [...images.slice(0, room).map((prepared, index) => ({ id: ++this.nextId, name: `image-${index + 1}`, channel: "content" as const, prepared })), ...this.images];
-		if (images.length > room) this.notice = imageCountNotice;
-		this.changed();
+		if (images.length > room) {
+			this.notice = imageCountNotice;
+			this.noticeChannel = "content";
+		}
 	}
 
 	remove(ids: ReadonlySet<number>) {
@@ -121,10 +112,9 @@ export class ClipboardImageDraft {
 		if (next.length === this.images.length) return;
 		this.images = next;
 		this.notice = "";
-		this.changed();
 	}
 
-	capture(): ReturnType<CaptureClipboardSubmission> {
+	capture(onChange?: () => void): ReturnType<CaptureClipboardSubmission> {
 		const captured = this.images;
 		return {
 			async encode(signal, channel = "content") {
@@ -138,7 +128,10 @@ export class ClipboardImageDraft {
 				}
 				return images;
 			},
-			accepted: () => this.remove(new Set(captured.map(image => image.id))),
+			accepted: () => {
+				this.remove(new Set(captured.map(image => image.id)));
+				onChange?.();
+			},
 		};
 	}
 }

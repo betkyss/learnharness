@@ -1,28 +1,50 @@
 "use client";
 
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useReducer, useState } from "react";
 import { XIcon } from "lucide-react";
 import { claimClipboardImages, ClipboardImageDraft, type ClipboardImage, type LearnerImageChannel } from "./clipboard-images";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { useSessionMermaid } from "./session-overlay";
 
-/** Bind the eligible editor and previews to its submission’s shared queue. */
-export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImageDraft, channel: LearnerImageChannel = "content") {
+/** Native field owners choose the draft lifetime. Owners of linked fields
+ * pass a shared refresh callback so mutations are visible in both fields. */
+export function useLearnerImageClipboard(
+	enabled: boolean,
+	owner?: ClipboardImageDraft,
+	channelOrOnRemove: LearnerImageChannel | (() => void) = "content",
+	onDraftChange?: () => void,
+) {
 	const controller = useOptionalInteractionLayers();
 	const [local] = useState(() => new ClipboardImageDraft());
 	const draft = owner ?? local;
-	useSyncExternalStore(draft.subscribe, draft.getSnapshot, () => 0);
+	const channel = typeof channelOrOnRemove === "function" ? "content" : channelOrOnRemove;
+	const onRemove = typeof channelOrOnRemove === "function" ? channelOrOnRemove : undefined;
+	const [, refresh] = useReducer(n => n + 1, 0);
+	const changed = () => {
+		refresh();
+		onDraftChange?.();
+	};
 	return {
 		images: draft.images.filter(image => image.channel === channel),
 		notice: draft.noticeChannel === channel ? draft.notice : "",
-		capture: () => draft.capture(),
-		addPicked: (files: Iterable<File>) => draft.addPicked(files),
-		restoreOpening: (images: Parameters<ClipboardImageDraft["restoreOpening"]>[0]) => draft.restoreOpening(images),
-		remove: (id: number) => draft.remove(new Set([id])),
+		capture: () => draft.capture(changed),
+		addPicked: (files: Iterable<File>) => draft.addPicked(files, changed),
+		restoreOpening: (images: Parameters<ClipboardImageDraft["restoreOpening"]>[0]) => {
+			draft.restoreOpening(images);
+			changed();
+		},
+		remove: (id: number) => {
+			draft.remove(new Set([id]));
+			onRemove?.();
+			changed();
+		},
 		onPasteImages(event: ClipboardEvent) {
 			if (enabled && isInteractionScopeEligible(event.currentTarget as HTMLElement, controller)) {
-				claimClipboardImages(event, files => draft.add(files, channel));
+				claimClipboardImages(event, files => {
+					draft.add(files, channel);
+					changed();
+				});
 			}
 		},
 	};

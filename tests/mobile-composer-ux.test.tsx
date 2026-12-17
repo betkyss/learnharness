@@ -1,3 +1,5 @@
+import { useLearnerImageClipboard } from "../components/learner-image-clipboard.tsx";
+import { ClipboardImageDraft } from "../components/clipboard-images.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
@@ -7,12 +9,8 @@ import { ModelMenuList } from "../components/settings/model-menu.tsx";
 import { ChatSessionComposer, Composer } from "../components/composer.tsx";
 import { InlineDictationIndicator, type Dictation } from "../components/dictation.tsx";
 import {
-	clearOpeningImages,
 	preparePendingImages,
-	readOpeningImages,
 	sniffImageMime,
-	stashOpeningImages,
-	type PendingImage,
 } from "../components/mobile-image-attachments.tsx";
 import {
 	formatProviderName,
@@ -93,7 +91,13 @@ const SAMPLE_MODELS: ModelCatalogEntry[] = [
 	},
 ];
 
-describe("Mobile image attachments (magic-byte sniffing, batch prep, opening handover)", () => {
+function PickerComposer({ photo, ...props }: React.ComponentProps<typeof Composer> & { photo?: boolean }) {
+	const draft = new ClipboardImageDraft();
+	if (photo) draft.add([new File(["image"], "photo.png", { type: "image/png" })]);
+	return <Composer {...props} clipboard={useLearnerImageClipboard(true, draft)} />;
+}
+
+describe("Mobile image attachments (magic-byte sniffing, batch prep)", () => {
 	it("sniffs JPEG, PNG, WebP, GIF magic bytes and rejects non-images", () => {
 		assert.equal(sniffImageMime(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "image/jpeg");
 		assert.equal(sniffImageMime(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "image/png");
@@ -130,28 +134,7 @@ describe("Mobile image attachments (magic-byte sniffing, batch prep, opening han
 		assert.match(full.error ?? "", /Up to 4 images/);
 	});
 
-	it("stashes, reads, and clears opening images via sessionStorage", () => {
-		const store = new Map<string, string>();
-		const prev = (globalThis as { sessionStorage?: Storage }).sessionStorage;
-		(globalThis as { sessionStorage?: Storage }).sessionStorage = {
-			get length() { return store.size; },
-			clear: () => store.clear(),
-			key: (i: number) => Array.from(store.keys())[i] ?? null,
-			getItem: (k: string) => store.get(k) ?? null,
-			setItem: (k: string, v: string) => { store.set(k, v); },
-			removeItem: (k: string) => { store.delete(k); },
-		};
-		try {
-			const imgs = [{ type: "image" as const, mimeType: "image/png", data: "AAAA" }];
-			assert.equal(stashOpeningImages("chat_img_1", imgs), true);
-			assert.deepEqual(readOpeningImages("chat_img_1"), imgs);
-			clearOpeningImages("chat_img_1");
-			assert.deepEqual(readOpeningImages("chat_img_1"), []);
-		} finally {
-			if (prev === undefined) delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
-			else (globalThis as { sessionStorage?: Storage }).sessionStorage = prev;
-		}
-	});
+
 });
 
 describe("MobileSessionSheet (T3-Code-inspired fullscreen model/options/stats sheet)", () => {
@@ -224,7 +207,7 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 	});
 	it("renders single-row 48px mobile pill with left + attach, model trigger, mic, and send; swaps input in-place during dictation", () => {
 		const idleHtml = renderToStaticMarkup(
-			createElement(Composer, {
+			createElement(PickerComposer, {
 				busy: false,
 				value: "",
 				onChange: () => {},
@@ -233,9 +216,6 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 				canSend: false,
 				dictation: makeDictation(),
 				mobileSessionControl: createElement("button", { type: "button", "data-testid": "mock-mobile-model" }, "M"),
-				onAttachImages: () => {},
-				onRemoveImage: () => {},
-				pendingImages: [],
 			}),
 		);
 		assert.ok(idleHtml.includes('data-mobile-pill="true"'));
@@ -246,7 +226,7 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		assert.ok(!idleHtml.includes('data-testid="mobile-dictation-indicator"'), "recording indicator stays hidden while idle");
 
 		const recordingHtml = renderToStaticMarkup(
-			createElement(Composer, {
+			createElement(PickerComposer, {
 				busy: false,
 				value: "",
 				onChange: () => {},
@@ -255,9 +235,6 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 				canSend: true,
 				dictation: makeDictation({ phase: "recording", active: true }),
 				mobileSessionControl: createElement("button", { type: "button", "data-testid": "mock-mobile-model" }, "M"),
-				onAttachImages: () => {},
-				onRemoveImage: () => {},
-				pendingImages: [],
 			}),
 		);
 		assert.ok(recordingHtml.includes('data-recording="true"'));
@@ -268,11 +245,8 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		assert.ok(!recordingHtml.includes('data-testid="mobile-attach-button"'), "attach button hides during active recording");
 		assert.ok(!recordingHtml.includes('data-testid="mock-mobile-model"'), "model trigger hides during active recording");
 
-		const pendingImages: PendingImage[] = [
-			{ id: "p1", name: "photo.png", image: { type: "image", mimeType: "image/png", data: "AAAA" } },
-		];
 		const withImageHtml = renderToStaticMarkup(
-			createElement(Composer, {
+			createElement(PickerComposer, {
 				busy: false,
 				value: "",
 				onChange: () => {},
@@ -280,13 +254,11 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 				onStop: () => {},
 				canSend: true,
 				dictation: makeDictation(),
-				onAttachImages: () => {},
-				onRemoveImage: () => {},
-				pendingImages,
+				photo: true,
 			}),
 		);
-		assert.ok(withImageHtml.includes('data-testid="pending-image-strip"'));
-		assert.ok(withImageHtml.includes('data-testid="remove-pending-image-p1"'));
+		assert.ok(withImageHtml.includes('data-testid="pending-images"'));
+		assert.ok(withImageHtml.includes('aria-label="Remove photo.png"'));
 	});
 
 	it("keeps Settings, Setup, and mobile Sidebar 100% fullscreen and TopBar 48px on mobile", () => {
@@ -446,7 +418,7 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 
 	it("renders desktop/MacBook chat composer stacked immediately (editor on top, controls below, 8-line max before scroll)", () => {
 		const idleHtml = renderToStaticMarkup(
-			createElement(Composer, {
+			createElement(PickerComposer, {
 				busy: false,
 				value: "",
 				onChange: () => {},
@@ -455,9 +427,6 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 				canSend: false,
 				dictation: makeDictation(),
 				mobileSessionControl: createElement("button", { type: "button", "data-testid": "mock-mobile-model" }, "M"),
-				onAttachImages: () => {},
-				onRemoveImage: () => {},
-				pendingImages: [],
 			}),
 		);
 		assert.ok(idleHtml.includes("data-desktop-composer-layout"), "desktop/SSR composer must opt into stacked desktop layout");
@@ -467,7 +436,7 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		assert.ok(idleHtml.includes("data-composer-trailing"), "desktop composer must keep trailing model/mic/send slot");
 
 		const recordingHtml = renderToStaticMarkup(
-			createElement(Composer, {
+			createElement(PickerComposer, {
 				busy: false,
 				value: "",
 				onChange: () => {},
@@ -476,9 +445,6 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 				canSend: true,
 				dictation: makeDictation({ phase: "recording", active: true }),
 				mobileSessionControl: createElement("button", { type: "button", "data-testid": "mock-mobile-model" }, "M"),
-				onAttachImages: () => {},
-				onRemoveImage: () => {},
-				pendingImages: [],
 			}),
 		);
 		assert.ok(!recordingHtml.includes("data-desktop-composer-layout"), "recording dictation stays single-row without stacked desktop grid");

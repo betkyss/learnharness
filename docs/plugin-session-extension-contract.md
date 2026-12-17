@@ -11,11 +11,11 @@ submissions additionally follow the [problem contract](plugin-problem-contract.m
 Frontend interceptors prepare actual learner content; they do not provide native send/
 steer methods, mutable agents, backend hook registration or generic model-context events.
 Existing action placements launch UI. Only explicit native image data is an image: paths
-retain their ordinary text/attachment behavior. Host-native in-session composer and
-question/practice fields accept clipboard images as native submission content before
-interceptors run. The chat composer's existing photo picker shares that image queue.
-This adds no picker, clipboard or drop importer for plugin editors, no SDK image
-store, and no editable drawing format or export-asset service.
+retain their ordinary text/attachment behavior. Host-native opening and in-session
+composers and question/practice fields accept clipboard images as native submission content before
+interceptors run. The native photo picker shares the composer queue. This does not extend plugin editor or SDK capabilities. There is no
+SDK image store, plugin file-picker/drop image importer, editable drawing format or new
+export-asset service.
 
 The host owns routing, exact occurrences, derived builtin grading, acceptance and model
 capability. Plugins own external input, intentional transformations, UI and persistence.

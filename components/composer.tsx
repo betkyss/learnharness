@@ -6,10 +6,10 @@ import { cn } from "@/lib/utils";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
 import { InlineDictationIndicator, MobileDictationButton, MobileDictationError, type Dictation } from "@/components/dictation";
-import { PendingImageStrip, type PendingImage } from "@/components/mobile-image-attachments";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
-import { LearnerImageStrip, type LearnerImageClipboard } from "./learner-image-clipboard";
+import { LearnerImageStrip, useLearnerImageClipboard, type LearnerImageClipboard } from "./learner-image-clipboard";
+import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
 import { composerSendAccent, composerStopAccent, useMobileComposerLayout } from "./mobile-composer-layout";
 
 const noSubscribe = () => () => {};
@@ -94,13 +94,12 @@ export function ChatSessionComposer({
 	dictation?: Dictation;
 	dictationDisabled?: boolean;
 	mobileSessionControl?: ReactNode;
-	/** Only the in-session native composer opts into learner image paste. */
+	/** Chat owns the image draft so it survives dock morphs. */
 	clipboard?: LearnerImageClipboard;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
-	const hasImages = !!clipboard?.images.length;
-	const canSend = sendAllowed && (draft.trim().length > 0 || dictationActive || pendingInput || hasImages);
+	const canSend = draft.trim().length > 0 || dictationActive || pendingInput;
 	const applyDraft = useCallback((next: string) => {
 		setDraft(next);
 		onChange(next);
@@ -114,6 +113,7 @@ export function ChatSessionComposer({
 			onSend={onSend}
 			onStop={onStop}
 			canSend={canSend}
+			sendAllowed={sendAllowed}
 			autoFocus={autoFocus}
 			inputRef={inputRef}
 			onEscape={onEscape}
@@ -135,7 +135,10 @@ export function Composer({
 	onChange,
 	onSend,
 	onStop,
-	canSend,
+	canSend: canSendWithoutImages,
+	sendAllowed = true,
+	starting = false,
+	sendLabel = "Send",
 	autoFocus,
 	inputRef,
 	onEscape,
@@ -148,18 +151,18 @@ export function Composer({
 	dictation,
 	dictationDisabled = false,
 	mobileSessionControl,
-	pendingImages,
-	onAttachImages,
-	onRemoveImage,
-	imageError,
 	clipboard,
 }: {
 	busy: boolean;
 	value: string;
 	onChange: (v: string) => void;
-	onSend: () => void;
+	onSend: (captureImages?: CaptureClipboardSubmission) => void;
 	onStop: () => void;
 	canSend: boolean;
+	sendAllowed?: boolean;
+	/** Session creation locks the source snapshot until navigation or refusal. */
+	starting?: boolean;
+	sendLabel?: string;
 	autoFocus?: boolean;
 	/** The page's handle to the textarea — the dictation-end focus (owner,
 	 *  2026-10-01): a run ending hands the cursor to the bare composer. */
@@ -187,44 +190,37 @@ export function Composer({
 	dictation?: Dictation;
 	dictationDisabled?: boolean;
 	mobileSessionControl?: ReactNode;
-	pendingImages?: readonly PendingImage[];
-	onAttachImages?: (files: FileList) => void;
-	onRemoveImage?: (id: string) => void;
-	imageError?: string | null;
-	/** Only the in-session native composer opts into learner image paste. */
-	clipboard?: LearnerImageClipboard;
+	/** Learner composers paste by default; plugin-only composers opt out. */
+	clipboard?: LearnerImageClipboard | false;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const electronDesktop = useIsElectronDesktop();
 	const mobileImageInputRef = useRef<HTMLInputElement>(null);
+	const local = useLearnerImageClipboard(clipboard === undefined && !starting);
+	const images = clipboard === false ? undefined : clipboard ?? local;
+	const canSend = sendAllowed && (canSendWithoutImages || !!images?.images.length);
 	const act = () => {
+		if (starting) return;
 		const action = enterAction({ busy, canSend, nextProblem });
 		if (action === "stop") onStop();
-		else if (action === "send") onSend();
+		else if (action === "send") onSend(images?.capture);
 		else if (action === "next") onNext?.();
 	};
 	const ownInputRef = useRef<HTMLDivElement>(null);
 	const editorRef = inputRef ?? ownInputRef;
-	const attachImages = clipboard?.addPicked ?? onAttachImages;
-	const hasMobilePill = Boolean(mobileSessionControl || dictation || attachImages);
+	const hasMobilePill = Boolean(mobileSessionControl || dictation || clipboard);
+	const attachImages = images?.addPicked;
 	const showStop = busy && !canSend;
 	const dictationActive = Boolean(dictation?.active);
 	const layout = useMobileComposerLayout<HTMLFormElement>(value, hasMobilePill && !dictationActive, { desktopStacked: !dictationActive });
 	return (
-		<div className="flex flex-col">
-			{clipboard && <LearnerImageStrip clipboard={clipboard} />}
-			{!clipboard && pendingImages && pendingImages.length > 0 && onRemoveImage && (
-				<PendingImageStrip images={pendingImages} onRemove={onRemoveImage} />
-			)}
-			{!clipboard && imageError && (
-				<p role="alert" data-testid="composer-image-error" className="px-3 pt-1.5 text-xs text-destructive">
-					{imageError}
-				</p>
-			)}
+		<div className="flex flex-col" inert={starting || undefined}>
+			{images && <LearnerImageStrip clipboard={images} />}
 			{hasMobilePill && dictation && <MobileDictationError dictation={dictation} />}
 			<form
 				{...layout}
 				data-testid="composer"
+				aria-busy={starting || undefined}
 				data-mobile-pill={hasMobilePill ? "true" : undefined}
 				data-recording={hasMobilePill && dictationActive ? "true" : undefined}
 				className={cn(
@@ -282,7 +278,7 @@ export function Composer({
 					ref={editorRef}
 					value={value}
 					onValueChange={onChange}
-					onPasteImages={clipboard?.onPasteImages}
+					onPasteImages={starting ? undefined : images?.onPasteImages}
 					defaultDropTarget={defaultDropTarget}
 					fileInsertion={fileInsertion}
 					data-mobile-placeholder={hasMobilePill ? mobilePlaceholder : undefined}
@@ -347,8 +343,8 @@ export function Composer({
 					) : (
 						<button
 							type="submit"
-							aria-label={showStop ? "Stop" : "Send"}
-							disabled={!busy && !canSend}
+							aria-label={showStop ? "Stop" : sendLabel}
+							disabled={starting || (!busy && !canSend)}
 							className={cn(
 								"flex size-10 shrink-0 items-center justify-center rounded-md transition-colors",
 								hasMobilePill ? "size-11 rounded-full bg-transparent" : showStop
