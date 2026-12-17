@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
@@ -9,7 +9,8 @@ import { Composer } from "@/components/composer";
 import { joinDictation, useDictation } from "@/components/dictation";
 import type { DraftModelSelection } from "./model-picker";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
-import { preparePendingImages, stashOpeningImages, type PendingImage } from "@/components/mobile-image-attachments";
+import { ClipboardImageDraft } from "./clipboard-images";
+import { useLearnerImageClipboard, type LearnerImageClipboard } from "./learner-image-clipboard";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -19,9 +20,10 @@ import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill 
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
-import { SessionStarter } from "@/components/start-session";
+import { OpeningImagesPreparing, SessionStarter, type OpeningAttachments } from "@/components/start-session";
 import { openingTextDraftKey, transferOpeningTextDraft } from "./text-draft-storage";
 import { useTextDraft } from "./use-text-draft";
+import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
 import type { ChatSettings, GraphSnapshot } from "@/src/core";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
@@ -41,7 +43,7 @@ export type DraftPick = { id: string; name: string; statement: string };
 const DOCK = "mx-auto w-full max-w-(--lh-chat-max-width) px-3 md:px-4";
 
 /**
- * Create, safely hand over the full opening text, then return a short
+ * Create, safely hand over the full opening draft, then return a short
  * /chat/<id> target. Storage/creation failures leave the caller's draft
  * intact. A per-composer starter reuses an already-created session on an
  * unchanged retry. The server stamps settings at birth; no settings PUT.
@@ -52,21 +54,28 @@ export async function startDraftSession(
 	mode?: "practice",
 	picks?: readonly DraftPick[],
 	starter = new SessionStarter(),
-	settings?: ChatSettings,
+	/** Fork settings override or upstream shorthand for the default-slot identity. */
+	settings?: ChatSettings | string,
+	attachments: OpeningAttachments = [],
+	signal?: AbortSignal,
+	settingsIdentity?: string,
 ): Promise<string | null> {
 	const t = text.trim();
-	if (!t) return null;
+	if (!t && !(attachments instanceof ClipboardImageDraft ? attachments.images.length : attachments.length)) return null;
 	// THE PICKS RIDE THE CREATE (owner round 10): a practice draft seeded
 	// from the pick bar creates its session WITH the graph context — the
 	// same contract as the home screen's practice send (the marker with
 	// [id] name: statement lines, target validation's truth set).
 	return starter.start(
 		{
-			title: t, settings,
+			title: t, settings: typeof settings === "string" ? undefined : settings,
 			...(mode === "practice" ? { kind: "practice" } : {}),
 			...(mode === "practice" && picks?.length ? { graphContext: { propositions: picks } } : {}),
 		},
 		fetchLike,
+		typeof settings === "string" ? settings : settingsIdentity,
+		attachments,
+		signal,
 	);
 }
 
@@ -81,24 +90,21 @@ export function DraftShell({
 	text,
 	onChange,
 	onSend,
-	startError = false,
+	startError,
 	setupCta,
 	mode = "teach",
 	picks = [],
 	onOpenPicker,
 	onClearPicks,
 	overlay,
-	pendingImages,
-	onAttachImages,
-	onRemoveImage,
-	imageError,
+	clipboard,
 }: {
 	draftSelection?: DraftModelSelection;
 	busy: boolean;
 	text: string;
 	onChange: (v: string) => void;
-	onSend: () => void;
-	startError?: boolean;
+	onSend: (captureImages?: CaptureClipboardSubmission) => void;
+	startError?: boolean | string;
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
 	 *  created session carries kind:"practice" and the copy changes
 	 *  (the practice agent opens; no probing). */
@@ -120,10 +126,7 @@ export function DraftShell({
 	 *  the graph view (the overlay fills its column, never the sidebar).
 	 *  Passed as a node so the pick state stays in NewSession. */
 	overlay?: ReactNode;
-	pendingImages?: readonly PendingImage[];
-	onAttachImages?: (files: FileList) => void;
-	onRemoveImage?: (id: string) => void;
-	imageError?: string | null;
+	clipboard?: LearnerImageClipboard;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const pathname = usePathname();
@@ -148,18 +151,18 @@ export function DraftShell({
 	// round, owner 2026-10-01): the spoken text is deferred in the run's
 	// buffer — Enter must reach the finish-first send, not be gated out by
 	// an empty textarea. Nothing said → the send no-ops.
-	const canSend = text.trim().length > 0 || dictation.active || (pendingImages?.length ?? 0) > 0;
+	const canSend = text.trim().length > 0 || dictation.active;
 	/* FINISH DICTATION FIRST (owner, 2026-10-01): stop the run, let the
 	 * last finals land through onChange, THEN call the parent's send —
 	 * which reads its REF mirror, so the post-await timing of React's
 	 * re-render cannot eat the dictated tail. */
-	const handleSend = () => {
+	const handleSend = (captureImages?: CaptureClipboardSubmission) => {
 		if (dictation.active) {
 			// Failed transcription stays visible in the dictation bar, with the draft intact.
-			void dictation.finish().then(onSend, () => {});
+			void dictation.finish().then(() => onSend(captureImages), () => {});
 			return;
 		}
-		onSend();
+		onSend(captureImages);
 	};
 	/* Run end focuses the composer (owner, 2026-10-01): the hands are on
 	 * the keyboard from the stop — falling edge of `active` only. */
@@ -210,10 +213,11 @@ export function DraftShell({
 									)}
 									setup={setupCta}
 								/>
-								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{typeof startError === "string" ? startError : OPENING_PROMPT_FAILURE}</p>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[24px] border bg-composer lh-dock-shadow">
 									<Composer
-										busy={busy}
+										busy={false}
+										starting={busy}
 										value={text}
 										onChange={onChange}
 										onSend={handleSend}
@@ -230,10 +234,7 @@ export function DraftShell({
 										mobilePlaceholder={mode === "practice" ? "What to practice?" : "What to learn?"}
 										dictation={dictation}
 										mobileSessionControl={<MobileSessionControl draft={draftSelection} />}
-										pendingImages={pendingImages}
-										onAttachImages={onAttachImages}
-										onRemoveImage={onRemoveImage}
-										imageError={imageError}
+										clipboard={clipboard}
 									/>
 								</div>
 							</div>
@@ -262,10 +263,11 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	const draftKey = openingTextDraftKey(mode);
 	const { value: text, ref: textRef, change: applyText } = useTextDraft(draftKey);
 	const [busy, setBusy] = useState(false);
-	const startingRef = useRef(false);
+	const startingRef = useRef<AbortController | null>(null);
+	useLayoutEffect(() => () => startingRef.current?.abort(), []);
 	const starterRef = useRef(new SessionStarter());
 	const [draftSettings, setDraftSettings] = useState<ChatSettings>({});
-	const [startError, setStartError] = useState(false);
+	const [startError, setStartError] = useState<string>();
 	// THE PICK BAR (owner round 10): the draft's lifted pick set + the
 	// snapshot the standalone chain-table picker reads. Lazy — the graph
 	// is fetched on FIRST open only, then reused.
@@ -300,38 +302,12 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	// the learner sends the draft themselves.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
-	const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
-	const pendingImagesRef = useRef<PendingImage[]>([]);
-	pendingImagesRef.current = pendingImages;
-	const [imageError, setImageError] = useState<string | null>(null);
-	const handleAttachImages = useCallback((files: FileList) => {
-		setImageError(null);
-		void preparePendingImages(files, pendingImagesRef.current.length).then(({ added, error: attachErr }) => {
-			if (added.length > 0) {
-				setPendingImages((prev) => {
-					const next = [...prev, ...added];
-					pendingImagesRef.current = next;
-					return next;
-				});
-			}
-			if (attachErr) setImageError(attachErr);
-		});
-	}, []);
-	const handleRemoveImage = useCallback((id: string) => {
-		setImageError(null);
-		setPendingImages((prev) => {
-			const next = prev.filter((item) => item.id !== id);
-			pendingImagesRef.current = next;
-			return next;
-		});
-	}, []);
+	const [imageDraft, setImageDraft] = useState(() => new ClipboardImageDraft());
+	const clipboard = useLearnerImageClipboard(!busy, imageDraft);
 
 	const send = useCallback(() => {
 		const originalText = textRef.current;
-		const rawDraft = originalText.trim();
-		const images = pendingImagesRef.current.map((item) => item.image);
-		const draft = rawDraft || (images.length > 0 ? "Image question" : "");
-		if (!draft || startingRef.current) return;
+		if (startingRef.current || (!originalText.trim() && !imageDraft.images.length)) return;
 		if (!configured) {
 			setSetupOpen(true);
 			return;
@@ -351,26 +327,31 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 			openModelPicker();
 			return; // The learner replaces it explicitly, then sends again.
 		}
-		startingRef.current = true;
+		const start = new AbortController();
+		startingRef.current = start;
 		setBusy(true);
-		setStartError(false);
-		void startDraftSession(draft, fetch, mode === "practice" ? "practice" : undefined, mode === "practice" ? picksRef.current : undefined,
-			starterRef.current, draftSettings)
+		setStartError(undefined);
+		void startDraftSession(originalText, fetch, mode === "practice" ? "practice" : undefined, mode === "practice" ? picksRef.current : undefined,
+			starterRef.current, Object.keys(draftSettings).length ? draftSettings : undefined, imageDraft, start.signal, JSON.stringify(catalog?.slots.strong))
 			.then((target) => {
+				start.signal.throwIfAborted();
 				if (target) {
-					const createdId = target.replace(/^\/chat\//, "");
-					if (createdId) transferOpeningTextDraft(draftKey, createdId, originalText);
-					if (images.length > 0 && createdId) stashOpeningImages(createdId, images);
+					transferOpeningTextDraft(draftKey, target.slice("/chat/".length), originalText);
+					setImageDraft(new ClipboardImageDraft());
 					setDraftSettings({});
 					router.push(target);
-				} else { startingRef.current = false; setBusy(false); }
+				} else {
+					startingRef.current = null;
+					setBusy(false);
+				}
 			})
-			.catch(() => {
-				startingRef.current = false;
+			.catch((error: unknown) => {
+				if (start.signal.aborted) return;
+				startingRef.current = null;
 				setBusy(false);
-				setStartError(true);
+				setStartError(error instanceof OpeningImagesPreparing ? error.message : OPENING_PROMPT_FAILURE);
 			});
-	}, [router, configured, zeroKeys, catalog, mode, draftKey, textRef, draftSettings]);
+	}, [router, configured, zeroKeys, catalog, mode, draftKey, textRef, draftSettings, imageDraft]);
 
 	return (
 		<>
@@ -385,10 +366,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				picks={picks}
 				onOpenPicker={openPicker}
 				onClearPicks={() => applyPicks([])}
-				pendingImages={pendingImages}
-				onAttachImages={handleAttachImages}
-				onRemoveImage={handleRemoveImage}
-				imageError={imageError}
+				clipboard={clipboard}
 				overlay={
 					// THE PICKER (owner round 10b): hosted INSIDE the content
 					// column — absolute inset-0 resolves to the column's relative

@@ -6,7 +6,7 @@ import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
 import { builtinClipboardSubmission, submissionImages, type BuiltinSubmissionCapture, type CaptureClipboardSubmission, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
-import type { ClipboardImageDraft } from "./clipboard-images";
+import { ClipboardImageDraft } from "./clipboard-images";
 import { useLearnerImageClipboard } from "./learner-image-clipboard";
 import { SessionImageChatId } from "./artifacts/use-image-snapshot";
 import { SubmittedImages } from "./submitted-images";
@@ -43,7 +43,7 @@ import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { dockStateKey } from "@/components/dock-state-key";
-import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, updateOpeningPromptAfterImageRemoval, OPENING_IMAGES_LOST, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { chatTextDraftKey, clearTextDraft, readTextDraft, writeTextDraft } from "@/components/text-draft-storage";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
@@ -54,7 +54,6 @@ import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type Qu
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
 import { finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
 import { MobileSessionControl } from "@/components/mobile-session-sheet";
-import { clearOpeningImages, readOpeningImages } from "@/components/mobile-image-attachments";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -1314,6 +1313,7 @@ export function Chat({
 	const phases = useMemo(() => phaseTimeline(messages, sessionStartPhase), [messages, sessionStartPhase]);
 
 	const [composerDraftRevision, setComposerDraftRevision] = useState(0);
+	const refreshComposer = useCallback(() => setComposerDraftRevision((revision) => revision + 1), []);
 	/* The composer draft ref is synchronous, so sends and dictation flushes
 	 * read the latest text without a parent render per input event. Explicit
 	 * resets still bump a revision so the local field can sync. */
@@ -1322,8 +1322,8 @@ export function Chat({
 	const messageDraftKey = chatTextDraftKey(chatId, "message");
 	const setComposerText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
-		setComposerDraftRevision((revision) => revision + 1);
-	}, []);
+		refreshComposer();
+	}, [refreshComposer]);
 	const applyText = useCallback((v: string) => {
 		writeTextDraft(messageDraftKey, v);
 		setComposerText(v);
@@ -1350,16 +1350,13 @@ export function Chat({
 	 *  opens recovery with no replay. */
 	const draftRef = useRef<string | null>(null);
 	const openingDraftRef = useRef<string | null>(null);
-	// Keep native composer attachments with its in-memory draft, even when
-	// a question temporarily replaces the composer. Only the in-session
-	// editor claims image paste; the opening handoff can restore picked photos.
-	const composerClipboard = useLearnerImageClipboard(openingDraftRef.current === null);
-	const [openingError, setOpeningError] = useState(false);
-	const openingMountedRef = useRef(false);
-	useEffect(() => {
-		openingMountedRef.current = true;
-		return () => { openingMountedRef.current = false; };
-	}, []);
+	// Stay above the morphing dock, and adopt a handed-off draft only after
+	// mounting. Neither the server render nor hydration reads browser state.
+	const [composerImageDraft, setComposerImageDraft] = useState(() => new ClipboardImageDraft());
+	const composerClipboard = useLearnerImageClipboard(true, composerImageDraft, () => {
+		updateOpeningPromptAfterImageRemoval(chatId, textRef.current.trim(), composerImageDraft);
+	});
+	const [openingError, setOpeningError] = useState<string>();
 
 	const builtinTarget = (question: QuestionData): Extract<PluginSubmissionTarget, { type: "answer" }> | undefined => {
 		if (!surfaceTarget || !pending) return;
@@ -1476,6 +1473,7 @@ export function Chat({
 		supplied?: string,
 		openingAccepted?: () => void,
 		beforePost?: (captured: string) => boolean,
+		captureImages?: CaptureClipboardSubmission,
 	) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
@@ -1487,8 +1485,8 @@ export function Chat({
 			capturedRevision = composerEditRevision.current;
 			capturedText = textRef.current;
 			captured = supplied ?? capturedText.trim();
-			clipboard = composerClipboard.capture();
-			return { type: "text", content: { text: captured, images: await clipboard.encode(signal) } };
+			clipboard = captureImages?.();
+			return { type: "text", content: { text: captured, images: await clipboard?.encode(signal) ?? [] } };
 		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
@@ -1510,31 +1508,28 @@ export function Chat({
 		});
 	};
 
-	const deliverOpeningPrompt = (prompt: string, captureNative = false) => {
+	const deliverOpeningPrompt = (prompt: string, options: { captureNative?: boolean; imageDraft?: ClipboardImageDraft; captureImages?: CaptureClipboardSubmission } = {}) => {
 		let submitted = prompt;
 		openingDraftRef.current = prompt;
-		// Persist uncertainty BEFORE the POST: another mount must restore,
-		// not race the still-arriving request. No storage means no auto-send.
-		if (!stashOpeningPrompt(chatId, prompt, true)) {
-			applyText(prompt);
-			setOpeningError(true);
+		// Mark attempted BEFORE the POST: a remount restores the draft but
+		// must not race or replay the still-arriving request.
+		const stashAttempt = (text: string) => stashOpeningPrompt(chatId, text, true, options.imageDraft);
+		if (!stashAttempt(prompt)) {
+			setOpeningError(OPENING_PROMPT_FAILURE);
 			return;
 		}
-		setOpeningError(false);
+		setOpeningError(undefined);
 		draftRef.current = prompt; // The existing 503 flow must restore it too.
-		void prepareText(captureNative ? undefined : prompt, () => {
+		void prepareText(options.captureNative ? undefined : prompt, () => {
 			clearOpeningPrompt(chatId);
-			clearOpeningImages(chatId);
 			openingDraftRef.current = null;
 			if (draftRef.current === submitted) draftRef.current = null;
 		}, captured => {
 			submitted = captured; openingDraftRef.current = captured;
-			const saved = stashOpeningPrompt(chatId, captured, true);
-			if (!saved) setOpeningError(true);
+			const saved = stashAttempt(captured);
+			if (!saved) setOpeningError(OPENING_PROMPT_FAILURE);
 			return saved;
-		}).then(accepted => {
-			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) applyText(prompt);
-		});
+		}, options.captureImages);
 	};
 
 	const sentInitial = useRef(false);
@@ -1545,33 +1540,39 @@ export function Chat({
 			() => {
 				sentInitial.current = true;
 				const entry = readOpeningPromptEntry(chatId);
-				const prompt = initialPrompt || entry?.text; // Legacy links still work.
-				if (!initialPromptOwed(initialMessages, prompt)) {
+				const imageDraft = entry?.imageDraft;
+				const missingImages = !imageDraft && !!entry?.imageCount;
+				const prompt = entry && (imageDraft || missingImages) ? entry.text : initialPrompt || entry?.text || "";
+				if (!initialPromptOwed(initialMessages, prompt, missingImages || !!imageDraft?.images.length)) {
 					if (initialMessages.some(m => m.role === "user" || m.role === "assistant")) clearOpeningPrompt(chatId);
 					return;
 				}
-				openingDraftRef.current = prompt!;
-				composerClipboard.restoreOpening(readOpeningImages(chatId));
-				if (entry?.attempted || initiallyInFlight) {
-					applyText(prompt!); // Interrupted start: the learner explicitly resends.
-					return;
+				openingDraftRef.current = prompt;
+				applyText(prompt);
+				if (imageDraft) setComposerImageDraft(imageDraft);
+				if (missingImages) {
+					setOpeningError(OPENING_IMAGES_LOST);
+					return; // A document fallback must not send an incomplete draft.
 				}
-				deliverOpeningPrompt(prompt!);
+				if (entry?.attempted || initiallyInFlight) return; // Explicit resend only.
+				// Automatic opening sends only the source snapshot. It must not
+				// pick up the learner's subsequent edits on the destination page.
+				const openingImages = imageDraft?.capture(refreshComposer);
+				deliverOpeningPrompt(prompt, { imageDraft, captureImages: openingImages ? () => openingImages : undefined });
 			},
 		);
-	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText]);
+	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText, refreshComposer]);
 
 	useEffect(() => {
 		if (!hasConfirmedConversation) return;
 		clearOpeningPrompt(chatId);
-		clearOpeningImages(chatId);
 		// A later canonical read may confirm a lost acknowledgment. Clear
 		// only the unchanged recovered draft, never the learner's newer work.
 		const opening = openingDraftRef.current;
 		if (opening !== null && textRef.current === opening) applyText("");
 		if (draftRef.current === opening) draftRef.current = null;
 		openingDraftRef.current = null;
-		setOpeningError(false);
+		setOpeningError(undefined);
 	}, [chatId, hasConfirmedConversation, applyText]);
 
 	// THE BYOK REFUSAL (owner, 2026-09-22): a send that lands the server's
@@ -2031,7 +2032,7 @@ export function Chat({
 		);
 	const sendNext = useCallback(() => {
 		if (!nextReady || submissionRunner.occupied) return;
-		if (openingDraftRef.current === null && composerClipboard.images.length) { void prepareText(); return; }
+		if (openingDraftRef.current === null && composerClipboard.images.length) { void prepareText(undefined, undefined, undefined, composerClipboard.capture); return; }
 		if (pendingTextInput) { void prepareText(); return; }
 		void send({ type: "next" });
 	}, [nextReady, send, submissionRunner, pendingTextInput, composerClipboard]);
@@ -2615,8 +2616,11 @@ export function Chat({
 
 	const onSend = () => {
 		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller) || submissionRunner.occupied) return;
-		if (openingDraftRef.current !== null) { deliverOpeningPrompt(textRef.current.trim(), true); return; }
-		void prepareText();
+		if (openingDraftRef.current !== null) {
+			deliverOpeningPrompt(textRef.current.trim(), { captureNative: true, imageDraft: composerImageDraft, captureImages: composerClipboard.capture });
+			return;
+		}
+		void prepareText(undefined, undefined, undefined, composerClipboard.capture);
 	};
 
 	/* STEER VS SEND (owner arc 2026-10-03): a send while a turn runs steers
@@ -2885,7 +2889,7 @@ export function Chat({
 							{(status === "submitted" || turnInFlight) && (
 								<PendingTurnIndicator evaluating={evaluating} />
 							)}
-							{openingError && <p role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+							{openingError && <p role="alert" className="text-sm text-destructive">{openingError}</p>}
 							{error && (
 								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
 									<span>Something went wrong: {error.message}</span>
@@ -3164,8 +3168,8 @@ export type EscAbortTarget = "side-thread" | "mermaid" | "plan" | "setup" | "que
  * (owner report, 2026-10-04: the turn went dead behind it — the old
  * `length === 0` check saw the marker and refused to fire).
  */
-export function initialPromptOwed(messages: readonly { role: string }[], prompt: string | undefined): boolean {
-	if (!prompt) return false;
+export function initialPromptOwed(messages: readonly { role: string }[], prompt: string | undefined, hasImages = false): boolean {
+	if (!prompt && !hasImages) return false;
 	return !messages.some((m) => m.role === "user" || m.role === "assistant");
 }
 

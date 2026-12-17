@@ -274,6 +274,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 	const workletDeliveredRef = useRef(false);
 	const stopRef = useRef<() => void>(() => {});
 	const flushRef = useRef<(() => void) | null>(null);
+	const captureFailureRef = useRef<{ error: Error } | undefined>(undefined);
 	const genRef = useRef(0);
 	const waitersRef = useRef<Array<{ resolve: () => void; reject: (error: unknown) => void }>>([]);
 	const appendFailureRef = useRef<{ error: unknown } | null>(null);
@@ -349,6 +350,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		controllerRef.current?.abort(); controllerRef.current = null;
 		sessionRef.current?.cancel(); sessionRef.current = null;
 		flushRef.current?.(); flushRef.current = null;
+		captureFailureRef.current = undefined;
 		stopMic();
 		if (workletRef.current?.port) workletRef.current.port.onmessage = null;
 		workletRef.current?.disconnect(); workletRef.current = null;
@@ -391,31 +393,37 @@ export function useDictation({ append, destination = "primary", disabled = false
 		const gen = genRef.current;
 		const session = sessionRef.current;
 		const worklet = workletRef.current;
-		stopMic();
 		// A pending permission/setup with no capture graph has no audio to keep.
 		if (!session || (!worklet && !fallbackNodeRef.current)) { cleanup(); return; }
 		if (!worklet) {
+			stopMic();
 			const tail = fallbackResamplerRef.current?.flush();
 			if (tail && tail.length > 0) session.push(tail);
 			disconnectFallback();
 			session.finish();
 			return;
 		}
-		// Drain messages already posted by the worklet and its final short frame.
-		// Cancel releases the flush waiter too, but the generation is then stale.
-		const finish = () => {
+		// Drain the final short frame while the source is still live. If the
+		// acknowledgement never arrives, finish with the audio already received.
+		let finished = false;
+		const finish = (incomplete = false) => {
+			if (finished) return;
+			finished = true;
 			flushRef.current = null;
 			if (gen !== genRef.current) return;
-			if (worklet.port) worklet.port.onmessage = null;
-			worklet.disconnect(); workletRef.current = null;
+			// Keep the transcript but do not continue a pending send or navigation.
+			if (incomplete) captureFailureRef.current = { error: new Error("Audio capture did not finish. Review the draft before continuing.") };
+			stopMic();
+			worklet.port.onmessage = null;
+			worklet.disconnect();
+			workletRef.current = null;
 			session.finish();
 		};
 		if (typeof worklet.port.postMessage !== "function") { finish(); return; }
-		const timer = setTimeout(() => {
-			if (gen === genRef.current) cleanup("", { error: new Error("Could not finish audio capture") });
-		}, 1000);
+		const timer = setTimeout(() => finish(true), 1000);
 		flushRef.current = () => { clearTimeout(timer); finish(); };
-		worklet.port.postMessage({ type: "flush" });
+		try { worklet.port.postMessage({ type: "flush" }); }
+		catch { clearTimeout(timer); finish(true); }
 	}, [cleanup, disconnectFallback, setPhase, stopMic]);
 
 	stopRef.current = stop;
@@ -483,7 +491,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 			if (gen !== genRef.current) { session.cancel(); return; }
 			sessionRef.current = session;
 			void session.result.then(text => {
-				if (gen === genRef.current) cleanup(text);
+				if (gen === genRef.current) cleanup(text, captureFailureRef.current);
 			}, error => {
 				if (gen === genRef.current) cleanup(error instanceof DictationTransportError ? error.transcript : "", { error });
 			});

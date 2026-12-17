@@ -190,6 +190,8 @@ export interface QuestionDockProps {
 	onSubmit: (output: QuestionAnswerData) => void;
 	onPrepareSubmission?: PrepareBuiltinSubmission;
 	imageDraft?: ClipboardImageDraft;
+	/** Refresh the owner that renders both native question image fields. */
+	onImageDraftChange?: () => void;
 	hasPendingInput?: (question: QuestionData) => boolean;
 	preparing?: boolean;
 	/** Restore only this call's unconfirmed submission after recovery. */
@@ -236,6 +238,7 @@ export function QuestionDock({
 	onSubmit,
 	onPrepareSubmission,
 	imageDraft,
+	onImageDraftChange,
 	hasPendingInput,
 	preparing,
 	initialDraft,
@@ -306,6 +309,7 @@ export function QuestionDock({
 					onSubmit={onSubmit}
 					onPrepareSubmission={onPrepareSubmission}
 					imageDraft={imageDraft}
+					onImageDraftChange={onImageDraftChange}
 					hasPendingInput={hasPendingInput}
 					preparing={preparing}
 					initialDraft={initialDraft}
@@ -418,6 +422,7 @@ function QuestionDockForm({
 	onSubmit,
 	onPrepareSubmission,
 	imageDraft,
+	onImageDraftChange,
 	hasPendingInput,
 	preparing,
 	initialDraft,
@@ -431,7 +436,7 @@ function QuestionDockForm({
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
-	const clipboard = useLearnerImageClipboard(Boolean(active && onPrepareSubmission), imageDraft);
+	const clipboard = useLearnerImageClipboard(Boolean(active && onPrepareSubmission), imageDraft, "content", onImageDraftChange);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const questionPartRef = useRef<HTMLDivElement>(null);
 	const optionsRef = useRef<HTMLDivElement>(null);

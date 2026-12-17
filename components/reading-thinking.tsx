@@ -29,6 +29,7 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
  */
 export function ReadingThinkingField({
 	imageDraft,
+	onImageDraftChange,
 	sessionControl,
 	value,
 	revision,
@@ -41,6 +42,8 @@ export function ReadingThinkingField({
 	onDictationStart,
 }: {
 	imageDraft?: ClipboardImageDraft;
+	/** Refresh the owner that renders both native question image fields. */
+	onImageDraftChange?: () => void;
 	sessionControl?: React.ReactNode;
 	value: string;
 	revision: number;
@@ -61,7 +64,7 @@ export function ReadingThinkingField({
 	onDictationStart?: () => void;
 }) {
 	const controller = useOptionalInteractionLayers();
-	const clipboard = useLearnerImageClipboard(Boolean(imageDraft), imageDraft, "readingThinking");
+	const clipboard = useLearnerImageClipboard(Boolean(imageDraft), imageDraft, "readingThinking", onImageDraftChange);
 	const [draft, setDraft] = useState(value);
 	// Appends may arrive back-to-back before React commits. Like Chat's
 	// submit mirror, this ref includes every edit synchronously.
