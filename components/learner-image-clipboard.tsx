@@ -25,10 +25,12 @@ export function useLearnerImageClipboard(
 		refresh();
 		onDraftChange?.();
 	};
+	const captureFrom = (source: ClipboardImageDraft) => source.capture(changed);
 	return {
-		images: draft.images.filter(image => image.channel === channel),
+		images: draft.visibleImages.filter(image => image.channel === channel),
 		notice: draft.noticeChannel === channel ? draft.notice : "",
-		capture: () => draft.capture(changed),
+		capture: () => captureFrom(draft),
+		captureFrom,
 		addPicked: (files: Iterable<File>) => draft.addPicked(files, changed),
 		restoreOpening: (images: Parameters<ClipboardImageDraft["restoreOpening"]>[0]) => {
 			draft.restoreOpening(images);

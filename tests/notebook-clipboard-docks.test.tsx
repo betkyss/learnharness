@@ -15,7 +15,8 @@ import { ReadingThinkingField } from "../components/reading-thinking.tsx";
 import { PracticeDock } from "../components/practice-dock.tsx";
 import { SessionModel } from "../components/session-core.ts";
 import { PluginSubmissionRunner } from "../components/plugin-submission-runner.ts";
-import { builtinClipboardSubmission, submissionImages, type BuiltinSubmissionCapture, type CaptureClipboardSubmission } from "../components/plugin-submission-adapters.ts";
+import { builtinClipboardSubmission, submissionImages, type BuiltinSubmissionCapture, type CaptureClipboardSubmission, type RestoreClearedThinking } from "../components/plugin-submission-adapters.ts";
+import { chatTextDraftKey } from "../components/text-draft-storage.ts";
 import { buildAnswer, newUserMessage, pendingQuestionOf, toClientQuestion, validatePluginBuiltinSubmissionAnswer, type ChatInput, type LhMessage, type PluginSubmissionTarget, type QuizToolInput, type UserSteerInput } from "../src/core/index.ts";
 
 // A small, ordinary 1x1 GIF; the DOM harness exercises native paste and the
@@ -35,24 +36,35 @@ class FixtureFileReader {
 	readAsDataURL(file: File) {
 		void file.arrayBuffer().then(buffer => {
 			if (this.cancelled) return;
-			this.result = `data:${file.type};base64,${Buffer.from(buffer).toString("base64")}`;
+			const data = file.name === "invalid.gif" ? "%" : Buffer.from(buffer).toString("base64");
+			this.result = `data:${file.type};base64,${data}`;
 			this.onloadend?.();
 		});
 	}
 	abort() { this.cancelled = true; this.onloadend?.(); }
 }
 
+function memoryStorage() {
+	const values = new Map<string, string>();
+	return {
+		getItem: (key: string) => values.get(key) ?? null,
+		setItem: (key: string, value: string) => values.set(key, value),
+		removeItem: (key: string) => values.delete(key),
+	};
+}
+
 function fixture() {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	const storage = memoryStorage();
 	const previous = new Map<string, PropertyDescriptor | undefined>();
-	for (const [key, value] of Object.entries({ React, window: dom.window, document: dom.document, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, getComputedStyle: () => ({ lineHeight: "24px" }), FileReader: FixtureFileReader, IS_REACT_ACT_ENVIRONMENT: true })) {
+	for (const [key, value] of Object.entries({ React, window: dom.window, document: dom.document, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, getComputedStyle: () => ({ lineHeight: "24px" }), FileReader: FixtureFileReader, localStorage: storage, IS_REACT_ACT_ENVIRONMENT: true })) {
 		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
 		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 	}
 	const host = document.getElementById("root")!;
 	const root = createRoot(host);
 	return {
-		host, root,
+		host, root, storage,
 		async paste(field: Element, file: File | undefined, text = "") {
 			const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
 			Object.defineProperty(event, "clipboardData", { value: { files: file ? [file] : [], items: file ? [{ kind: "file", type: file.type, getAsFile: () => file }] : [], getData: (type: string) => type === "text/plain" ? text : "" } });
@@ -149,13 +161,14 @@ test("open native answer can send just the image on the answer channel", async (
 	} finally { await f.close(); }
 });
 
-test("native practice captures images after finalization and clears only accepted captured attachments", async () => {
+test("native practice restores optimistically cleared work on refusal and clears persistent text only on ACK", async () => {
 	const f = fixture();
-	type ThinkingCapture = { text: () => string; files: CaptureClipboardSubmission; clear(captured: string): void };
+	const draftKey = chatTextDraftKey("fixture", "practice", "problem-pose");
+	type ThinkingCapture = { text: () => string; captureImages: CaptureClipboardSubmission; clear(captured: string): RestoreClearedThinking | void; accepted?: () => void };
 	let capture: ThinkingCapture | undefined;
 	try {
-		await act(async () => f.root.render(<PracticeDock problemCallId="problem" input={{ statement: "Work it out" }} expanded onExpand={() => {}} onSubmit={() => assert.fail("prepare")}
-			onPrepareSubmission={(text, clear, files) => { capture = { text, clear, files: files! }; }} />));
+		await act(async () => f.root.render(<PracticeDock problemCallId="problem" draftKey={draftKey} input={{ statement: "Work it out" }} expanded onExpand={() => {}} onSubmit={() => assert.fail("prepare")}
+			onPrepareSubmission={(text, clear, captureImages, accepted) => { capture = { text, clear, captureImages: captureImages!, accepted }; }} />));
 		const button = f.host.querySelector<HTMLButtonElement>('[data-testid="practice-send"]')!;
 		assert.equal(button.disabled, true);
 		await f.paste(editor(f.host), photo("first.gif"));
@@ -168,17 +181,58 @@ test("native practice captures images after finalization and clears only accepte
 		// A finalization-time edit must be captured, while a later edit must
 		// not be silently cleared by this attempt's acknowledgement.
 		await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Remove first.gif"]')!.click());
-		await f.paste(editor(f.host), photo("final.gif"));
-		const snapshot = next.files();
+		await f.paste(editor(f.host), photo("final.gif", 1));
+		const snapshot = next.captureImages();
 		const text = next.text();
-		assert.equal(text, "");
 		const prepared = await attempt.prepare(await attempt.finalize(async () => ({ type: "thinking", content: { text, images: await snapshot.encode(attempt.signal) } })), []);
-		assert.deepEqual(prepared, { type: "thinking", content: { text: "", images: [{ type: "image", mimeType: "image/gif", data: imageData }] } });
+		assert.deepEqual(prepared, { type: "thinking", content: { text: "", images: [image(1)] } });
 		await f.paste(editor(f.host), photo("newer.gif"), "new thinking");
 		attempt.deliver();
-		await act(async () => { next.clear(text); snapshot.accepted(); attempt.accepted(); });
+		await act(async () => { next.clear(text); snapshot.hide(); });
+		assert.deepEqual(thumbLabels(f.host), ["newer.gif"]);
+		await act(async () => { next.accepted?.(); snapshot.accepted(); attempt.accepted(); });
 		assert.deepEqual(thumbLabels(f.host), ["newer.gif"]);
 		assert.equal(editor(f.host).textContent, "new thinking");
+		assert.equal(f.storage.getItem(draftKey), "new thinking", "ACK must not erase a later edit");
+
+		await act(async () => button.click());
+		const retry = capture as ThinkingCapture;
+		const retryClipboard = retry.captureImages();
+		const retryText = retry.text();
+		let restore: RestoreClearedThinking | void;
+		await act(async () => { restore = retry.clear(retryText); retryClipboard.hide(); });
+		assert.equal(editor(f.host).textContent, "");
+		assert.deepEqual(thumbLabels(f.host), []);
+		assert.equal(f.storage.getItem(draftKey), "new thinking", "optimistic clearing is UI-only until ACK");
+		const field = editor(f.host);
+		await f.paste(field, photo("next.gif"), "another thought ");
+		let settled = false;
+		await act(async () => {
+			field.dispatchEvent(new window.Event("compositionstart"));
+			field.textContent = "another thought 日本語";
+			field.dispatchEvent(new window.Event("input"));
+			restore?.(() => { settled = true; });
+			retryClipboard.restore();
+		});
+		assert.equal(settled, false);
+		assert.equal(field.textContent, "another thought 日本語");
+		await act(async () => { field.dispatchEvent(new window.Event("compositionend")); });
+		assert.equal(settled, true);
+		const merged = "new thinking\n\nanother thought 日本語";
+		assert.equal(field.textContent, merged);
+		assert.deepEqual(thumbLabels(f.host), ["newer.gif", "next.gif"]);
+		assert.equal(f.storage.getItem(draftKey), merged, "rollback persists the merged draft");
+
+		await act(async () => button.click());
+		const final = capture as ThinkingCapture;
+		const finalClipboard = final.captureImages();
+		await act(async () => { final.clear(final.text()); finalClipboard.hide(); });
+		assert.equal(f.storage.getItem(draftKey), merged);
+		const accepted = final.accepted;
+		assert.ok(accepted, "the practice dock supplies a persistence ACK callback");
+		await act(async () => { accepted(); finalClipboard.accepted(); });
+		assert.equal(f.storage.getItem(draftKey), null);
+		assert.deepEqual(thumbLabels(f.host), []);
 	} finally { await f.close(); }
 });
 
@@ -239,6 +293,10 @@ for (const busy of [false, true]) test(`production Chat ${busy ? "steers" : "sen
 	const messages: LhMessage[] = [{ ...fauxAssistantMessage("A synthetic lesson"), id: "lesson" }];
 	const posts: (ChatInput | UserSteerInput)[] = [];
 	let settle!: (response: Response) => void;
+	let disconnect!: (error: Error) => void;
+	let stopped = 0;
+	const storage = memoryStorage();
+	const draftKey = chatTextDraftKey("one", "message");
 	let streamWriter!: ReadableStreamDefaultController<Uint8Array>;
 	const stream = new ReadableStream<Uint8Array>({ start(controller) { streamWriter = controller; } });
 	const model = { provider: "fixture", id: "fixture-model", name: "Fixture", input: ["text", "image"], reasoning: false, supportedLevels: ["off"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 };
@@ -251,9 +309,8 @@ for (const busy of [false, true]) test(`production Chat ${busy ? "steers" : "sen
 			prepareDom(dom) {
 				const prototype = dom.window.HTMLElement.prototype;
 				const changes = [[dom.window, "location"], [dom.window, "localStorage"], [prototype, "getAnimations"], [prototype, "offsetWidth"]].map(([object, key]) => ({ object: object as object, key: key as string, descriptor: Object.getOwnPropertyDescriptor(object, key as string) }));
-				const values = new Map<string, string>();
 				Object.defineProperty(dom.window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
-				Object.defineProperty(dom.window, "localStorage", { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } });
+				Object.defineProperty(dom.window, "localStorage", { configurable: true, value: storage });
 				Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
 				Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });
 				return () => { for (const { object, key, descriptor } of changes) { if (descriptor) Object.defineProperty(object, key, descriptor); else Reflect.deleteProperty(object, key); } };
@@ -266,9 +323,10 @@ for (const busy of [false, true]) test(`production Chat ${busy ? "steers" : "sen
 				if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
 				if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: busy });
 				if (url === "/api/chats/one/stream") return new Response(stream);
+				if (url === "/api/activity/abort") { stopped++; return Response.json({ ok: true }); }
 				if (url === (busy ? "/api/chats/one/steer" : "/api/chat") && init?.method === "POST") {
 					posts.push(JSON.parse(String(init.body)).input);
-					return new Promise<Response>(resolve => { settle = resolve; });
+					return new Promise<Response>((resolve, reject) => { settle = resolve; disconnect = reject; });
 				}
 				assert.fail(`Unexpected fixture request: ${url}`);
 			},
@@ -287,9 +345,20 @@ for (const busy of [false, true]) test(`production Chat ${busy ? "steers" : "sen
 			Object.defineProperty(picker, "files", { configurable: true, value: files });
 			await act(async () => picker.dispatchEvent(new window.Event("change", { bubbles: true })));
 		};
-		await paste(undefined, "plain text still pastes");
-		assert.equal(field().textContent, "plain text still pastes");
-		assert.deepEqual(thumbLabels(host), []);
+		const remove = async (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="Remove ${label}"]`)!.click());
+		const draft = busy ? "" : "plain text still pastes";
+		if (!busy) {
+			await paste(undefined, draft);
+			assert.equal(field().textContent, draft);
+			assert.deepEqual(thumbLabels(host), []);
+			await paste(photo("invalid.gif"));
+			await submit();
+			assert.equal(posts.length, 0);
+			assert.equal(field().textContent, draft);
+			assert.deepEqual(thumbLabels(host), ["invalid.gif"]);
+			assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /native base64/);
+			await remove("invalid.gif");
+		}
 		await paste(photo("first.gif", 1));
 		await pick(photo("second.gif", 2));
 		await paste(photo("third.gif", 3));
@@ -305,18 +374,67 @@ for (const busy of [false, true]) test(`production Chat ${busy ? "steers" : "sen
 		assert.ok(first);
 		assert.equal(first.type, busy ? "steer" : "text");
 		if (first.type !== "text" && first.type !== "steer") assert.fail("expected native message");
-		assert.equal(first.text, "plain text still pastes");
+		assert.equal(first.text, draft);
 		assert.deepEqual(first.images, [1, 2, 3, 4].map(image));
+		if (!busy) {
+			// The POST is still held; the optimistic transcript and composer move together.
+			const row = host.querySelector('[data-testid="user-message"]');
+			assert.ok(row);
+			assert.ok(row.textContent?.includes(draft));
+			assert.ok(row.querySelector('[data-testid="submitted-images"] img'));
+			assert.equal(field().textContent, "");
+			assert.deepEqual(thumbLabels(host), []);
+			assert.equal(storage.getItem(draftKey), draft);
+		}
 		await act(async () => settle(new Response("The selected model does not support images. Your input has been kept.", { status: 400 })));
+		assert.equal(field().textContent, draft);
 		assert.deepEqual(thumbLabels(host), labels);
-		assert.equal(field().textContent, "plain text still pastes");
+		if (!busy) {
+			// Leave room for an attachment added while the retry is unacknowledged.
+			await remove("third.gif");
+			await remove("fourth.gif");
+		}
 		await submit(); assert.equal(posts.length, 2);
-		await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove second.gif"]')!.click());
-		await paste(photo("newer.gif"), " + New draft");
-		if (!busy) messages.push(newUserMessage(first.text, first.images));
+		if (!busy) {
+			await paste(photo("rollback.gif", 5), "Second draft");
+			// No second turn can overtake an unacknowledged one. The existing
+			// in-flight action is Stop, not another POST of these newer edits.
+			assert.equal(form().querySelector('button[type="submit"]')?.getAttribute("aria-label"), "Stop");
+			await submit();
+			assert.equal(stopped, 1);
+			assert.equal(posts.length, 2);
+			await act(async () => disconnect(new Error("Synthetic network loss")));
+			const merged = `${draft}\n\nSecond draft`;
+			assert.equal(field().textContent, merged);
+			assert.equal(storage.getItem(draftKey), merged);
+			assert.deepEqual(thumbLabels(host), ["first.gif", "second.gif", "rollback.gif"]);
+			assert.equal(posts.length, 2, "recovery never retries the send by itself");
+			await submit();
+			const images = [1, 2, 5].map(image);
+			assert.deepEqual(posts[2], { type: "text", text: merged, images });
+			assert.equal(storage.getItem(draftKey), merged, "retry still retains the persisted draft while waiting for ACK");
+			messages.push(newUserMessage(merged, images));
+		} else {
+			await remove("second.gif");
+		}
+		await paste(photo("newer.gif"), "New draft");
 		await act(async () => settle(Response.json({ ok: true })));
 		assert.deepEqual(thumbLabels(host), ["newer.gif"]);
-		assert.equal(field().textContent, "plain text still pastes + New draft");
+		assert.equal(field().textContent, "New draft");
+		assert.equal(storage.getItem(draftKey), "New draft", "ACK does not erase newer persisted edits");
+		if (busy) {
+			await submit();
+			assert.equal(posts.length, 3);
+			const mixed = posts[2];
+			if (mixed?.type !== "steer") assert.fail("expected a steer with text and an attachment");
+			assert.equal(mixed.text, "New draft");
+			assert.deepEqual(mixed.images, [image()]);
+			assert.equal(storage.getItem(draftKey), "New draft");
+			await act(async () => settle(Response.json({ ok: true })));
+			assert.equal(storage.getItem(draftKey), null, "server ACK clears the matching persisted draft");
+			assert.equal(field().textContent, "");
+			assert.deepEqual(thumbLabels(host), []);
+		}
 	} finally {
 		await mounted?.close();
 		try { streamWriter.close(); } catch { /* stream already cancelled */ }
