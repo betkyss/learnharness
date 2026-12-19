@@ -51,6 +51,14 @@ export class ClipboardImageDraft {
 	notice = "";
 	noticeChannel: LearnerImageChannel = "content";
 	private nextId = 0;
+	private hiddenIds?: ReadonlySet<number>;
+
+	// Preview only: keep the original queue, capacity, and opening handoff
+	// intact until ACK. Linked editors see the same preview for this draft.
+	get visibleImages(): readonly ClipboardImage[] {
+		const hidden = this.hiddenIds;
+		return hidden ? this.images.filter(image => !hidden.has(image.id)) : this.images;
+	}
 
 	add(files: readonly File[], channel: LearnerImageChannel = "content") {
 		const next = [...this.images];
@@ -116,6 +124,7 @@ export class ClipboardImageDraft {
 
 	capture(onChange?: () => void): ReturnType<CaptureClipboardSubmission> {
 		const captured = this.images;
+		const ids = new Set(captured.map(image => image.id));
 		return {
 			async encode(signal, channel = "content") {
 				const images: ImageContent[] = [];
@@ -128,8 +137,19 @@ export class ClipboardImageDraft {
 				}
 				return images;
 			},
+			hide: () => {
+				if (!ids.size || this.hiddenIds === ids) return;
+				this.hiddenIds = ids;
+				onChange?.();
+			},
+			restore: () => {
+				if (this.hiddenIds !== ids) return;
+				this.hiddenIds = undefined;
+				onChange?.();
+			},
 			accepted: () => {
-				this.remove(new Set(captured.map(image => image.id)));
+				this.remove(ids);
+				if (this.hiddenIds === ids) this.hiddenIds = undefined;
 				onChange?.();
 			},
 		};

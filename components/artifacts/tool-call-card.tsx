@@ -1,11 +1,14 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { ACTIVE_PROBLEM_DIAGNOSTIC, QUESTION_TOOLS, toolActivityLabel } from "@/src/core";
-import type { ArtifactPartProps } from "@/src/core";
+import type { ArtifactPartProps, LhViewPart } from "@/src/core";
 import { probeDoneRefusal } from "@/components/work-groups";
+import { storedReadContent, toolResultImages } from "../stored-read-images";
+import { SubmittedImages } from "../submitted-images";
 
 /**
  * The generic tool-call card (sources v1, 2026-09-19): a quiet, collapsed
@@ -16,14 +19,7 @@ import { probeDoneRefusal } from "@/components/work-groups";
  * calls omit authored input and output in both the summary and details.
  */
 
-interface ToolCallPart {
-	type: string;
-	state: string;
-	toolCallId: string;
-	input?: unknown;
-	output?: unknown;
-	errorText?: string;
-}
+type ToolCallPart = ArtifactPartProps["part"] & Pick<LhViewPart, "errorText">;
 
 const ASSESSMENT_TOOLS = new Set<string>([...QUESTION_TOOLS, "problem", "probe_done"]);
 
@@ -58,9 +54,7 @@ function headlineArg(tool: string, input: unknown): string {
 	return "";
 }
 
-/** Render a tool result body: plain strings verbatim, image-bearing read
- *  results show their text + an attachment note (the image itself is the
- *  model's — the learner sees only that it happened). */
+/** Render existing output text and metadata without interpreting it as an image. */
 function outputText(output: unknown): string | null {
 	if (output == null) return null;
 	if (typeof output === "string") return output;
@@ -84,19 +78,55 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 	const error = typeof refusal?.error === "string" ? refusal.error : p.errorText;
 	const failed = !!refusal || p.state === "output-error" || typeof error === "string";
 	// Rejected plugin poses have no accepted snapshot to identify the tool.
-	const authoredInput = p.input && typeof p.input === "object" && ("modelSolution" in p.input || "payload" in p.input || "correctAnswer" in p.input);
+	const authoredInput = !!p.input && typeof p.input === "object" && ("modelSolution" in p.input || "payload" in p.input || "correctAnswer" in p.input);
 	const redact = failed && (ASSESSMENT_TOOLS.has(tool) || authoredInput);
 	const input = redact ? undefined : p.input;
 	const arg = headlineArg(tool, input);
-	const out = redact ? null : outputText(p.output);
+	return <ToolCallTrace key={tool === "read" ? JSON.stringify([p.toolCallId, arg]) : undefined}
+		part={p} tool={tool} arg={arg} input={input} error={error} failed={failed} redact={redact} />;
+}
+
+/** Tab remains the app's field-cycle shortcut. Walk the opened READ previews
+ * locally from its summary instead, without sending keys to a waiting check. */
+function readTraceKey(event: KeyboardEvent<HTMLDetailsElement>) {
+	if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+	const summary = event.currentTarget.querySelector("summary");
+	if (!summary) return;
+	const controls = [summary, ...event.currentTarget.querySelectorAll("button")];
+	const index = controls.findIndex(control => control === event.target);
+	if (index < 0) return;
+	if (event.key === "Enter" || event.key === " ") {
+		event.stopPropagation(); // Keep native activation for the focused summary/button.
+		return;
+	}
+	if (controls.length === 1 || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+	event.preventDefault();
+	event.stopPropagation();
+	controls[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+}
+
+function ToolCallTrace({ part: p, tool, arg, input, error, failed, redact }: {
+	part: ToolCallPart; tool: string; arg: string; input: unknown; error?: string; failed: boolean; redact: boolean;
+}) {
+	const [open, setOpen] = useState(false);
 	const live = p.state === "input-streaming";
+	const readContent = tool === "read" && !failed && p.state === "output-available" ? storedReadContent(p) : undefined;
+	const hasReadImage = Array.isArray(readContent) && readContent.some(block => block?.type === "image");
+	const images = useMemo(() => open ? toolResultImages(readContent) : [], [open, readContent]);
+	const filename = arg !== "~" ? arg.split(/[\\/]/).pop() || "Image" : "Image";
+	const out = redact ? null : outputText(p.output) ?? (images.length > 0
+		? readContent?.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n") || null
+		: null);
 	return (
 		<details
 			data-testid={live ? "live-tool-card" : "tool-call-card"}
 			data-tool={tool}
 			className="group my-1 min-w-0 w-full max-w-2xl select-none"
+			onToggle={tool === "read" ? event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); } : undefined}
+			onKeyDown={hasReadImage ? readTraceKey : undefined}
 		>
-			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
+			<summary aria-keyshortcuts={images.length > 0 ? "ArrowDown ArrowUp" : undefined}
+				className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
 				{live ? <><BrailleSpinner label={toolActivityLabel(tool)} /><Shimmer duration={1} className="shrink-0 text-xs">{toolActivityLabel(tool)}</Shimmer></> : (
 					<span className={`shrink-0 font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>{tool}</span>
 				)}
@@ -137,6 +167,8 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 						<div className="text-muted-foreground italic">running…</div>
 					)
 				)}
+				{images.length > 0 && <SubmittedImages images={images}
+					labels={images.map((_, index) => images.length === 1 ? filename : `${filename} (${index + 1})`)} />}
 			</div>
 		</details>
 	);

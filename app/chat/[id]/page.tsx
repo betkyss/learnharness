@@ -10,7 +10,7 @@ import {
 	sliceChatTailForClient,
 	slotsConfigured,
 } from "@/src/core";
-import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, sessionCost, turnFailure } from "@/src/server";
+import { compactionInFlight, getChat, isTurnRunning, readDispatchJobStatuses, readSettingsRecord, sessionCost, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +56,7 @@ export default async function ChatPage({
 			initialPlanTree={chat.tree ?? null}
 			initialPlanStatuses={tail.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null}
 			initialPricing={initialPricing}
+			initialJobs={readDispatchJobStatuses(chat.id)}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={prompt}

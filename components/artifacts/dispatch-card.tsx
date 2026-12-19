@@ -1,23 +1,18 @@
 "use client";
 
 import { useContext, useEffect, useState } from "react";
-import { CheckIcon, CircleX, SettingsIcon, XIcon } from "lucide-react";
-import { JobsContext } from "@/components/jobs-context";
+import { CheckIcon, CircleHelpIcon, CircleX, SettingsIcon, XIcon } from "lucide-react";
+import { JobsContext, SavedDispatchReturnsContext, type DispatchOutcome } from "@/components/jobs-context";
 import { ChatActionsContext } from "@/components/chat";
-import { isModelsRefusal, isProviderKeyRefusal, type JobKind, type JobRecord } from "@/src/core";
+import { isModelsRefusal, isProviderKeyRefusal, type DispatchJobStatus, type JobKind, type JobRecord } from "@/src/core";
 import { BrailleSpinner } from "@/components/braille-spinner";
 
 /**
  * The dispatch card (contracts.ts "THE ASYNC PROTOCOL" §4): the tool-call
  * box for a background sub-agent. The tool part's output is the FIRE-AND-
- * FORGET ACK (a string) — never the result. Live status comes from the
- * chat-view jobs feed via JobsContext, matched by toolCallId:
- *
- *   job unknown → "dispatched" pulse (the jobs feed hasn't seen it yet)
- *   running     → live activity card (activity line + elapsed)
- *   done/error  → quiet one-liner ("finished" / "failed") — the artifact
- *                 itself arrives in the steer message right below, so the
- *                 box must not duplicate it.
+ * FORGET ACK (a string) — never the result. The saved return for this tool
+ * call settles the card first. Otherwise, the jobs snapshot/feed provides
+ * live or terminal status. If neither knows, the card is static.
  */
 const KIND_LABEL: Record<JobKind, string> = {
 	research: "Research agent",
@@ -33,34 +28,40 @@ export function showsToolDispatch(part: { state?: string }): boolean {
 
 export function DispatchCard({ toolCallId, kind }: { toolCallId: string; kind: JobKind }) {
 	const jobs = useContext(JobsContext);
-	const job = jobs.find((j) => j.toolCallId === toolCallId) ?? null;
+	const saved = useContext(SavedDispatchReturnsContext).get(toolCallId);
+	// The feed can carry delivery metadata even though the SSR seed is lean.
+	const job: (DispatchJobStatus & Pick<JobRecord, "delivery">) | undefined = jobs.find(
+		(j) => j.toolCallId === toolCallId,
+	);
 	const label = kind === "plugin" ? job?.plugin?.label || job?.plugin?.toolName || KIND_LABEL.plugin : KIND_LABEL[kind];
 
-	if (!job || job.status === "running") {
-		return <DispatchActivityCard job={job} label={label} />;
-	}
+	const status = saved?.kind === kind ? saved.outcome : job?.status;
+	if (status === "running" && job) return <DispatchActivityCard job={job} label={label} />;
+	const cancelled = status === "error" && job?.status === "error" &&
+		(job.delivery?.kind === "abort" || job.activity === "aborted");
+	const outcome = cancelled ? "cancelled" : status === "running" ? undefined : status;
 	// BYOK (owner, 2026-09-22): a job refused for missing models is INFO,
 	// not scary-error — gray glyph + "needs model setup" + the deep-link
 	// into the SetupDialog (the same flow the send interception uses).
 	// The provider-key refusal twin (zero-keys wave): a pinned model
 	// whose key is gone reads as the key being needed — the deep-link
 	// lands on the SetupDialog's first-key stage on its own.
-	if (isModelsRefusal(job.error)) {
+	if (status === "error" && job?.status === "error" && isModelsRefusal(job.error)) {
 		return <DispatchRefusedCard label={label} line="needs model setup" button="Set up models" />;
 	}
-	if (isProviderKeyRefusal(job.error)) {
+	if (status === "error" && job?.status === "error" && isProviderKeyRefusal(job.error)) {
 		return <DispatchRefusedCard label={label} line="needs a provider key" button="Add a key" />;
 	}
-	const cancelled = job.delivery?.kind === "abort" || (job.status === "error" && job.activity === "aborted");
-	const failed = job.status === "error" && !cancelled;
+	return <DispatchStatusLine label={label} outcome={outcome} />;
+}
+
+function DispatchStatusLine({ label, outcome }: { label: string; outcome?: DispatchOutcome | "cancelled" }) {
+	const Icon = outcome === "error" ? XIcon : outcome === "done" ? CheckIcon : outcome === "cancelled" ? CircleX : CircleHelpIcon;
 	return (
-		<div
-			className="flex items-center gap-2 text-xs text-muted-foreground"
-			data-testid="dispatch-settled"
-		>
-			{cancelled ? <CircleX className="size-3.5" /> : failed ? <XIcon className="size-3.5 text-error" /> : <CheckIcon className="size-3.5" />}
+		<div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid={outcome ? "dispatch-settled" : "dispatch-unavailable"}>
+			<Icon className={outcome === "error" ? "size-3.5 text-error" : "size-3.5"} />
 			<span className="font-medium uppercase tracking-wide">{label}</span>
-			<span>{cancelled ? "cancelled" : failed ? "failed" : "finished"}</span>
+			<span>{outcome === "error" ? "failed" : outcome === "done" ? "finished" : outcome === "cancelled" ? "cancelled" : "Status unavailable"}</span>
 		</div>
 	);
 }
@@ -90,10 +91,11 @@ function DispatchRefusedCard({ label, line, button }: { label: string; line: str
 	);
 }
 
-function DispatchActivityCard({ job, label }: { job: JobRecord | null; label: string }) {
-	const createdAt = job?.createdAt;
+function DispatchActivityCard({ job, label }: { job: DispatchJobStatus; label: string }) {
+	const createdAt = job.createdAt;
 	const createdMs = createdAt ? Date.parse(createdAt) : Number.NaN;
-	const [now, setNow] = useState(() => Date.now());
+	// Start the clock after hydration; the initial snapshot can include running jobs.
+	const [now, setNow] = useState<number>();
 
 	useEffect(() => {
 		if (!Number.isFinite(createdMs)) return;
@@ -102,9 +104,7 @@ function DispatchActivityCard({ job, label }: { job: JobRecord | null; label: st
 		return () => clearInterval(timer);
 	}, [createdMs]);
 
-	// Elapsed from createdAt — jobs appear here only via the jobs feed (post-mount),
-	// so no SSR/hydration mismatch.
-	const elapsed = Number.isFinite(createdMs) ? Math.max(0, Math.round((now - createdMs) / 1000)) : null;
+	const elapsed = now !== undefined && Number.isFinite(createdMs) ? Math.max(0, Math.round((now - createdMs) / 1000)) : null;
 	return (
 		<div
 			className="rounded-xl border bg-card p-4 text-card-foreground"
@@ -119,14 +119,9 @@ function DispatchActivityCard({ job, label }: { job: JobRecord | null; label: st
 				{label}
 				{elapsed !== null && <span className="font-normal">· {elapsed}s</span>}
 			</div>
-			{job?.activity && (
+			{job.activity && (
 				<div className="mt-1 truncate text-sm text-muted-foreground" data-testid="dispatch-activity-line">
 					{job.activity}
-				</div>
-			)}
-			{!job && (
-				<div className="mt-1 text-sm text-muted-foreground" data-testid="dispatch-pending">
-					Dispatched…
 				</div>
 			)}
 		</div>
