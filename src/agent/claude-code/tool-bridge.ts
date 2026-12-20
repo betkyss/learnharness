@@ -16,7 +16,7 @@ import {
 
 export const BRIDGE_SERVER_NAME = "learnharness";
 
-const MCP_TOOL_PREFIX = `mcp__${BRIDGE_SERVER_NAME}__`;
+export const MCP_TOOL_PREFIX = `mcp__${BRIDGE_SERVER_NAME}__`;
 const LOOPBACK_HOST = "127.0.0.1";
 const TOKEN_BYTES = 32;
 
@@ -42,6 +42,10 @@ type ToolCallWaiter = {
 	resolve: (calls: PendingToolCall[]) => void;
 	reject: (error: Error) => void;
 };
+
+export function toolNameToMcp(name: string): string {
+	return `${MCP_TOOL_PREFIX}${name}`;
+}
 
 export function toolNameFromMcp(name: string): string {
 	return name.startsWith(MCP_TOOL_PREFIX) ? name.slice(MCP_TOOL_PREFIX.length) : name;
@@ -283,6 +287,12 @@ function closeHttpServer(server: http.Server): Promise<void> {
 	});
 }
 
+function toMcpConfig(port: number, authorization: string): string {
+	const server = { type: "http", url: `http://${LOOPBACK_HOST}:${port}/mcp`, headers: { Authorization: authorization } };
+
+	return JSON.stringify({ mcpServers: { [BRIDGE_SERVER_NAME]: server } });
+}
+
 const DEFAULT_REJECTION_MESSAGE = "Tool calls are currently disabled.";
 
 export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallbacks, identity: CallIdentity = "claude-code"): Promise<ToolBridge> {
@@ -304,10 +314,9 @@ export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallback
 	);
 	const { port } = await listen(httpServer);
 
-	const url = `http://${LOOPBACK_HOST}:${port}/mcp`;
 	return {
-		mcpConfig: JSON.stringify({ mcpServers: { [BRIDGE_SERVER_NAME]: { type: "http", url, headers: { Authorization: authorization } } } }),
-		allowedTools: tools.map((tool) => `${MCP_TOOL_PREFIX}${tool.name}`),
+		mcpConfig: toMcpConfig(port, authorization),
+		allowedTools: tools.map((tool) => toolNameToMcp(tool.name)),
 		waitForToolCalls: (count) => queue.waitFor(count),
 		resolveToolCall: (call, result) => queue.resolve(call, result),
 		getPendingToolCalls: () => queue.list(),

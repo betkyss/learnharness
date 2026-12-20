@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { MicIcon } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MicIcon, SquareIcon } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
@@ -667,72 +667,47 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 		const id = setInterval(() => setLevels(ring => [...ring.slice(1), rmsToMeter(levelRef.current)]), METER_TICK_MS);
 		return () => clearInterval(id);
 	}, [active, levelRef]);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!active) return;
 		const el = meterRef.current;
 		if (!el) return;
-		const fit = () => setCellCount(Math.max(8, Math.min(METER_CELLS, Math.floor(el.clientWidth / 4))));
+		const fit = () => setCellCount(Math.max(1, Math.min(METER_CELLS, Math.floor(el.clientWidth / 4))));
 		fit();
+		if (typeof ResizeObserver === "undefined") return;
 		const ro = new ResizeObserver(fit); ro.observe(el);
 		return () => ro.disconnect();
 	}, [active]);
 	if (!active) {
-		return (
-			<Hint
-				// The error line truncates in the button; its tooltip reveals it.
-				label={error ?? "Dictate"}
-				action={error ? undefined : "toggle-dictation"}
-				side="top"
-			>
-				<button
-					type="button"
-					onClick={() => {
-						if (row) {
-							clearError();
-							openSettings("keys", row);
-						} else {
-							toggle();
-						}
-					}}
-					disabled={disabled || blocked}
-					aria-label={error ? `Dictation failed: ${error}` : "Start dictation"}
-					data-testid="dictation-toggle"
-					className="flex h-7 max-md:h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground"
-				>
-					<MicIcon className="size-3.5" />
-					<span className={error ? "max-w-full break-words" : "shrink-0 whitespace-nowrap"}>{error ?? "Dictate"}</span>
-				</button>
-			</Hint>
-		);
+		return <Hint label={error ?? "Dictate"} action={error ? undefined : "toggle-dictation"} side="top">
+			<button type="button" onClick={() => {
+				if (row) { clearError(); openSettings("keys", row); } else toggle();
+			}} disabled={disabled || blocked} aria-label={error ? `Dictation failed: ${error}` : "Dictate"}
+				data-testid="dictation-toggle" data-dictation-error={error ? "" : undefined}
+				className="flex h-7 max-md:h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground">
+				<MicIcon aria-hidden className="size-3.5 shrink-0" />
+				<span className="lh-dictate-label max-w-full truncate">
+					<span className={error ? "lh-dictate-error" : undefined}>{error ?? "Dictate"}</span>
+					{error && <span className="lh-dictate-retry hidden">Dictate</span>}
+				</span>
+			</button>
+		</Hint>;
 	}
-
-	return (
-		<div className="flex w-full min-w-0 items-center gap-2" data-testid="dictation-bar">
-			<Hint label="Stop dictation (Esc)" side="top">
-				<button
-					type="button"
-					onClick={toggle}
-					disabled={phase === "stopping"}
-					aria-label="Stop dictation"
-					data-testid="dictation-toggle"
-					className="flex h-7 max-md:h-9 shrink-0 items-center gap-1.5 rounded-md bg-destructive/10 px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20"
-				>
-					{phase === "stopping" ? <BrailleSpinner label="Stopping dictation" className="h-3.5 text-current" /> : <MicIcon className="size-3.5" />}
-					Stop
-				</button>
-			</Hint>
-			<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />
-			<div ref={meterRef} className="flex h-4 min-w-0 flex-1 items-center gap-[2px]" data-testid="dictation-meter">
-				{levels.slice(-cellCount).map((v, i) => (
-					<span
-						key={i}
-						className="min-w-0 flex-1 rounded-full bg-foreground/40"
-						style={{ height: `${2 + Math.round(v * 14)}px` }}
-					/>
-				))}
-			</div>
+	return <div className="flex w-full min-w-0 items-center gap-2" data-testid="dictation-bar">
+		<Hint label="Stop dictation (Esc)" side="top">
+			<button type="button" onClick={toggle} disabled={phase === "stopping"} aria-label="Stop dictation" data-testid="dictation-toggle"
+				className="lh-dictation-stop flex h-7 max-md:h-9 shrink-0 items-center gap-1.5 rounded-md bg-destructive/10 px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20">
+				{phase === "stopping" ? <BrailleSpinner label="Stopping dictation" className="h-3.5 text-current" /> : <>
+					<MicIcon aria-hidden className="lh-dictation-stop-mic size-3.5" />
+					<SquareIcon aria-hidden className="lh-dictation-stop-square hidden size-3.5" fill="currentColor" />
+				</>}
+				<span className="lh-dictation-stop-label">Stop</span>
+			</button>
+		</Hint>
+		<span className="lh-dictation-recording-dot size-1.5 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />
+		<div ref={meterRef} className="flex h-4 min-w-0 flex-1 items-center gap-[2px]" data-testid="dictation-meter">
+			{levels.slice(-cellCount).map((v, i) => <span key={i} className="min-w-0 flex-1 rounded-full bg-foreground/40" style={{ height: `${2 + Math.round(v * 14)}px` }} />)}
 		</div>
-	);
+	</div>;
 }
 
 const INLINE_METER_CELLS = 10;

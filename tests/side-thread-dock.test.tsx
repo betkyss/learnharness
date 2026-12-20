@@ -135,9 +135,9 @@ for (const [mode, selector, messages] of [
 		}
 
 		const click = async (label: string) => {
-			const button = f.document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
-			assert.ok(button, label);
-			await f.click(button);
+			const buttons = f.document.querySelectorAll<HTMLElement>(`[aria-label="${label}"]`);
+			assert.equal(buttons.length, 1, `one control for ${label}`);
+			await f.click(buttons[0]!);
 		};
 		const docked = () => f.document.querySelector('[data-testid="side-thread-panel"]');
 		const floating = () => f.document.querySelector('[data-testid="side-thread-popover"]');

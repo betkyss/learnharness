@@ -98,8 +98,8 @@ export function VisualOutputCard({
 	}
 	if (result.image && !snapshot.image) {
 		return snapshot.failed
-			? <div className="my-4 text-sm text-muted-foreground" role="status">Image snapshot could not be loaded.</div>
-			: <LoadingIndicator size="section" label="Loading image…" className="my-4" />;
+			? <div className="text-sm text-muted-foreground" role="status">Image snapshot could not be loaded.</div>
+			: <LoadingIndicator size="section" label="Loading image…" />;
 	}
 	return (
 		/* NO CARD CHROME (owner round, 2026-10-07): the figure is document
@@ -110,8 +110,8 @@ export function VisualOutputCard({
 		<div
 			className={
 				!invertible || natural !== null
-					? "my-4 mx-auto w-fit max-w-full"
-					: "my-4 w-full"
+					? "mx-auto w-fit max-w-full"
+					: "w-full"
 			}
 			data-testid="visual-card"
 		>

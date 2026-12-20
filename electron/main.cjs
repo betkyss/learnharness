@@ -25,7 +25,6 @@
  */
 
 const { app, BrowserWindow, Menu, ipcMain, nativeTheme, screen, session, shell, dialog } = require("electron");
-const { displaySizeProfile, sideThreadFrameStore } = require("./side-thread-frames.cjs");
 const { expandAppWindow } = require("./window-expansion.cjs");
 const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { attachContextMenu } = require("./context-menu.cjs");
@@ -174,6 +173,15 @@ process.on("uncaughtException", (err) => {
 	}
 });
 
+let stdoutState = "unobserved";
+
+function stopMirroringStdout(err) {
+	stdoutState = "broken";
+	// The reader disappearing is normal. Keep other sink errors diagnosable
+	// without routing them back through the failed sink.
+	if (err?.code !== "EPIPE") log(`stdout failed: ${err?.stack ?? err}`);
+}
+
 /** A free TCP port (listen(0) → the kernel assigns one). The close→spawn
  *  race is theoretical; localhost ports are rarely contended, and a failed
  *  spawn surfaces in the health check with the child's stderr in the log. */
@@ -197,14 +205,19 @@ function freePort() {
 
 function log(line) {
 	const stamp = new Date().toISOString();
-	// The stdout write is guarded (EPIPE hardening, 2026-10-10): a packaged
-	// app launched with a consumer-owned pipe (a launcher that exits, a
-	// piped run) must not die on its next log line when the pipe breaks.
-	// The file below stays the durable channel.
-	try {
-		console.log(`[lh ${stamp}] ${line}`);
-	} catch {
-		/* stdout gone — userData/logs/main.log still carries it */
+	if (stdoutState !== "broken") {
+		try {
+			if (stdoutState === "unobserved") {
+				// A failed pipe can emit an async error instead of throwing.
+				// Don't let uncaughtException log back to that pipe (#1512).
+				// Observe it only once we actually use the log mirror.
+				process.stdout?.on("error", stopMirroringStdout);
+				stdoutState = "mirroring";
+			}
+			console.log(`[lh ${stamp}] ${line}`);
+		} catch (err) {
+			stopMirroringStdout(err);
+		}
 	}
 	// Belt and braces: also append to userData/logs so a misbehaving child
 	// can be diagnosed after the window is gone. Best effort only.
@@ -313,28 +326,6 @@ function openExternalLink(target) {
 		return;
 	}
 	log(`external link blocked (scheme ${scheme.slice(0, 40)})`);
-}
-
-function sideThreadProfile(win) {
-	return displaySizeProfile(screen.getDisplayMatching(win.getBounds()).bounds);
-}
-
-function watchSideThreadProfile(win, store) {
-	let lastProfile = sideThreadProfile(win);
-	const updateProfile = () => {
-		if (win.isDestroyed()) return;
-		const profile = sideThreadProfile(win);
-		if (profile === lastProfile) return;
-		lastProfile = profile;
-		win.webContents.send("lh:side-thread-frame:profile", store.read(profile));
-	};
-	win.on("move", updateProfile);
-	win.on("resize", updateProfile);
-	const displayEvents = ["display-added", "display-removed", "display-metrics-changed"];
-	for (const event of displayEvents) screen.on(event, updateProfile);
-	win.once("closed", () => {
-		for (const event of displayEvents) screen.removeListener(event, updateProfile);
-	});
 }
 
 /** Security posture: permissions default to deny, navigation stays on the
@@ -848,19 +839,6 @@ async function main() {
 		checkForUpdates({ manual: true });
 	});
 
-	const frameStore = sideThreadFrameStore(app.getPath("userData"), error => log(`side-thread frames: ${error.message}`));
-	const frameWindow = event => {
-		const win = BrowserWindow.fromWebContents(event.sender);
-		return trustedAppWindows.has(win) && trustedSender(event, new URL(url).origin, BrowserWindow) ? win : null;
-	};
-	ipcMain.handle("lh:side-thread-frame:get", (event, legacyFrame) => {
-		const win = frameWindow(event);
-		return win ? frameStore.read(sideThreadProfile(win), legacyFrame) : null;
-	});
-	ipcMain.on("lh:side-thread-frame:save", (event, profile, frame) => {
-		if (frameWindow(event)) frameStore.save(profile, frame);
-	});
-
 	// Sidebar-at-narrow-window (owner, 2026-09-17): the renderer auto-closes
 	// the sidebar below SIDEBAR_AUTOCLOSE (928px); opening it again at that
 	// width asks the window to widen instead — the layout never has to
@@ -880,13 +858,11 @@ async function main() {
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);
 	});
-	const watchFrame = win => watchSideThreadProfile(win, frameStore);
-	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url, watchFrame); };
+	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url); };
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) reopenWindow();
 	});
 	createWindow(url, firstWindow => {
-		watchFrame(firstWindow);
 		const fromFirstWindow = event => !firstWindow.isDestroyed() && event.sender === firstWindow.webContents &&
 			trustedSender(event, new URL(url).origin, BrowserWindow);
 		let messages;
