@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { ChatSettings, ModelCatalogEntry, ModelCatalogResponse } from "@/src/core";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { prettyModel } from "@/components/usage-format";
@@ -12,10 +12,38 @@ import { Hint } from "@/components/ui/hint";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { fetchSettingsSwr, fetchSwr, getSwrData, invalidateSwr, setSwrData, subscribeSwr, SWR_KEYS, type SettingsApiPayload } from "@/components/client-swr";
 import { connectedModelEntry, useModelCatalog } from "@/components/model-catalog";
-import { resolveModelSpeed } from "@/src/core";
-import { SpeedControl } from "./settings/speed-menu";
+import { resolveModelSpeed, supportedModelSpeeds } from "@/src/core";
+import { SPEED_LABEL, SpeedControl } from "./settings/speed-menu";
 export { useModelCatalog } from "@/components/model-catalog";
-import { populateLevel, supportedThinkingLevel, THINKING_LABEL } from "@/components/thinking-default";
+import { defaultOrderLevel, populateLevel, supportedThinkingLevel, THINKING_LABEL } from "@/components/thinking-default";
+
+/** A server-read display seed, not the record which authorizes sends/picks. */
+type ModelDisplaySeed = ChatSettings & { levels?: readonly ThinkingLevel[] };
+export const ComposerModelSeed = createContext<ModelDisplaySeed | undefined>(undefined);
+
+export function ComposerModelDisplay({ seed, children }: { seed: ModelDisplaySeed; children: ReactNode }) {
+	return <ComposerModelSeed.Provider value={seed}>{children}</ComposerModelSeed.Provider>;
+}
+
+export function composerModelLabel(id?: string) {
+	return id ? prettyModel(id) : "Model";
+}
+
+/** The UI uses a monospace font. For an id that needs font fallback, budget
+ * two cells per non-ASCII code point; the stacked pill still fits the real
+ * painted name and applies ellipsis only when that space actually runs out. */
+export function modelLabelCells(label: string) {
+	return [...label].reduce((cells, char) => cells + (/^[\x20-\x7e—]$/.test(char) ? 1 : 2), 0);
+}
+
+export function longestThinkingLabel(levels?: readonly ThinkingLevel[], level?: ThinkingLevel) {
+	return Math.max("Thinking".length, level ? (THINKING_LABEL[level] ?? level).length : 0,
+		...(levels ?? Object.keys(THINKING_LABEL)).map(item => (THINKING_LABEL[item] ?? item).length));
+}
+
+export function longestSpeedLabel(provider?: string, id?: string) {
+	return Math.max(0, ...supportedModelSpeeds(provider ?? "", id ?? "").map(speed => modelLabelCells(SPEED_LABEL[speed])));
+}
 
 /** provider:id → known contextWindow over the cached catalog, mirroring
  * the server's catalogContextLimits join. CLI aliases have no global
@@ -27,7 +55,7 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
 
 const CHAT_SETTINGS_SAVED_EVENT = "lh:chat-settings-saved";
 const subscribeModels = (notify: () => void) => subscribeSwr(SWR_KEYS.settings, notify);
-const readModels = () => getSwrData<SettingsApiPayload>(SWR_KEYS.settings)?.settings?.models;
+const readSettings = () => getSwrData<SettingsApiPayload>(SWR_KEYS.settings);
 const serverValue = () => undefined;
 type ChatModelRecord = { settings?: ChatSettings };
 
@@ -49,7 +77,8 @@ export function useSessionModelState({
 	const { catalog, refresh } = useModelCatalog();
 	const onDraftChange = draft?.onChange;
 	const [localDraft, setLocalDraft] = useState<ChatSettings>({});
-	const models = useSyncExternalStore(subscribeModels, readModels, serverValue);
+	const settings = useSyncExternalStore(subscribeModels, readSettings, serverValue);
+	const models = settings?.settings?.models;
 	// A loaded record without settings inherits Strong. An unknown record
 	// must not display a different choice while the session is loading.
 	const chatKey = chatId ? SWR_KEYS.chatSettings(chatId) : undefined;
@@ -181,6 +210,7 @@ export function useSessionModelState({
 		catalog,
 		refresh,
 		models,
+		recordReady: chatId ? !!(session && (settings || (session.settings?.model && session.settings.thinkingLevel !== undefined))) : !!settings,
 		session,
 		strong,
 		effectiveId,
@@ -202,7 +232,12 @@ export function useSessionModelState({
 	};
 }
 
-export function ModelControl({ chatId, onModelChange }: { chatId?: string; onModelChange?: (model: string | undefined) => void }) {
+export function ModelControl({ chatId, onModelChange, seed, onFit }: {
+	chatId?: string;
+	onModelChange?: (model: string | undefined) => void;
+	seed?: ModelDisplaySeed;
+	onFit?: (modelCells: number, thinkingCells: number, speedCells: number) => void;
+}) {
 	const [open, setOpen] = useState<"model" | "thinking" | null>(null);
 	const menuVersion = useRef(0);
 	useLayoutEffect(() => { menuVersion.current++; }, [open]);
@@ -214,6 +249,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 		catalog,
 		refresh,
 		speedValue,
+		recordReady,
 		pickStrong,
 		followsStrong,
 		strong,
@@ -231,6 +267,26 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	} = useSessionModelState({ chatId, onModelChange });
 	const containerRef = useRef<HTMLDivElement>(null);
 	const interactions = useInteractionLayers();
+
+	// Catalog validation and shortcuts still use the live record above. Seed
+	// the paint and row budget together so even the pre-hydration toolbar has
+	// the right height. Learning a ladder from GET /api/models must not restack
+	// it; a different model is the only thing that starts a different budget.
+	const useSeed = !recordReady && !!seed;
+	const displayId = useSeed ? seed.model?.id : effectiveId;
+	const displayProvider = useSeed ? seed.model?.provider : effectiveProvider;
+	const displayLevel = useSeed
+		? seed.thinkingLevel ?? (seed.levels && defaultOrderLevel(seed.levels))
+		: effectiveLevel;
+	const displayLabel = composerModelLabel(displayId);
+	const thinkingLabel = displayLevel === undefined ? "Thinking" : (THINKING_LABEL[displayLevel] ?? displayLevel);
+	const fitIdentity = useRef(seed?.model ? `${seed.model.provider}:${seed.model.id}` : undefined);
+	useLayoutEffect(() => {
+		const identity = displayProvider && displayId ? `${displayProvider}:${displayId}` : undefined;
+		if (fitIdentity.current === identity) return;
+		fitIdentity.current = identity;
+		onFit?.(modelLabelCells(displayLabel), longestThinkingLabel(entry?.supportedLevels, displayLevel), longestSpeedLabel(displayProvider, displayId));
+	}, [displayProvider, displayId, displayLabel, entry, displayLevel, onFit]);
 
 	// The intuitive dropdown contract (owner, stats-control round 1): any
 	// click outside the open menu — or an Esc keypress — closes it. The
@@ -295,9 +351,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	};
 
 	return (
-		<div ref={containerRef} className="relative flex items-center gap-1.5" data-testid="model-control">
+		<div ref={containerRef} className="lh-composer-model relative flex items-center gap-1.5 [&>span]:min-w-0 [&>span>button]:min-w-0" data-testid="model-control"
+			style={{ "--lh-thinking-label-width": `${modelLabelCells(thinkingLabel)}ch` } as CSSProperties}>
 			<Hint
-				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : "Model selector"}
+				label={displayId ? `${displayProvider ? `${displayProvider}:` : ""}${displayId}` : "Model selector"}
 				action="open-model-picker"
 				side="bottom"
 			>
@@ -312,7 +369,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				// graph no longer bleeds through these pills.
 				className="flex items-center gap-1.5 rounded-full border border-control-edge bg-control px-2.5 py-1 max-md:min-h-9 shadow-lg transition-colors hover:border-border hover:bg-row-hover"
 			>
-				<span className="text-card-foreground">{effectiveId ? prettyModel(effectiveId) : "Model"}</span>
+				<span className="text-card-foreground">{displayLabel}</span>
 				<span aria-hidden className="text-xs text-muted-foreground">▾</span>
 			</button>
 			</Hint>
@@ -343,7 +400,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				{/* Just the level — the button reads like the model button reads
 				   the model name (owner, stats-control round 1). */}
 				<span className="text-card-foreground">
-					{effectiveLevel === undefined ? "Thinking" : (THINKING_LABEL[effectiveLevel] ?? effectiveLevel)}
+					{thinkingLabel}
 				</span>
 				<span aria-hidden className="text-xs text-muted-foreground">▾</span>
 			</button>

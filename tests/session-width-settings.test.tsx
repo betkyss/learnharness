@@ -71,13 +71,10 @@ it("the appearance mapping sets the transcript variable only when capped", () =>
 
 it("the transcript column inherits chat width unless overridden", () => {
 	const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-	assert.match(css, /\.lh-transcript-column \{\s*--lh-transcript-box: calc\(var\(--lh-transcript-max\) \+ 1rem\);\s*max-width: var\(--lh-transcript-box, var\(--lh-chat-max-width\)\);\s*\}/);
-	const chat = readFileSync(new URL("../components/chat.tsx", import.meta.url), "utf8");
-	assert.match(chat, /const COLUMN = "lh-transcript-column mx-auto w-full max-w-\(--lh-chat-max-width\) px-6";/);
-	assert.match(chat, /const DOCK = "mx-auto w-full max-w-\(--lh-chat-max-width\) px-4";/);
+	assert.ok(css.includes("var(--lh-transcript-max, var(--lh-chat-max-width))"));
 });
 
-it("inline code wraps within a bounded box instead of scrolling", () => {
+it("session inline code, math and glued punctuation share a bounded box, except in the single-line preview", () => {
 	const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 	const inline = /\[data-streamdown="inline-code"\]:not\(:where\(\[data-question-preview\] \*\)\) \{([^}]*)\}/.exec(css)?.[1] ?? "";
 	assert.match(css, /display: inline-block;\s*max-width: 100%;\s*vertical-align: baseline;\s*baseline-source: first;/);

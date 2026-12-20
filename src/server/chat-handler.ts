@@ -60,7 +60,7 @@ import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
 import { savedSessionMemory } from "./session-query/evidence.ts";
 import { ANTIGRAVITY_SIDE_CONTEXT_BUDGET_ERROR, SIDE_CONTEXT_BUDGET_ERROR, nativeSideBudget, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
-import { rememberTurnFailure } from "./turn-runs.ts";
+import { clearForegroundTurnRequirement, rememberTurnFailure, requireForegroundTurn, settledTurnResponse, turnFailure, turnRequiresForeground } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
 import { hasProbeDone, hasUnresolvedQuestion, isNeutralTailMarker, pendingPluginQuestionOf, pluginQuestionCallsOf, pluginQuestionResultMatches, questionCallsOf } from "../core/native-messages.ts";
 import { readPluginQuestionMessageAnnotation, samePluginQuestionOccurrence, type PluginQuestionOccurrence } from "../core/plugin-questions.ts";
@@ -69,13 +69,13 @@ import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedCon
 import { contextReserveTokens } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
-import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
 import { QUERY_SESSIONS_TOOL, QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
 	assertPluginQuestionInputAllowed,
 	assertNativeSubmissionTarget,
+	failedResponseAtEnd,
 	inputAppends,
 	parseChatInput,
 	questionRecoveryAppends,
@@ -727,6 +727,16 @@ async function runChatInput(
 		return settledTurnResponse(); // the cheap terminal — no beginTurn, no turn
 	}
 
+	// A job wake or browser continuation may have entered preflight before
+	// an overlapping lesson refused replay. Gate both at actual turn entry.
+	const automaticTurn = input.type === "steers" || input.type === "continue";
+	if (automaticTurn && turnRequiresForeground(chatId)) {
+		if (input.type === "steers") return Response.json({ error: "Automatic follow-up remains deferred in its queue." }, { status: 403 });
+		const saved = stores.chatStore.getChat(chatId);
+		const refusal = saved && failedResponseAtEnd(saved.messages)?.errorMessage;
+		return new Response(refusal ?? turnFailure(chatId) ?? "Switch this lesson to another provider to continue.", { status: 403 });
+	}
+
 	// One turn per chat, ever. A second request while a turn runs means a
 	// stale/remounted client raced a live one — letting it through would
 	// double-run the teacher and clobber the first turn's persist.
@@ -885,7 +895,10 @@ async function runChatInput(
 			acpResume: {
 				resume: stores.chatStore.getChat(chatId)?.antigravityResume,
 				invalidateResume: () => stores.chatStore.saveAntigravityResume(chatId),
-				historyHandoff: { inputStart: nativeInputStart(), requiredBatch },
+				historyHandoff: {
+					inputStart: nativeInputStart(), tutoringReplay: true, requiredBatch,
+					onReplayRefused: () => requireForegroundTurn(chatId),
+				},
 			},
 			onNativePromptDispatched: (messages) => {
 				// Each actual ACP prompt admits its own snapshot, including
@@ -1041,7 +1054,7 @@ async function runChatInput(
 		// run's first LLM call (the native replacement for continuation
 		// coalescing). Settlement still cannot beat the flow below: it needs
 		// a streamed response, which never happens inside the constructor.
-		registerLiveAgent(chatId, constructed, input.type !== "steers" && input.type !== "continue",
+		registerLiveAgent(chatId, constructed, !automaticTurn,
 			input.type === "steers" ? new Set(appends.map((message) => message.id)) : undefined);
 		// Debug recorder run marker (owner, 2026-10-04): correlates the
 		// JSONL event stream with the record's turns; no-op unless
@@ -1224,6 +1237,7 @@ async function runChatInput(
 		// runPiTurn call is race-free: the agent loop only ticks in later
 		// microtasks, so settle (and thus unregister) cannot beat us here.
 		preparation.handoff(handle);
+		if (!automaticTurn && isTurnRunning(chatId)) clearForegroundTurnRequirement(chatId);
 		handedOff = true;
 		if (recovery) { recovery.handedOff = true; recovery.idle = constructed.waitForIdle(); }
 		// CONNECTION DIET B (owner, 2026-10-10 — the parallel-session freeze

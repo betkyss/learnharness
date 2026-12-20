@@ -40,7 +40,7 @@ for (const status of ["succeeded", "failed", "cancelled", "interrupted"] as cons
 				assert.equal(details.firstElementChild, header, "asChild preserves summary as the first native details child");
 				const chevron = header.querySelector(".lucide-chevron-right")!;
 				assert.ok(chevron);
-				assert.ok(chevron.classList.contains("group-open:rotate-90"));
+				assert.ok(chevron.classList.contains("lh-transcript-chevron"));
 				assert.equal(chevron.getAttribute("aria-hidden"), "true");
 				assert.equal(header.querySelectorAll("svg").length, 2);
 			} else {
@@ -52,19 +52,19 @@ for (const status of ["succeeded", "failed", "cancelled", "interrupted"] as cons
 	}
 }
 
-it("shared native brief disclosure retains its default check and view/hide wording", () => {
+it("shared native brief disclosure uses a check and chevron without view/hide wording", () => {
 	const html = renderToStaticMarkup(<WorkerResultDetails heading="Native brief">Full brief</WorkerResultDetails>);
 	const { document } = parseHTML(html);
 	const summary = document.querySelector("summary")!;
-	assert.equal(summary.textContent, "Native briefview briefhide brief");
+	assert.equal(summary.textContent, "Native brief");
 	assert.ok(summary.querySelector(".lucide-check"));
-	assert.equal(summary.querySelector(".lucide-chevron-right"), null);
+	assert.ok(summary.querySelector(".lucide-chevron-right"));
 	assert.equal(summary.getAttribute("title"), null);
 	assert.equal(summary.getAttribute("data-slot"), null, "native brief defaults do not opt into a Hint");
 	assert.equal(document.querySelector("details")!.hasAttribute("open"), false);
 });
 
-it("native Research and PDF completion callers keep their captions and brief disclosures unchanged", () => {
+it("native Research and PDF completion callers keep their captions and share a chevron", () => {
 	const cases = [
 		{
 			marker: buildSubagentSteer({ id: "research-fixture", kind: "research", toolCallId: "research-call" }, {
@@ -89,7 +89,7 @@ it("native Research and PDF completion callers keep their captions and brief dis
 		assert.equal(summary.textContent, caption);
 		assert.equal(summary.getAttribute("data-slot"), null, "Research/PDF keep their unwrapped, tooltip-free summaries");
 		assert.equal(details.firstElementChild, summary);
+		assert.ok(summary.querySelector(".lucide-check"));
 		assert.ok(summary.querySelector(".lucide-chevron-right"));
-		assert.equal(summary.querySelector(".lucide-check"), null);
 	}
 });

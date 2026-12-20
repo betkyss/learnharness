@@ -5,8 +5,8 @@ const net = require("node:net");
 /**
  * Deterministic preferred localhost port for the packaged Electron Next.js
  * server. Keeping the same origin (`http://127.0.0.1:41731`) across app
- * restarts preserves Chromium localStorage (side-thread frame/mode, sidebar
- * open/folders/scroll state, kind filter, cached tails) instead of wiping it
+ * restarts preserves Chromium localStorage (sidebar open/folders/scroll
+ * state, kind filter, cached tails) instead of wiping it
  * on every launch with a random ephemeral port.
  */
 const PREFERRED_DESKTOP_PORT = 41731;

@@ -187,6 +187,7 @@ export function useChatSession({
 		draftsReady,
 		messages: state.messages,
 		activeMessageId: state.activeMessageId,
+		replayDemoIds: state.replayDemoIds,
 		activeMarkdownPartId: state.activeMarkdownPartId,
 		nativeMessages: state.nativeMessages,
 		canonicalMessages: state.canonicalMessages,

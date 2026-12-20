@@ -1,14 +1,24 @@
 "use client";
 
-import { useState } from "react";
-import { ChevronRightIcon, CircleX } from "lucide-react";
+import { CircleX } from "lucide-react";
 import type { PdfResult, ResearchResult, SubagentArtifactData } from "@/src/core";
-import type { LhViewMessage, PluginBackgroundResult, SubagentResultMeta } from "@/src/core";
+import type { LhViewMessage, PluginBackgroundResult, PluginSurfaceTarget, SubagentResultMeta } from "@/src/core";
 import { isSubagentFailure } from "@/src/core";
 import { DemoOutputCard } from "@/components/artifacts/demo-card";
 import { PdfBriefCard, ResearchBriefCard } from "@/components/artifacts/job-card";
 import { VisualOutputCard } from "@/components/artifacts/visual-card";
 import { PluginWorkerCard } from "@/components/artifacts/plugin-worker-card";
+import { WorkerResultDetails } from "@/components/artifacts/worker-result-presentation";
+import { TranscriptNote } from "@/components/transcript-entry";
+
+/** Space full failure briefs like the other returned artifact cards, not
+ * like the short completion line that a successful brief starts with. */
+export function describeSubagentSteer(message: LhViewMessage) {
+	const data = message.parts.find(part => part.type === "data-subagent-artifact")?.data as SubagentArtifactData | undefined;
+	const failedBrief = (data?.kind === "research" || data?.kind === "pdf") && isSubagentFailure(data.kind, data.result);
+	const fullCard = failedBrief || data?.kind === "demo" || data?.kind === "visual";
+	return { data, failedBrief, kind: fullCard ? "block" : "work" } as const;
+}
 
 /**
  * The sub-agent result delivery card (contracts.ts "THE ASYNC PROTOCOL" §4).
@@ -23,15 +33,20 @@ import { PluginWorkerCard } from "@/components/artifacts/plugin-worker-card";
  *     too long to inline by default and the teacher's wake turn weaves it
  *     into the lesson anyway. Failures keep the failure card (the brief
  *     explains what went wrong).
- *   demo / visual — the artifact itself (sandboxed iframe / sanitized SVG).
- *     The sub-agent's verification notes are model-facing glue and do NOT
- *     render; only a failure note does.
+ *   demo / visual — an opener for the sandboxed demo or the figure itself.
+ *     Verification notes are model-facing glue; only failure notes render.
  *   plugin — the separate later task outcome, with an optional registered
  *     tool renderer and a persisted readable fallback (the call keeps its ack).
  */
-export function SubagentSteerCard({ message }: { message: LhViewMessage }) {
-	const artifactPart = message.parts.find((p) => p.type === "data-subagent-artifact");
-	const data = artifactPart?.data as SubagentArtifactData | undefined;
+export function SubagentSteerCard({ message, presentation = describeSubagentSteer(message), pageTarget, demoSourcePending, restoreDemo, onDemoOpen }: {
+	message: LhViewMessage;
+	presentation?: ReturnType<typeof describeSubagentSteer>;
+	pageTarget?: PluginSurfaceTarget;
+	demoSourcePending?: boolean;
+	restoreDemo?: boolean;
+	onDemoOpen?(id: string, running: boolean): void;
+}) {
+	const { data, failedBrief } = presentation;
 	// The abort steer (2026-09 dock semantics): its message-type part is
 	// data-subagent-aborted (the custom-message scheme — the part, not
 	// metadata, is the marker) — a quiet chip, mirroring the complete-badge.
@@ -60,19 +75,20 @@ export function SubagentSteerCard({ message }: { message: LhViewMessage }) {
 			return <PluginWorkerCard result={data.result as PluginBackgroundResult} toolCallId={meta?.toolCallId ?? ""} />;
 		}
 		case "research":
-			return isSubagentFailure("research", data.result as ResearchResult) ? (
+			return failedBrief ? (
 				<ResearchBriefCard output={data.result} />
 			) : (
 				<ResearchCompleteBadge result={data.result as ResearchResult} />
 			);
 		case "pdf":
-			return isSubagentFailure("pdf", data.result as PdfResult) ? (
+			return failedBrief ? (
 				<PdfBriefCard output={data.result} />
 			) : (
 				<PdfCompleteBadge result={data.result as PdfResult} />
 			);
 		case "demo":
-			return <DemoOutputCard output={data.result} messageId={message.id} initialInverted={data.ui?.inverted ?? false} />;
+			return <DemoOutputCard output={data.result} messageId={message.id} initialInverted={data.ui?.inverted ?? false} pageTarget={pageTarget}
+				sourcePending={demoSourcePending} restore={restoreDemo} onOpenChange={onDemoOpen} />;
 		case "visual":
 			return <VisualOutputCard output={data.result} messageId={message.id} initialInverted={data.ui?.inverted ?? false} />;
 	}
@@ -83,11 +99,11 @@ export function SubagentSteerCard({ message }: { message: LhViewMessage }) {
  * this just marks what happened. */
 function AbortedBadge({ kind }: { kind: string }) {
 	return (
-		<div data-testid="job-aborted-badge" className="flex items-center gap-2 text-xs text-muted-foreground">
-			<CircleX className="size-3.5" />
+		<TranscriptNote testId="job-aborted-badge">
+			<CircleX aria-hidden="true" className="size-3.5 shrink-0" />
 			<span className="font-medium">{kind}</span>
 			<span>aborted by the learner</span>
-		</div>
+		</TranscriptNote>
 	);
 }
 
@@ -96,28 +112,17 @@ function AbortedBadge({ kind }: { kind: string }) {
  * the badge marks delivery, the collapsed details carries the full text
  * + consulted pages. */
 function PdfCompleteBadge({ result }: { result: PdfResult }) {
- const [open, setOpen] = useState(false);
 	// The honest count is READ pages (extract/render — sources v1 split);
 	// the ?? is runtime tolerance for pre-split persisted steers.
 	const readPages = result.pagesRead ?? result.pagesConsulted;
 	return (
-		<details data-testid="pdf-complete-badge" className="completed-brief group w-full text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
-			<summary aria-expanded={open} className="flex min-h-9 cursor-pointer select-none list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-sm py-1 text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-				<ChevronRightIcon aria-hidden className="size-4 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-				<span className="font-medium">PDF</span>
-				<span>reading complete</span>
-				{readPages.length > 0 && (
-					<span>
-						· read {readPages.length} page{readPages.length === 1 ? "" : "s"}
-					</span>
-				)}
-				<span className="ml-1 text-xs text-muted-foreground/70 group-open:hidden">Read brief</span>
-				<span className="ml-1 hidden text-xs text-muted-foreground/70 group-open:inline">Hide brief</span>
-			</summary>
-			<div className="mt-2">
-				<PdfBriefCard output={result} />
-			</div>
-		</details>
+		<WorkerResultDetails testId="pdf-complete-badge" brief heading={<>
+			<span className="font-medium uppercase tracking-wide">PDF</span>
+			<span>reading complete</span>
+			{readPages.length > 0 && <span>· read {readPages.length} page{readPages.length === 1 ? "" : "s"}</span>}
+		</>}>
+			<PdfBriefCard output={result} />
+		</WorkerResultDetails>
 	);
 }
 
@@ -127,20 +132,13 @@ function PdfCompleteBadge({ result }: { result: PdfResult }) {
  * affordance): full markdown + sources, one click away, no extra fetch —
  * the artifact part in the record is the single source of truth. */
 function ResearchCompleteBadge({ result }: { result: ResearchResult }) {
- const [open, setOpen] = useState(false);
 	return (
-		<details data-testid="research-complete-badge" className="completed-brief group w-full text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
-			<summary aria-expanded={open} className="flex min-h-9 cursor-pointer select-none list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-sm py-1 text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-				<ChevronRightIcon aria-hidden className="size-4 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-				<span className="font-medium">Research</span>
-				<span>complete</span>
-				{result.sources.length > 0 && <span>· {result.sources.length} {result.sources.length === 1 ? "source" : "sources"}</span>}
-				<span className="ml-1 text-xs text-muted-foreground/70 group-open:hidden">Read brief</span>
-				<span className="ml-1 hidden text-xs text-muted-foreground/70 group-open:inline">Hide brief</span>
-			</summary>
-			<div className="mt-2">
-				<ResearchBriefCard output={result} />
-			</div>
-		</details>
+		<WorkerResultDetails testId="research-complete-badge" brief heading={<>
+			<span className="font-medium uppercase tracking-wide">Research</span>
+			<span>complete</span>
+			{result.sources.length > 0 && <span>· {result.sources.length} {result.sources.length === 1 ? "source" : "sources"}</span>}
+		</>}>
+			<ResearchBriefCard output={result} />
+		</WorkerResultDetails>
 	);
 }

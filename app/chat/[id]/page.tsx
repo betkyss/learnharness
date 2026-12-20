@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
+import { ComposerModelDisplay } from "@/components/model-picker";
 import {
 	CLAUDE_CODE_PROVIDER,
 	CLIENT_DEFAULT_TAIL_GROUPS,
@@ -10,7 +11,7 @@ import {
 	sliceChatTailForClient,
 	slotsConfigured,
 } from "@/src/core";
-import { compactionInFlight, getChat, isTurnRunning, readDispatchJobStatuses, readSettingsRecord, sessionCost, turnFailure } from "@/src/server";
+import { compactionInFlight, firstComposerModel, getChat, isTurnRunning, readDispatchJobStatuses, readSettingsRecord, sessionCost, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -38,32 +39,34 @@ export default async function ChatPage({
 		cacheHitRate: sessionCacheHitRate({ turns: rawTurns }),
 	};
 	return (
-		<Chat
-			key={chat.id}
-			chatId={chat.id}
-			title={chat.title}
-			kind={chat.kind ?? "teach"}
-			// Wave D: the record IS native agent history — ship only the active
-			// tail window on SSR so long sessions hydrate fast on mobile; earlier
-			// messages load on demand via ?tail=N or full GET. Compact oversized
-			// historical tool details ONLY when the session is actually tail-sliced
-			// so short/desktop sessions always retain full tool output.
-			initialMessages={sanitizeMessagesForClient(tail.messages, { compactHistoricalToolDetails: tail.truncated })}
-			initialTotalMessages={tail.totalMessages}
-			initialOmittedViewGroups={tail.omittedViewGroups}
-			initialTruncated={tail.truncated}
-			initialPhase={tail.startPhase}
-			initialPlanTree={chat.tree ?? null}
-			initialPlanStatuses={tail.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null}
-			initialPricing={initialPricing}
-			initialJobs={readDispatchJobStatuses(chat.id)}
-			initialError={turnFailure(chat.id)}
-			initialConfigured={slotsConfigured(record?.models)}
-			initialPrompt={prompt}
-			// A teacher turn that outlived its client: the remounted view must
-			// attach (busy shimmer + poll), never resurrect the stale record.
-			initiallyInFlight={isTurnRunning(chat.id)}
-			initiallyCompacting={compactionInFlight(chat.id)}
-		/>
+		<ComposerModelDisplay seed={firstComposerModel(record?.models, chat.settings)}>
+			<Chat
+				key={chat.id}
+				chatId={chat.id}
+				title={chat.title}
+				kind={chat.kind ?? "teach"}
+				// Wave D: the record IS native agent history — ship only the active
+				// tail window on SSR so long sessions hydrate fast on mobile; earlier
+				// messages load on demand via ?tail=N or full GET. Compact oversized
+				// historical tool details ONLY when the session is actually tail-sliced
+				// so short/desktop sessions always retain full tool output.
+				initialMessages={sanitizeMessagesForClient(tail.messages, { compactHistoricalToolDetails: tail.truncated })}
+				initialTotalMessages={tail.totalMessages}
+				initialOmittedViewGroups={tail.omittedViewGroups}
+				initialTruncated={tail.truncated}
+				initialPhase={tail.startPhase}
+				initialPlanTree={chat.tree ?? null}
+				initialPlanStatuses={tail.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null}
+				initialPricing={initialPricing}
+				initialJobs={readDispatchJobStatuses(chat.id)}
+				initialError={turnFailure(chat.id)}
+				initialConfigured={slotsConfigured(record?.models)}
+				initialPrompt={prompt}
+				// A teacher turn that outlived its client: the remounted view must
+				// attach (busy shimmer + poll), never resurrect the stale record.
+				initiallyInFlight={isTurnRunning(chat.id)}
+				initiallyCompacting={compactionInFlight(chat.id)}
+			/>
+		</ComposerModelDisplay>
 	);
 }

@@ -1,15 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import { describe, it } from "node:test";
-import {
-	readSavedSideThreadFrame,
-	SIDE_THREAD_FRAME_KEY,
-	writeSavedSideThreadFrame,
-} from "../components/side-thread-float.ts";
 import {
 	clampScrollTop,
 	parseSidebarScrollTop,
@@ -23,14 +16,6 @@ const { PREFERRED_DESKTOP_PORT, parsePreferredDesktopPort, resolveDesktopPort } 
 	PREFERRED_DESKTOP_PORT: number;
 	parsePreferredDesktopPort: (env?: Record<string, string | undefined>) => number;
 	resolveDesktopPort: (opts?: { preferredPort?: number; host?: string }) => Promise<number>;
-};
-
-const { displaySizeProfile, sideThreadFrameStore } = require("../electron/side-thread-frames.cjs") as {
-	displaySizeProfile: (bounds: { width: number; height: number }) => string;
-	sideThreadFrameStore: (directory: string) => {
-		read: (profile: string, legacyFrame?: unknown) => { profile: string; frame: unknown };
-		save: (profile: string, frame: unknown) => void;
-	};
 };
 
 function memoryStorage() {
@@ -77,66 +62,6 @@ describe("electron desktop-port: stable origin preserves localStorage across res
 		const mainSrc = readFileSync(new URL("../electron/main.cjs", import.meta.url), "utf8");
 		assert.match(mainSrc, /require\("\.\/desktop-port\.cjs"\)/);
 		assert.match(mainSrc, /await resolveDesktopPort\(/);
-	});
-});
-
-describe("side-thread frame persistence", () => {
-	it("round-trips valid frames and rejects malformed storage values", () => {
-		const storage = memoryStorage();
-		assert.equal(readSavedSideThreadFrame(storage), null);
-		const frame = { x: 180, y: 96, width: 460, height: 340 };
-		assert.equal(writeSavedSideThreadFrame(frame, storage), true);
-		assert.deepEqual(readSavedSideThreadFrame(storage), frame);
-
-		storage.setItem(SIDE_THREAD_FRAME_KEY, '{"x":10,"y":20,"width":0,"height":300}');
-		assert.equal(readSavedSideThreadFrame(storage), null);
-		storage.setItem(SIDE_THREAD_FRAME_KEY, "not-json");
-		assert.equal(readSavedSideThreadFrame(storage), null);
-		assert.equal(readSavedSideThreadFrame(null), null);
-		assert.equal(writeSavedSideThreadFrame(frame, null), false);
-	});
-
-	it("persists side-thread drag/resize across pointerup, pointercancel, lostpointercapture, and pagehide/unmount", () => {
-		const src = readFileSync(new URL("../components/side-thread.tsx", import.meta.url), "utf8");
-		assert.match(src, /readSavedSideThreadFrame/);
-		assert.match(src, /writeSavedSideThreadFrame/);
-		assert.match(src, /addEventListener\("pointerup"/);
-		assert.match(src, /addEventListener\("pointercancel"/);
-		assert.match(src, /addEventListener\("lostpointercapture"/);
-		assert.match(src, /addEventListener\("pagehide"/);
-	});
-});
-
-describe("Electron Side question screen profiles", () => {
-	it("migrates the old frame once and keeps two independent frames across process restarts", (t) => {
-		const directory = mkdtempSync(join(tmpdir(), "lh-side-thread-frames-"));
-		t.after(() => rmSync(directory, { recursive: true, force: true }));
-		const laptop = displaySizeProfile({ width: 1512, height: 982 });
-		const monitor = displaySizeProfile({ width: 2560, height: 1440 });
-		const legacy = { x: 180, y: 96, width: 460, height: 340 };
-		const externalFrame = { x: 740, y: 210, width: 600, height: 390 };
-		const first = sideThreadFrameStore(directory);
-		assert.deepEqual(first.read(laptop, legacy), { profile: laptop, frame: legacy });
-		assert.deepEqual(first.read(monitor, legacy), { profile: monitor, frame: null });
-		first.save(monitor, externalFrame);
-		first.save(monitor, { ...externalFrame, width: -1 });
-		first.save("../invalid", externalFrame);
-		const reopened = sideThreadFrameStore(directory);
-		assert.deepEqual(reopened.read(laptop), { profile: laptop, frame: legacy });
-		assert.deepEqual(reopened.read(monitor), { profile: monitor, frame: externalFrame });
-		assert.deepEqual(reopened.read("../invalid"), { profile: "../invalid", frame: null });
-	});
-
-	it("recovers from a corrupt native geometry file on the next save", (t) => {
-		const directory = mkdtempSync(join(tmpdir(), "lh-side-thread-frames-"));
-		t.after(() => rmSync(directory, { recursive: true, force: true }));
-		writeFileSync(join(directory, "side-thread-frames.json"), "not-json");
-		const profile = "1512x982";
-		const frame = { x: 10, y: 18, width: 420, height: 240 };
-		const store = sideThreadFrameStore(directory);
-		assert.deepEqual(store.read(profile), { profile, frame: null });
-		store.save(profile, frame);
-		assert.deepEqual(sideThreadFrameStore(directory).read(profile), { profile, frame });
 	});
 });
 

@@ -33,7 +33,7 @@ it('mobile source metadata preserves the creation date and labelled proposition 
 it('completed briefs expose real content, sources and pages; failures remain failures',()=>{
  const render=(kind:string,result:unknown)=>renderToStaticMarkup(<SubagentSteerCard message={{id:'result',parts:[{type:'data-subagent-artifact',data:{kind,result}}]} as unknown as LhViewMessage}/>);
  const research=render('research',{brief:'A real saved synthetic brief.',sources:[{url:'https://example.test/definition',title:'Definition'}]});
- assert.match(research,/research-complete-badge/);assert.match(research,/aria-expanded="false"/);assert.match(research,/min-h-9/);assert.match(research,/lucide-chevron-right/);assert.match(research,/A real saved synthetic brief/);assert.match(research,/https:\/\/example.test\/definition/);
+ assert.match(research,/research-complete-badge/);assert.match(research,/<details[^>]*><summary data-transcript-summary/);assert.doesNotMatch(research,/<details[^>]* open/);assert.match(research,/lucide-chevron-right/);assert.match(research,/A real saved synthetic brief/);assert.match(research,/https:\/\/example.test\/definition/);
  const pdf=render('pdf',{brief:'PDF saved brief',pagesRead:[1],pagesConsulted:[1,2]});assert.match(pdf,/Pages consulted/);assert.match(pdf,/1, 2/);
  assert.doesNotMatch(render('research',{brief:'Research failed: unavailable',sources:[]}),/research-complete-badge/);
  assert.doesNotMatch(render('pdf',{brief:'PDF failed: unavailable',pagesRead:[],pagesConsulted:[]}),/pdf-complete-badge/);
