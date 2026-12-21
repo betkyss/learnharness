@@ -3,7 +3,7 @@
  * real profile, external browser traffic, or microphone capture.
  * Set LH_RIGHT_PANEL_SMOKE_PORT to use a specific loopback port.
  * Set LH_PLAN_SCREENSHOTS_DIR to capture optional Plan screenshots. */
-import { planTabClose, sideChatClose, sideChatOpen, sideChatTab } from "./lib/tool-tab-selectors.mjs";
+import { planCover, planCoverClose, sideChatClose, sideChatOpen, sideChatTab } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -215,8 +215,8 @@ export function activate(ctx) {
 		}, overlay, reveal);
 		assert.ok(result.ok, `${selector} has its own reachable corner slot: ${JSON.stringify(result)}`);
 	};
-	const planFrame = '[data-right-panel] [data-testid="plan-popup"]';
-	const planCanvas = `${planFrame} [data-plan-viewport]`, planClose = planTabClose;
+	const planFrame = planCover;
+	const planCanvas = `${planFrame} [data-plan-viewport]`, planClose = planCoverClose;
 	const planSvg = `${planCanvas} svg[aria-label="Plan diagram"]`;
 	const planTransform = () => page.$eval(planSvg, svg => {
 		const { a, e, f } = new DOMMatrix(getComputedStyle(svg.parentElement).transform);
@@ -250,7 +250,7 @@ export function activate(ctx) {
 				edgeToEdge: ['left', 'top', 'right', 'bottom'].every(edge => Math.abs(area[edge] - outer[edge]) < 0.5),
 				named: frame.getAttribute('role') === 'region' && frame.getAttribute('aria-label') === 'The full plan',
 				headerless: !frame.textContent.includes('live — statuses derive from your check outcomes') && ![...frame.querySelectorAll('span,h1,h2,h3')].some(node => node.textContent === 'The plan'),
-				controlsHit: buttons.length === 3 && !frame.querySelector('[data-page-widget-pin], [data-page-surface-corner-close]') && !obstructed.length,
+				controlsHit: buttons.length === 4 && !!frame.querySelector('[data-page-surface-corner-close]') && !frame.querySelector('[data-page-widget-pin]') && !obstructed.length,
 				hintPassthrough: !!hintRect && inside(hintRect) && canvas.contains(hintHit) && !hint.contains(hintHit) };
 		});
 		assert.ok(result.fit && result.unboxed && result.edgeToEdge && result.named && result.headerless && result.controlsHit && result.hintPassthrough, `Plan fits its full surface with hittable overlays and a passive hint: ${JSON.stringify(result)}`);
@@ -1035,8 +1035,9 @@ export function activate(ctx) {
 			if (label === 'Teaching') {
 				await assertPlanInteraction();
 				await click('[aria-label="Panel proof cover"]'); await visible(coverClose);
-				await assertPlanFit(); // An ordinary cover occupies only the main pane.
+				await visible(planFrame); // Stacking another cover does not discard Plan.
 				await click(coverClose); await page.waitForSelector(coverClose, { hidden: true });
+				await assertPlanFit();
 			}
 			await click(planClose); await page.waitForSelector(planFrame, { hidden: true });
 		}
@@ -1091,7 +1092,7 @@ export function activate(ctx) {
 		if (chromeLess) assert.equal(await page.$eval(proofDraft, e => e.value), 'Still interactive beside cover');
 		if (session) {
 			await click('[data-testid="plan-chip"]'); await settleMotion(); await assertPlanFit();
-			await assertPanelChromeClear(69, [planClose]);
+			await assertCoverCloseClear(planClose);
 			await page.focus(planClose); await page.keyboard.press('Enter');
 			await page.waitForSelector(planFrame, { hidden: true });
 		}
@@ -1253,7 +1254,7 @@ export function activate(ctx) {
 			for (const [width, height] of [[1440, 900], [900, 680], [640, 750]]) {
 				await page.setViewport({ width, height }); await settleMotion();
 				await page.mouse.move(0, 0); await assertPlanFit();
-				await page.screenshot({ path: path.join(screenshotDir, `${mode}-${width}x${height}-plan-tab.png`) });
+				await page.screenshot({ path: path.join(screenshotDir, `${mode}-${width}x${height}-plan-cover.png`) });
 			}
 			await click(planClose); await page.waitForSelector(planFrame, { hidden: true });
 		}

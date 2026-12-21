@@ -1,6 +1,6 @@
 /** Browser scroll regressions against the real dev UI and a keyless loopback fixture.
  * Run: node --test scripts/smoke-session-scroll.mjs (optional CHROME_PATH and LH_SCROLL_SMOKE_PORTS overrides). */
-import { sideChatPanel, sideChatSheet } from "./lib/tool-tab-selectors.mjs";
+import { planCover, sideChatPanel, sideChatSheet } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -272,7 +272,7 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 				await waitForOpacity(1);
 				assert.ok(await marginalia.evaluate(button => button.isConnected), "the same marginalia must fade back in");
 				await marginalia.click();
-				await page.waitForSelector('[data-right-panel] [data-testid="plan-popup"] svg[aria-label="Plan diagram"]', { visible: true, timeout: 5000 });
+				await page.waitForSelector(`${planCover} svg[aria-label="Plan diagram"]`, { visible: true, timeout: 5000 });
 				child.diagnostic(`Log widths with the sidebar open: ${JSON.stringify(narrow)}`);
 				assert.deepEqual(narrow.filter(({ scroll, client }) => scroll !== client), [], "narrow log must not overflow horizontally");
 			} finally {
