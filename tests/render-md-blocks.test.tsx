@@ -71,6 +71,21 @@ describe("md-blocks — code", () => {
 });
 
 describe("md-blocks — mermaid", () => {
+	it("waits for the closing fence even when a partial diagram could already render", () => {
+		const live = (text: string) => renderToStaticMarkup(<MessageResponse streaming>{text}</MessageResponse>);
+		for (const fence of ["```", "~~~"]) {
+			const start = `Example:\n\n${fence}mermaid\n`;
+			for (const part of ["", "gr", "graph TD\nA -->", "graph TD\nA --> B"]) {
+				const html = live(start + part);
+				assert.match(html, /data-testid="md-mermaid"[^>]*aria-busy="true"/);
+				assert.doesNotMatch(html, /data-streamdown="mermaid(?:-error)?"/);
+			}
+			assert.match(live(`${start}graph TD\nA --> B\n${fence}\n\nMore text`), /data-streamdown="mermaid"/);
+			assert.match(live(`${start}gr\n${fence}`), /data-streamdown="mermaid-error"/);
+			assert.match(render(`${start}gr`), /data-streamdown="mermaid-error"/);
+		}
+	});
+
 	it("renders synchronously as an app-owned SVG block, never a code block or visible chart source", () => {
 		const markdown = "```mermaid\ngraph TD\nA --> B\n```";
 		const html = render(markdown);

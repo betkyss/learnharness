@@ -425,6 +425,9 @@ export const MessageResponse = memo(
         rehypePlugins={streamdownRehypePlugins}
         remend={streamdownRemend}
         mode={renderMode}
+        // Streamdown only marks open fences incomplete while animating.
+        // Without this, Mermaid tries to parse every partial diagram.
+        isAnimating={streaming && renderMode === "streaming"}
         parseIncompleteMarkdown={repair}
         {...props}
       >
