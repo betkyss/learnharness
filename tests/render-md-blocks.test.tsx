@@ -414,7 +414,10 @@ describe("md-blocks — tables", () => {
 			const { document } = parseHTML(html);
 			const wrapper = document.querySelector('[data-testid="md-table"]')!;
 			const table = wrapper.querySelector('table[data-streamdown="table"]')!;
-			assert.equal(table.parentElement?.className, "overflow-x-auto");
+			const scroller = table.parentElement!;
+			assert.ok(scroller.classList.contains("overflow-x-auto"));
+			assert.ok(scroller.classList.contains("overscroll-x-contain"));
+			assert.ok(scroller.hasAttribute("data-sidebar-swipe-ignore"), "edge swipes stay with the table from first render");
 			assert.ok(table.classList.contains("w-full"), "the unlayered sizing rule, not a renderer rewrite, controls width");
 			assert.equal(table.querySelectorAll("tr").length, 3);
 			assert.equal(table.querySelectorAll("th").length, 2);

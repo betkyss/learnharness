@@ -518,7 +518,7 @@ export function MarkdownTable(props: ComponentProps<"table"> & ExtraProps) {
 	const ref = useRef<HTMLTableElement>(null);
 	const markdown = useMemo(() => !displayOnly && node ? tableNodeToMarkdown(node) : undefined, [displayOnly, node]);
 	return (
-		<div className="group/md relative my-4" data-testid="md-table">
+		<div className="group/md relative my-4 min-w-0 max-w-full" data-testid="md-table">
 			{!displayOnly && <CopyCorner
 				// Contained in the table's top-right corner (owner note, 2026-09-19:
 				// the old -top-3 lifted only half the 24px button above the 12px
@@ -529,7 +529,7 @@ export function MarkdownTable(props: ComponentProps<"table"> & ExtraProps) {
 				label="Copy table"
 				getText={() => markdown ?? (ref.current ? tableDataToMarkdown(extractTableDataFromElement(ref.current)) : "")}
 			/>}
-			<div className="overflow-x-auto">
+			<div data-sidebar-swipe-ignore className="w-full min-w-0 overflow-x-auto overscroll-x-contain">
 				<table
 					ref={ref}
 					// No text-sm here — the table text runs at the session prose size

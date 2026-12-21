@@ -141,7 +141,7 @@ const SidebarContext = createContext<{
 });
 
 /** UX-1 mobile gestures: left-edge swipe opens overlay sidebar even over
- *  horizontally scrollable code/tables; swipe-left closes it cleanly. */
+ *  code blocks, but not inside table scrollers; swipe-left closes it cleanly. */
 export const EDGE_SWIPE_ZONE_PX = 28;
 
 export function shouldStartEdgeSidebarSwipe(opts: {
@@ -1521,7 +1521,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
      return;
     }
    }
-   // Claim horizontal edge swipe in capture phase before inner code/table scrollers.
+   // Claim horizontal edge swipe in capture phase before inner code scrollers.
    if (event.cancelable) event.preventDefault();
    if (gesture.mode === "close") {
     const aside = document.querySelector<HTMLElement>("[data-session-sidebar]");
