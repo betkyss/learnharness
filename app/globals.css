@@ -2293,3 +2293,11 @@ html.lh-electron [data-chat-id] > [role="log"] [data-testid="dock-spacer"] {
 		animation: none;
 	}
 }
+
+/* Electron zoom changes the layout viewport in one step. Do not feed a
+   succession of intermediate sidebar widths into panel and editor observers.
+   Mirror SIDEBAR_AUTOCLOSE before React updates the toggle/aria state. */
+html.lh-electron .lh-app-root .sidebar-motion { transition-property: opacity !important; }
+@media (width < 928px) {
+	html.lh-electron [data-session-sidebar] { width: 0; }
+}

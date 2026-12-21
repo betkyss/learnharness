@@ -850,7 +850,9 @@ export function Chat({
 			window.removeEventListener("popstate", onLocationChange);
 		};
 	}, [showAllMessages, seek]);
-	const visibleStart = Math.max(0, messages.length - visibleCount);
+	// Do not mount the entire tail just to discard it on full-history arrival.
+	const awaitingHistory = hasEarlierMessages && visibleCount === Infinity && (fullHistoryPending || loadingEarlier);
+	const visibleStart = Math.max(0, messages.length - (awaitingHistory ? opening : visibleCount));
 	const firstVisibleRowId = messages[visibleStart]?.id ?? null;
 	const visibleStartRef = useRef(visibleStart);
 	visibleStartRef.current = visibleStart;
@@ -2307,15 +2309,13 @@ export function Chat({
 			setVisibleCount(Infinity);
 			void loadAllMessages();
 		} else showAllMessages();
-		// Release bottom-follow before the browser scrolls the fragment, and let
-		// the cover restore focus before positioning the transcript.
+		// Release bottom-follow before the fragment change. Navigation resolves
+		// the target on mount if this click must also reveal a virtual row.
 		const scroller = scrollContextRef.current;
 		scroller?.stopScroll();
-		requestAnimationFrame(() => {
-			if (!scroller?.scrollRef.current?.isConnected) return;
-			if (window.location.hash === href) window.dispatchEvent(new HashChangeEvent("hashchange"));
-			else window.location.hash = href;
-		});
+		if (!scroller?.scrollRef.current?.isConnected) return;
+		if (window.location.hash === href) window.dispatchEvent(new HashChangeEvent("hashchange"));
+		else window.location.hash = href;
 	};
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.

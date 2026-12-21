@@ -660,6 +660,15 @@ export function fitRightPanelTabs(ids: readonly string[], active: string | null,
 	return { visible, hidden, activeMin: Math.min(activeMin, budget), inactiveMin: Math.min(inactiveMin, budget) };
 }
 
+/** Side Chat shares the existing desktop window even at high zoom. A
+ * transient clamp must never overwrite the requested width. At widths below
+ * both normal minima, share space proportionally rather than losing a pane. */
+export function sideChatWidth(desired: number, total: number, chromeMinimum: number) {
+	const available = Math.max(0, total);
+	const chrome = Math.min(chromeMinimum, available * 0.5);
+	return panelWidth(desired, available, chrome);
+}
+
 export function panelMinimumFrame(chromeMinimum: number): number {
 	return 320 + Math.max(240, chromeMinimum);
 }

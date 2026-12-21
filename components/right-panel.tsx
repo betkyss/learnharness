@@ -12,7 +12,7 @@ import { useInteractionLayers } from "./interaction-layers";
 import { findCurrentSurfaceBoundary, findSurfaceBoundary } from "./plugin-surface-targets";
 import { rootRem } from "./question-layout";
 import { SIDEBAR_AUTOCLOSE, useSidebar } from "./sidebar";
-import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, panelChromeMinimum, panelExpansionTarget, panelMinimumFrame, panelWidth, rightPanelState, type RightPanelState } from "./right-panel-state";
+import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, panelChromeMinimum, panelExpansionTarget, panelMinimumFrame, panelWidth, sideChatWidth, rightPanelState, type RightPanelState } from "./right-panel-state";
 import { rightPanelLayouts, type PanelIntent } from "./right-panel-layout";
 const INITIAL = { entries: [], active: null, visible: false } as const;
 
@@ -60,6 +60,8 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		setState(rightPanelState(region.current, interaction));
 	}, [interaction, region]);
 	const open = snapshot.visible;
+	const sharedWindow = hasNative && (snapshot.active === null || snapshot.active === NATIVE_SIDE_PANEL);
+	const fitWidth = sharedWindow ? sideChatWidth : panelWidth;
 	const mobile = useMobileViewport();
 	const mobileEntry = mobile ? snapshot.entries.find(entry => entry.id === snapshot.active) : undefined;
 	useLayoutEffect(() => {
@@ -75,9 +77,9 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 			const chromeMinimum = panelChromeMinimum(overlayProbe.current?.getBoundingClientRect().width ?? 0, rem);
 			if (previousTotal && (previousTotal !== total || previousChrome !== chromeMinimum)) state.finishMotion();
 			previousTotal = total; previousChrome = chromeMinimum;
-			const width = panelWidth(desiredWidth(element, state), total, chromeMinimum);
+			const width = fitWidth(desiredWidth(element, state), total, chromeMinimum);
 			const minimumFrame = panelMinimumFrame(chromeMinimum);
-			state.setNarrow(desktop && total < minimumFrame, () => {
+			state.setNarrow(desktop && !sharedWindow && total < minimumFrame, sharedWindow ? undefined : () => {
 				const outside = Math.max(0, window.innerWidth - body.clientWidth);
 				window.lh?.expandWindow(panelExpansionTarget(minimumFrame, outside, sidebarRequested, 18 * rem, SIDEBAR_AUTOCLOSE));
 			});
@@ -90,9 +92,11 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		// The probe tracks the renderer's env(titlebar-area-*) value even
 		// when only the native overlay rectangle (not the frame) changes.
 		window.addEventListener("resize", measure);
-		const offZoom = window.lh?.onZoom?.(measure);
+		// Both the body and the WCO probe are observed. Reading layout again
+		// in the zoom IPC callback races the responsive sidebar resize.
+		const offZoom = observer ? undefined : window.lh?.onZoom?.(measure);
 		return () => { observer?.disconnect(); offZoom?.(); window.removeEventListener("resize", measure); };
-	}, [state, sidebarRequested, snapshot.preferredWidth]);
+	}, [state, sidebarRequested, snapshot.preferredWidth, sharedWindow, fitWidth]);
 	useLayoutEffect(() => {
 		if (!state || !hasNative || !nativeRoot.current) return;
 		const { nativeThread, nativeRestored } = nativeLayout.current;
@@ -126,9 +130,9 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		const total = root?.parentElement?.clientWidth ?? 0;
 		if (!root || !total) return;
 		const chromeMinimum = panelChromeMinimum(overlayProbe.current?.getBoundingClientRect().width ?? 0, rootRem(root.ownerDocument));
-		const width = panelWidth(desired, total, chromeMinimum);
+		const width = fitWidth(desired, total, chromeMinimum);
 		// A drag against a temporary clamp must not replace the preferred width.
-		if (Math.abs(width - panelWidth(desiredWidth(root, state), total, chromeMinimum)) < 0.5) return;
+		if (Math.abs(width - fitWidth(desiredWidth(root, state), total, chromeMinimum)) < 0.5) return;
 		state?.finishMotion(); state?.setPreferredWidth(width, commit);
 		setGeometry({ total, width, chromeMinimum });
 	};
@@ -157,7 +161,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		</div>
 		{/* Last in DOM: the resize hitbox carves out even the native drag band. */}
 		<div role="separator" aria-label="Resize right panel" aria-orientation="vertical" tabIndex={0}
-			aria-valuemin={Math.round(panelWidth(0, geometry.total, geometry.chromeMinimum))} aria-valuemax={Math.round(panelWidth(Infinity, geometry.total, geometry.chromeMinimum))} aria-valuenow={Math.round(geometry.width)}
+			aria-valuemin={Math.round(fitWidth(0, geometry.total, geometry.chromeMinimum))} aria-valuemax={Math.round(fitWidth(Infinity, geometry.total, geometry.chromeMinimum))} aria-valuenow={Math.round(geometry.width)}
 			className="lh-no-drag absolute inset-y-0 -left-1 z-20 w-2 touch-none cursor-col-resize hover:bg-primary/25 focus-visible:bg-primary/25 focus-visible:outline-none"
 			onPointerDown={event => {
 				if (event.button !== 0) return;

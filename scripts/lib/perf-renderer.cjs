@@ -53,7 +53,8 @@ function install(s) {
 		const panelReady = viewport && !g.panelMoving && (withPanel ? g.panelVisible && g.panelW > 1 &&
 			near(g.mainRight, g.panelLeft) && near(g.panelRight, g.viewportW) :
 			!g.panelVisible && g.panelW <= 1 && near(g.mainRight, g.viewportW));
-		const geometryReady = panelReady && g.chipVisible && g.mainW > 0 && g.mainH > 0 && near(g.mainLeft, g.sidebarW);
+		const sidebarReady = g.viewportW < 928 ? near(g.sidebarW, 0) : near(g.sidebarW, base.sidebarW);
+		const geometryReady = sidebarReady && panelReady && g.chipVisible && g.mainW > 0 && g.mainH > 0 && near(g.mainLeft, g.sidebarW);
 		return { cssFactor, pixelRatio, viewport, panel: panelReady, geometry: geometryReady };
 	}
 	function condition(spec, mark = () => {}, events = {}) {
