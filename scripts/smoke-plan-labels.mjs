@@ -22,6 +22,7 @@
  * Fonts the OS lacks fall back to another font; the check still runs on what
  * actually renders. Does not cover the Electron shell.
  */
+import { planTabClose } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -468,17 +469,17 @@ async function main() {
 			await setFont(page, null, null);
 		}
 
-		// 2. Popup (the live plan) on the hard titles, default + mono + big.
+		// 2. Plan tab (the live plan) on the hard titles, default + mono + big.
 		await openChat(page, origin, HARD_CHAT);
 		await page.click("[data-testid=plan-chip]");
-		await page.waitForSelector("[data-testid=plan-popup] svg[aria-label='Plan diagram']");
+		await page.waitForSelector("[data-right-panel] [data-testid=plan-popup] svg[aria-label='Plan diagram']");
 		for (const [name, stack, size] of [["default", null, null], ["JetBrains Mono", FONTS[1][1], null], ["JetBrains Mono", FONTS[1][1], "24px"]]) {
 			await setFont(page, stack, size);
-			check(`popup · hard titles · ${name} · ${size ?? "12px"}`, await measureLabels(page, "[data-testid=plan-popup]"), size);
+			check(`tab · hard titles · ${name} · ${size ?? "12px"}`, await measureLabels(page, "[data-right-panel] [data-testid=plan-popup]"), size);
 		}
-		await (await page.$("[data-testid=plan-popup]")).screenshot({ path: path.join(out, "popup-hard-mono-24px.png") });
+		await (await page.$("[data-right-panel] [data-testid=plan-popup]")).screenshot({ path: path.join(out, "tab-hard-mono-24px.png") });
 		await setFont(page, null, null);
-		await page.click("[data-testid=plan-popup-close]");
+		await page.click(planTabClose);
 
 		// 2b. Dock band marginalia beside a pending question.
 		await openChat(page, origin, PENDING_CHAT);

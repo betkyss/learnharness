@@ -2,17 +2,17 @@
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpRightIcon, DownloadIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronDownIcon, DownloadIcon } from "lucide-react";
 import { Toggle } from "@/components/settings/controls";
 import { InvertDiscIcon } from "@/components/artifacts/invert-disc";
 import { ChatActionsContext } from "@/components/chat";
 import { downloadFile, slugFilename } from "@/components/artifacts/download";
 import { DispatchCard, showsToolDispatch } from "@/components/artifacts/dispatch-card";
-import { createDockablePageWidget, PageWidgetPin, useWidgetDocked, type DockablePageWidget } from "@/components/dockable-page-widget";
-import { isInteractionElementVisible } from "@/components/interaction-layers";
+import { attachNativeToolTab, nativeToolPanel } from "@/components/native-tool-tab";
 import { findSurfaceBoundary } from "@/components/plugin-surface-targets";
 import type { PanelIntent } from "@/components/right-panel-layout";
 import { Button } from "@/components/ui/button";
+import { isMobileSheetViewport, useMobileViewport } from "@/components/use-narrow-viewport";
 import type { ArtifactPartProps, DemoResult, PluginSurfaceTarget } from "@/src/core";
 
 /**
@@ -143,9 +143,8 @@ const noPanelSubscription = () => () => {};
 const roomAvailable = () => true;
 
 type DemoMount = {
-	pageTarget: PluginSurfaceTarget;
-	target: HTMLElement;
-	dock: DockablePageWidget;
+	pageTarget?: PluginSurfaceTarget;
+	tab?: ReturnType<typeof attachNativeToolTab>;
 	dispose(): void;
 };
 
@@ -164,52 +163,60 @@ function DemoPresentation({ title, html, messageId, initialInverted, pageTarget,
 	const live = useRef<DemoMount | null>(null);
 	const [mount, setMount] = useState<DemoMount | null>(null);
 	const current = mount?.pageTarget === pageTarget ? mount : null;
-	const docked = useWidgetDocked(current?.dock);
-	const fits = useSyncExternalStore(current?.dock.subscribeCapacity ?? noPanelSubscription, current?.dock.available ?? roomAvailable, roomAvailable);
-	const panelSlot = findSurfaceBoundary(pageTarget)?.rightPanel?.region.querySelector("[data-right-panel-mounts]");
+	const mobile = useMobileViewport();
+	const panelMount = nativeToolPanel(findSurfaceBoundary(pageTarget));
+	const dock = current?.tab;
+	const inline = !!current && !dock;
+	const opensInPanel = !!dock || (!inline && !mobile && !!panelMount);
+	const fits = useSyncExternalStore(dock?.subscribeCapacity ?? noPanelSubscription, dock?.available ?? roomAvailable, roomAvailable);
 	useLayoutEffect(() => () => live.current?.dispose(), [pageTarget]);
 
 	const mountDemo = useCallback((opener: HTMLButtonElement | null) => {
-		if (sourcePending) return;
 		const boundary = findSurfaceBoundary(pageTarget);
-		const panel = boundary?.rightPanel;
-		if (!boundary || !panel || !original.current || (opener && !boundary.controller.isElementEligible(opener))) return;
-		if (live.current?.pageTarget === boundary.target) {
-			if (opener) live.current.dock.openPanel();
+		const anchor = original.current;
+		if (!anchor || (pageTarget && !boundary) || (opener && boundary && !boundary.controller.isElementEligible(opener))) return;
+		const existing = live.current;
+		if (existing && existing.pageTarget === pageTarget) {
+			if (!opener) return;
+			if (existing.tab) {
+				if (!sourcePending) existing.tab.reveal();
+			} else {
+				existing.dispose();
+				setMount(null);
+			}
 			return;
 		}
-		const intent: PanelIntent | undefined = messageId && boundary.panelView?.[0] === "session" ? { id: ["native-demo", messageId] } : undefined;
-		if (!opener && (!intent || !panel.getLayout().entries.some(entry => entry.id[0] === "native-demo" && entry.id[1] === messageId))) return;
-		const target = original.current.ownerDocument.createElement("div");
-		target.style.display = "contents";
+		if (sourcePending) return;
+		const panel = boundary?.rightPanel;
+		const win = anchor.ownerDocument.defaultView;
+		const canDock = boundary && panel && win && !isMobileSheetViewport(win);
+		const intent: PanelIntent | undefined = messageId && boundary?.panelView?.[0] === "session" ? { id: ["native-demo", messageId] } : undefined;
+		if (!opener && (!canDock || !intent || !panel.getLayout().entries.some(entry => entry.id[0] === "native-demo" && entry.id[1] === messageId))) return;
 		const retire = () => {
 			created.dispose();
 			setMount(previous => previous === created ? null : previous);
 		};
 		const close = () => {
-			if (intent) panel.forgetIntent(intent.id);
+			if (intent) panel?.forgetIntent(intent.id);
 			retire();
 		};
-		const dock = createDockablePageWidget({ boundary, target, original: original.current, signal: boundary.signal,
-			opener, title: () => title, close, unpinLabel: `Show ${title} inline`, report: console.error,
-			memory: intent && { pinned: () => intent, unpinned: () => undefined } });
-		if (!dock) return;
-		const created: DemoMount = { pageTarget: boundary.target, target, dock, dispose() {
-			boundary.signal.removeEventListener("abort", retire);
-			dock.dispose();
-			target.remove();
+		const tab = canDock ? attachNativeToolTab(boundary, { title, opener, close, intent, restored: !opener }) : undefined;
+		if (!tab && !opener) return;
+		// Inline fallback is a live disclosure, not a remembered placement.
+		const created: DemoMount = { pageTarget, tab, dispose() {
+			boundary?.signal.removeEventListener("abort", retire);
+			tab?.dispose();
 			if (live.current === created) {
 				live.current = null;
 				if (messageId) onOpenChange?.(messageId, false);
 			}
 		} };
-		if (!(opener ? dock.openPanel() : intent && dock.attachRestored(intent))) { created.dispose(); return; }
 		live.current = created;
-		boundary.signal.addEventListener("abort", retire, { once: true });
+		boundary?.signal.addEventListener("abort", retire, { once: true });
 		setMount(created);
 		if (messageId) onOpenChange?.(messageId, true);
 	}, [messageId, onOpenChange, pageTarget, sourcePending, title]);
-	useLayoutEffect(() => { if (restore) mountDemo(null); }, [mountDemo, restore]);
+	useLayoutEffect(() => { if (restore && !mobile) mountDemo(null); }, [mobile, mountDemo, restore]);
 
 	// Keep the existing persisted inversion. Its live value belongs to the
 	// transcript card so closing and reopening the iframe doesn't undo it.
@@ -223,20 +230,21 @@ function DemoPresentation({ title, html, messageId, initialInverted, pageTarget,
 			body: JSON.stringify({ input: { messageId, inverted: next } }),
 		}).catch(() => {});
 	};
+	const frame = current && <DemoFrame title={title} html={html} docked={!!dock} inverted={inverted} onInvert={toggleInverted} sourcePending={sourcePending} />;
+	const Indicator = opensInPanel ? ArrowUpRightIcon : ChevronDownIcon;
 	return <>
-		<div hidden={!!current && !docked}>
-			<Button type="button" variant="ghost" data-testid="demo-preview"
-				className="group h-auto min-h-10 w-full min-w-0 cursor-pointer rounded-lg border bg-card/60 px-3 py-2.5 text-left hover:bg-accent/70"
-				disabled={sourcePending || !panelSlot?.isConnected} aria-label={`Open ${title} in right panel`}
-				onClick={event => mountDemo(event.currentTarget)}>
-				<DemoHeading title={title}>
-					<ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground" />
-				</DemoHeading>
-			</Button>
-			{docked && !fits && <p role="status" className="mt-1 text-xs text-muted-foreground">Widen the window to show this demo.</p>}
-		</div>
-		<div ref={original} style={{ display: "contents" }} />
-		{current && createPortal(<DemoFrame title={title} html={html} dock={current.dock} docked={docked} inverted={inverted} onInvert={toggleInverted} sourcePending={sourcePending} />, current.target)}
+		<Button type="button" variant="ghost" data-testid="demo-preview"
+			className="group h-auto min-h-10 w-full min-w-0 cursor-pointer rounded-lg border bg-card/60 px-3 py-2.5 text-left hover:bg-accent/70"
+			disabled={sourcePending && !inline} aria-label={opensInPanel ? `Open ${title} in right panel` : `${inline ? "Hide" : "Open"} ${title} inline`}
+			aria-expanded={opensInPanel ? undefined : inline}
+			onClick={event => mountDemo(event.currentTarget)}>
+			<DemoHeading title={title}>
+				<Indicator aria-hidden="true" className={`size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground${inline ? " rotate-180" : ""}`} />
+			</DemoHeading>
+		</Button>
+		{dock && !fits && <p role="status" className="mt-1 text-xs text-muted-foreground">Widen the window to show this demo.</p>}
+		<div ref={original} style={{ display: "contents" }}>{inline && frame}</div>
+		{dock && createPortal(frame, dock.target)}
 	</>;
 }
 
@@ -250,36 +258,18 @@ function DemoHeading({ title, children }: { title: string; children: ReactNode }
 	</span>;
 }
 
-function DemoFrame({ title, html, dock, docked, inverted, onInvert, sourcePending }: {
+function DemoFrame({ title, html, docked, inverted, onInvert, sourcePending }: {
 	title: string;
 	html: string;
-	dock: DockablePageWidget;
 	docked: boolean;
 	inverted: boolean;
 	onInvert(next: boolean): void;
 	sourcePending: boolean;
 }) {
 	const actions = useContext(ChatActionsContext);
-	const frameRef = useRef<HTMLDivElement>(null);
 	const iframeRef = useRef<HTMLIFrameElement>(null);
-	const bridgeWindow = useRef<Window | null>(null);
 	const [state, setState] = useState<DemoBridgeState>(INITIAL_DEMO_BRIDGE_STATE);
 	const srcDoc = useMemo(() => buildDemoSrcDoc(html), [html]);
-	useLayoutEffect(() => {
-		const source = iframeRef.current?.contentWindow ?? null;
-		// An ordinary DOM move keeps the iframe element but creates a new
-		// browsing context. Don't attach the old instance's error or size to it.
-		if (bridgeWindow.current !== source) {
-			bridgeWindow.current = source;
-			setState(INITIAL_DEMO_BRIDGE_STATE);
-		}
-		dock.restoreFocus(() => {
-			if (isInteractionElementVisible(frameRef.current)) {
-				frameRef.current.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-				frameRef.current.focus({ preventScroll: true });
-			}
-		});
-	}, [dock, docked]);
 
 	useEffect(() => {
 		const onMessage = (event: MessageEvent) => {
@@ -293,12 +283,9 @@ function DemoFrame({ title, html, dock, docked, inverted, onInvert, sourcePendin
 	}, []);
 
 	return (
-		<div ref={frameRef} tabIndex={-1} data-testid="demo-card" className={docked
-			? "flex min-h-0 min-w-0 flex-1 flex-col outline-none"
-			: "rounded-xl border bg-card p-4 text-card-foreground outline-none"}>
-			{!docked && <DemoHeading title={title}>
-				<PageWidgetPin dock={dock} title={title} />
-			</DemoHeading>}
+		<div data-testid="demo-card" className={docked
+			? "flex min-h-0 min-w-0 flex-1 flex-col"
+			: "mt-2 rounded-xl border bg-card p-4 text-card-foreground"}>
 			{state.error && (
 				<DemoErrorChip
 					title={title}

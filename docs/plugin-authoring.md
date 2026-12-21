@@ -1008,19 +1008,16 @@ Shared modal/menu/Escape/focus ownership follows the [interaction contract](dial
 Tab/Shift+Tab do not become browser focus navigation. See the [surface contract](plugin-session-extension-contract.md#8-public-surface-contract)
 for lifetime, stacking, close and return-focus rules.
 
-**Floating windows and pinning.** Use `ctx.ui.openFloatingWindow({title, content}, {signal})`
+**Floating windows and dockable tabs.** Use `ctx.ui.openFloatingWindow({title, content}, {signal})`
 for a page-owned nonmodal window with a host caption, drag/resize handles and close
 control. It takes the same current-page or exact-target overloads as `openSurface`.
-Opening either with `{signal, dockable: true}` opts in to the host's Pin control;
-it is not a prop you can change with `update`. The host moves the existing content
-to the owning page's right panel and uses the widget's nonblank `title` for its
-tab. Unpin returns to the original presentation. Neither direction calls `onClose` or remounts your content;
-temporary anchored popups may dismiss. On browsers without `Element.moveBefore()`
-(such as Safari, iOS browsers using WebKit, and older browsers), moving the same
-DOM nodes can still reload embedded frames, pause media, or lose editor focus or
-selection. The host restores focus or selection where safe and possible. The X
-on the tab is a real close. Don't add a second copy of the widget or its chrome.
-An ad hoc opening remains temporary even when pinned.
+On desktop, opening either with `{signal, dockable: true}` mounts directly in a
+right-panel tab with the widget's nonblank `title`. It never opens a float or cover
+and has no Pin or Undock. On mobile, dockable windows keep the requested presentation
+and the existing Pin/Unpin behavior when the owning right panel is available. `dockable`
+is an opening option, not a prop you can change with `update`. Switching tabs or hiding
+the panel keeps the live content; the tab's X is a real close. Don't add a second
+copy of the widget or its chrome. Ad hoc openings do not restore after leaving the page.
 
 #### Registered page windows
 
@@ -1048,15 +1045,15 @@ const opening = outline.open();
 
 Registration itself opens nothing. `open()` captures the current page synchronously;
 `open(surfaceTarget)` requires the exact live target. Reopening on the same live page
-reuses the instance. Explicitly opening a pinned instance, including a restored pin,
-selects its tab and requests that the right panel show. The usual narrow-width
-suppression still applies. `presentation` defaults to `"floating"`; `"surface"` starts
-as a full-page cover with a Pin control only if `dockable: true` and a matching right panel
-is available. Its `background` is `"dimmed"` by default, or `"opaque"` as with
-`openSurface`; the option does not change floating or pinned presentation. A cover that
-was left pinned returns pinned and Unpin brings back the cover. An unpinned cover does
-not reopen. A floating window returns at the saved position and size, fitted to the
-current viewport. Restored layout does not take focus.
+reuses the instance. Desktop windows with `dockable: true` open and restore as tabs,
+including previously saved floating openings. Explicitly reopening selects and reveals
+the same tab, requesting more room if the desktop panel is temporarily too narrow.
+Passive restoration keeps a saved panel's selection and visibility and does not take focus.
+When not using a desktop tab, `presentation` defaults to `"floating"`; `"surface"`
+starts as a page cover, with `"dimmed"` (default) or `"opaque"` background as with
+`openSurface`. A mobile window can Pin or Unpin if `dockable: true` and the matching
+right panel is available. A saved floating window outside desktop tab mode returns at
+its saved position and size; an unpinned cover outside that mode does not restore.
 
 Use `close(target?)` to close and forget the exact opening without selecting or revealing
 its tab, including one that restored without an `open()` call. Like `open()`, it captures
@@ -1066,8 +1063,8 @@ If there is no opening for that registration on the live page, it does nothing.
 Only placement and layout survive navigation or app restart. Each return mounts
 fresh content and a fresh `context.signal`. To keep plugin data or drafts, use your own
 plugin storage. Existing `ctx.ui.openSurface` and `ctx.ui.openFloatingWindow` calls do
-not gain persistence, even with `dockable: true`. `registerSidePanel` is still the
-simpler choice for content that should always be a side tab. Plugins supporting older
+not gain persistence, even with `dockable: true`. Use `registerSidePanel` for
+content that should use the right panel on both desktop and mobile. Plugins supporting older
 LearnHarness releases must feature-detect `registerPageWindow` (and `close` on its
 registration if used) or set their minimum version.
 See the [page-window contract](plugin-session-extension-contract.md#registered-page-windows).

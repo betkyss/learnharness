@@ -1,12 +1,13 @@
 "use client";
 
-import { createContext, useContext, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
 import type { PluginSurfaceTarget } from "@/src/core";
 import { Button } from "@/components/ui/button";
+import { FloatingPinButton } from "./floating-window";
+import { useMobileViewport } from "./use-narrow-viewport";
 import { TopBar } from "./top-bar";
 import { RightPanelTabs } from "./right-panel-tabs";
-import { FloatingPinButton } from "./floating-window";
 import { useInteractionLayers } from "./interaction-layers";
 import { findCurrentSurfaceBoundary, findSurfaceBoundary } from "./plugin-surface-targets";
 import { rootRem } from "./question-layout";
@@ -14,8 +15,6 @@ import { SIDEBAR_AUTOCLOSE, useSidebar } from "./sidebar";
 import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, panelChromeMinimum, panelExpansionTarget, panelMinimumFrame, panelWidth, rightPanelState, type RightPanelState } from "./right-panel-state";
 import { rightPanelLayouts, type PanelIntent } from "./right-panel-layout";
 const INITIAL = { entries: [], active: null, visible: false } as const;
-const NativePanelChrome = createContext(false);
-export const useRightPanelChrome = () => useContext(NativePanelChrome);
 
 export function RightPanelHideButton({ onHide }: { onHide(): void }) {
 	return <Button type="button" size="icon" variant="ghost" className="shrink-0" aria-label="Hide right panel" title="Hide right panel" onClick={onHide}><PanelRightCloseIcon className="size-4" aria-hidden="true" /></Button>;
@@ -39,10 +38,10 @@ function desiredWidth(element: HTMLElement, state: RightPanelState | undefined) 
 
 /** Full-height companion, sibling of the entire main column. Native and plugin
  * mounts share geometry; hidden/inactive entries retain actual mounted DOM. */
-export function RightPanelRegion({ regionRef: region, native, nativeThread, nativeRestored, nativeTarget, onNativeClose, onNativeFloat }: {
+export function RightPanelRegion({ regionRef: region, native, nativeThread, nativeRestored, nativeTarget, onNativeClose }: {
 	regionRef: RefObject<HTMLElement | null>; native?: ReactNode;
 	nativeThread?: { threadId: string; segmentId: string }; nativeRestored?: boolean; nativeTarget?: PluginSurfaceTarget;
-	onNativeClose?: () => void; onNativeFloat?: () => void;
+	onNativeClose?: () => void;
 }) {
 	const interaction = useInteractionLayers();
 	const { requestedOpen: sidebarRequested } = useSidebar();
@@ -61,7 +60,8 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		setState(rightPanelState(region.current, interaction));
 	}, [interaction, region]);
 	const open = snapshot.visible;
-	const active = snapshot.entries.find(entry => entry.id === snapshot.active);
+	const mobile = useMobileViewport();
+	const mobileEntry = mobile ? snapshot.entries.find(entry => entry.id === snapshot.active) : undefined;
 	useLayoutEffect(() => {
 		const element = region.current;
 		const body = element?.parentElement;
@@ -101,7 +101,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		if (nativeThread && findSurfaceBoundary(nativeTarget)?.rightPanel !== state) return;
 		const root = nativeRoot.current;
 		const active = root.ownerDocument.activeElement;
-		const entry = { id: NATIVE_SIDE_PANEL, title: "Side question", root, opener: !nativeRestored && active instanceof HTMLElement ? active : null, close: () => nativeClose.current?.() };
+		const entry = { id: NATIVE_SIDE_PANEL, title: "Side Chat", root, opener: !nativeRestored && active instanceof HTMLElement ? active : null, close: () => nativeClose.current?.() };
 		if (nativeThread) {
 			attachedNative.current = JSON.stringify(nativeThread);
 			state.attachRemembered(entry, { id: NATIVE_SIDE_PANEL_IDENTITY, nativeThread }, !nativeRestored);
@@ -111,7 +111,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 			state.remove(NATIVE_SIDE_PANEL, findCurrentSurfaceBoundary(root.ownerDocument)?.rightPanel === state);
 		};
 	}, [state, hasNative, nativeTarget]);
-	// Switching a pinned conversation updates the exact identity data without
+	// Switching conversations updates the exact identity data without
 	// replacing its tab or changing the remembered tab order.
 	useLayoutEffect(() => {
 		if (!state || !nativeThread || nativeRestored || attachedNative.current === undefined || findSurfaceBoundary(nativeTarget)?.rightPanel !== state) return;
@@ -150,10 +150,9 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 			{state && snapshot.entries.length > 0 && <div data-right-panel-header="" className="shrink-0"><TopBar sidebarToggle={false}>
 				<RightPanelHideButton onHide={state.hide} />
 				<RightPanelTabs state={state} entries={snapshot.entries} active={snapshot.active} />
-				{active?.id === NATIVE_SIDE_PANEL && <FloatingPinButton unpin className="shrink-0" data-right-panel-native-pin="" label="Float side conversation" title="Unpin to float" onClick={() => onNativeFloat?.()} />}
-				{active?.unpin && <FloatingPinButton unpin preserveFocus className="shrink-0" data-right-panel-unpin="" label={active.unpinLabel ?? `Unpin ${active.title}`} title={active.unpinLabel ?? "Unpin"} onClick={active.unpin} />}
+				{mobileEntry?.unpin && <FloatingPinButton unpin preserveFocus className="shrink-0" data-right-panel-unpin="" label={mobileEntry.unpinLabel ?? `Unpin ${mobileEntry.title}`} title={mobileEntry.unpinLabel ?? "Unpin"} onClick={mobileEntry.unpin} />}
 			</TopBar></div>}
-			{hasNative && <div ref={nativeRoot} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-right-panel-entry=""><NativePanelChrome.Provider value>{native}</NativePanelChrome.Provider></div>}
+			{hasNative && <div ref={nativeRoot} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-right-panel-entry="">{native}</div>}
 			<div data-right-panel-mounts="" style={{ display: "contents" }} />
 		</div>
 		{/* Last in DOM: the resize hitbox carves out even the native drag band. */}

@@ -11,19 +11,15 @@ import { Shimmer } from "./ai-elements/shimmer";
 import { BrailleSpinner } from "./braille-spinner";
 import { Textarea } from "./ui/textarea";
 import { HostDialog } from "./host-dialog";
-import { FloatingPinButton, FloatingWindow, FloatingWindowHeader } from "./floating-window";
-import type { FloatingFrame, FloatingViewport } from "./floating-window-geometry";
 import { shouldCommitSheetDismiss } from "./mobile-session-sheet";
 import { attachOrientationScrollGuard } from "./scroll-anchor";
 import { isMobileSheetViewport } from "./use-narrow-viewport";
-import { placeSideThread } from "./side-thread-float";
 import { nativeSelectionAction, type SelectionAction } from "./selection-action-registry";
-import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
+import type { SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { composerSendAccent, composerStopAccent, useMobileComposerLayout } from "./mobile-composer-layout";
 import { shouldKeepSideThreadPinned } from "./chat-scroll-lockstep";
-import { useRightPanelChrome } from "./right-panel";
 
 /** Ask always opens the selected teaching segment's ONE conversation. Cite
  * is an independent action that inserts a chip into the main/thinking field. */
@@ -53,8 +49,6 @@ export interface SideThreadHandlers {
 	onDraftChange?: (text: string) => void;
 	onAsk: (question: string, retry?: boolean) => Promise<boolean>;
 	onStop: () => void;
-	onExpand: () => void;
-	onFloat: () => void;
 	onClose: () => void;
 	onCurrentStep?: () => void;
 }
@@ -70,12 +64,11 @@ function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitat
 
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
-export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart, mobileSheet = false, closeBtnRef, editorRef, editorReady = true, passageFocusReady = true }: {
-	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void; mobileSheet?: boolean; closeBtnRef?: React.RefObject<HTMLButtonElement | null>;
+export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onClose, onCurrentStep, mobileSheet = false, closeBtnRef, editorRef, editorReady = true, passageFocusReady = true }: {
+	state: SideThreadState; chatId?: string; mobileSheet?: boolean; closeBtnRef?: React.RefObject<HTMLButtonElement | null>;
 	editorRef?: React.RefObject<HTMLTextAreaElement | null>; editorReady?: boolean; passageFocusReady?: boolean;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
-	const panelChrome = useRightPanelChrome();
 	const [question, setQuestion] = useState(draft ?? "");
 	const draftRef = useRef(question);
 	const changeDraft = (text: string) => { draftRef.current = text; setQuestion(text); onDraftChange?.(text); };
@@ -164,7 +157,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (!state.restored && !mobileSheet && editorReady && isInteractionScopeEligible(inputRef.current, controller)) {
 			inputRef.current?.focus({ preventScroll: true });
 		}
-	}, [state.mode, state.restored, controller, mobileSheet, editorReady, inputRef]);
+	}, [state.restored, controller, mobileSheet, editorReady, inputRef]);
 	const focusedPassage = useRef<SideThreadState["pendingPassage"]>(undefined);
 	useEffect(() => {
 		// A docked Ask can arrive before a cramped desktop window expands.
@@ -280,7 +273,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				}
 			}}
 		>
-			{mobileSheet ? (
+			{mobileSheet && (
 				<header
 					data-testid="side-thread-header"
 					className="lh-mobile-fs-header shrink-0 border-b border-divider bg-background"
@@ -307,12 +300,6 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 						<span className="size-10 shrink-0" aria-hidden="true" />
 					</div>
 				</header>
-			) : !panelChrome && (
-				<FloatingWindowHeader title="Side question" testId="side-thread-header" startDrag={onDragStart}
-					icon={<MessageCircleQuestion aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
-					actions={<FloatingPinButton unpin={state.mode === "panel"} label={state.mode === "popover" ? "Dock side conversation" : "Float side conversation"}
-						title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat} />}
-					close={onClose} closeLabel="Close side conversation" />
 			)}
 			<div
 				ref={scrollRef}
@@ -479,56 +466,6 @@ export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThr
 	);
 }
 
-function anchorPlacement(anchor: SideThreadAnchor, composer: () => HTMLElement | null, dockAnchor?: () => HTMLElement | null): Pick<Parameters<typeof placeSideThread>[0], "kind" | "rect"> {
-	if (anchor.kind === "range") {
-		const lines = Array.from(anchor.range.getClientRects()).filter((rect) => rect.width || rect.height);
-		if (lines.length) return { kind: "rect", rect: lines.at(-1)! };
-	}
-	const input = anchor.kind === "element" ? null : composer();
-	const element = anchor.kind === "element" ? anchor.element : input?.closest('[data-testid="composer"]')?.parentElement ?? input;
-	const kind = anchor.kind === "composer" ? "composer" : "rect";
-	if (element?.isConnected) return { kind, rect: element.getBoundingClientRect() };
-	const dock = kind === "composer" ? dockAnchor?.() : null;
-	if (dock?.isConnected) return { kind: "dock", rect: dock.getBoundingClientRect() };
-	return { kind, rect: new DOMRect(Math.max(8, window.innerWidth - 440), 80, 400, 0) };
-}
-
-/** Retains #451's anchored placement and draggable header; all eight
- * borders/corners resize the floating window without changing the dock.
- * Render as native session content, not a body portal: whole-session surfaces
- * must cover/inactivate this companion without closing it or losing its draft. */
-export function SideThreadPopover({ state, chatId, composer, dockAnchor, onInitialFrame, onFrameCommit, ...handlers }: {
-	state: SideThreadState; chatId: string; composer: () => HTMLElement | null; dockAnchor?: () => HTMLElement | null;
-	onInitialFrame?: (frame: FloatingFrame) => void; onFrameCommit?: (frame: FloatingFrame) => void;
-} & SideThreadHandlers) {
-	const [editorReady, setEditorReady] = useState(false);
-	const boxRef = useRef<HTMLDivElement>(null);
-	const anchor = state.anchor;
-	const observeAnchor = useCallback((box: HTMLElement) => ({
-		// The main column moves when a right tab opens/resizes; the dock can reflow on its own.
-		area: box.parentElement?.firstElementChild,
-		dock: anchor.kind === "composer" ? dockAnchor?.() : null,
-	}), [anchor.kind, dockAnchor]);
-	const place = useCallback((box: HTMLElement, viewport: FloatingViewport) => {
-		const content = box.firstElementChild as HTMLElement | null;
-		const scroller = box.querySelector<HTMLElement>("[data-side-scroll]");
-		const natural = (content?.scrollHeight ?? 0) + (scroller ? scroller.scrollHeight - scroller.clientHeight : 0);
-		return placeSideThread({ ...anchorPlacement(anchor, composer, dockAnchor), viewport, contentHeight: natural + 26 });
-	}, [anchor, composer, dockAnchor]);
-	return <FloatingWindow boxRef={boxRef} title="Side question" testId="side-thread-popover" resizeTestPrefix="side-thread-resize"
-		zIndex={60} place={place} observeAnchor={observeAnchor} initialFrame={state.initialFrame} onFrameCommit={onFrameCommit}
-		onPlaced={() => {
-			setEditorReady(true);
-			const box = boxRef.current;
-			if (!box || state.restored) return;
-			if (onInitialFrame) {
-				const { left: x, top: y, width, height } = box.getBoundingClientRect();
-				if (width > 0 && height > 0) onInitialFrame({ x, y, width, height });
-			}
-		}}>
-		{startDrag => <SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={startDrag} editorReady={editorReady} />}
-	</FloatingWindow>;
-}
 export function SideThreadPanel({ children }: { children: ReactNode }) {
 	return <aside aria-label="Side question" data-testid="side-thread-panel" className="flex min-h-0 min-w-0 flex-1 flex-col p-3">{children}</aside>;
 }

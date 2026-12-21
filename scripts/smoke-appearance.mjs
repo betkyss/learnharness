@@ -301,7 +301,7 @@ await page.waitForSelector(savedSideAnswer);
 assertInlineMarkdown(await page.$eval(savedSideAnswer, measureInlineMarkdown), codeReference, "stored Side question reopened from disk");
 assertCodeWrapping(await page.$eval(q("side-helper-message"), measureCodeWrapping), true, "stored Side question reopened from disk");
 assert.equal(await page.$eval(q("side-helper-message"), copyWrappedCode), wrappingCodeSource + "\n");
-await page.click('[aria-label="Close side conversation"]');
+await page.click(q("side-thread-sheet-close"));
 const modelIcon = await page.$eval(q("mobile-session-settings-trigger"), button => ({
 	text: button.textContent.trim(), icons: button.querySelectorAll("svg").length, label: button.getAttribute("aria-label"),
 }));

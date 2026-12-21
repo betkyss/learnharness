@@ -153,7 +153,7 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 		const focused = region.ownerDocument.activeElement;
 		const focusedSlot = (focused as Element | null)?.closest?.<HTMLElement>("[data-right-panel-tab-slot]")?.dataset.rightPanelTabSlot;
 		const disappearingChrome = chromeChanges && region.contains(focused) && (!!focusedSlot && (retireTabsExcept !== undefined ? focusedSlot !== retireTabsExcept : focusedSlot === entry?.id) ||
-			!!(focused as Element | null)?.closest?.("[data-right-panel-more]") || entry?.id === NATIVE_SIDE_PANEL && !!(focused as Element | null)?.closest?.("[data-right-panel-native-pin]") ||
+			!!(focused as Element | null)?.closest?.("[data-right-panel-more]") ||
 			!!entry?.unpin && !!(focused as Element | null)?.closest?.("[data-right-panel-unpin]"));
 		const moveFocus = disappearingChrome || (wholeRegion && region.contains(focused)) || (includeReveal && focused === revealButton && !!revealButton) ||
 			!!entry?.root.contains(focused) || anchoredLayers.some(layer => layer.rootRef.current?.contains(focused));
@@ -438,6 +438,17 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 			savedMutation(previous => ({ ...previous, entries: previous.entries.map(entry => sameIdentity(entry.id, intent.id) ? intent : entry) }));
 		},
 		forgetIntent,
+		/** Upgrade an older lesson without stealing selection from another tab. */
+		restoreLegacySideTab() {
+			savedMutation(previous => {
+				const old = previous.floating?.find(entry => entry.id[0] === NATIVE_SIDE_PANEL);
+				if (!old?.nativeThread) return previous;
+				return { ...previous, entries: [...previous.entries, { id: old.id, nativeThread: old.nativeThread }],
+					recent: [old.id, ...previous.recent], active: previous.active ?? old.id,
+					visible: previous.entries.length ? previous.visible : true,
+					floating: previous.floating?.filter(entry => entry !== old) };
+			});
+		},
 		/** Explicit placement: remember the floating opening and remove its pin
 		 * in the same store mutation. The adapter owns the live DOM move. */
 		rememberFloating(intent: PanelIntent) { savedMutation(previous => float(previous, intent)); },
@@ -622,25 +633,31 @@ export function onRightPanelEntryHidden(target: HTMLElement | null, close: () =>
 
 /** WCO is measured in CSS pixels (already zoom-adjusted). In addition to the
  * real overlay reserve 14rem: full-size Hide, useful active tab and X,
- * More and native pin, gaps and outer padding in every 60px header. The
+ * More, gaps and outer padding in every 60px header. The
  * ordinary 240px minimum still wins without WCO at ordinary frame sizes. */
 export function panelChromeMinimum(overlay: number, rem: number): number {
 	return Math.max(0, overlay) + 14 * rem;
 }
 
-/** Original order is stable; the active entry always occupies a visible slot.
- * Use natural tab widths when possible, then shrink/truncate down to a
- * useful minimum before dedicating one fixed slot to the More menu. */
-export function fitRightPanelTabs(ids: readonly string[], active: string | null, available: number, rem: number, natural: readonly number[] = []) {
-	const min = 4 * rem, gap = rem / 4, more = 2.25 * rem;
-	const fitsAll = ids.length * min + Math.max(0, ids.length - 1) * gap <= available;
-	const capacity = fitsAll ? ids.length : Math.max(1, Math.floor((available - more) / (min + gap)));
-	const visible = new Set(ids.slice(0, capacity));
-	if (active && ids.includes(active) && !visible.has(active)) { visible.delete(ids[capacity - 1]!); visible.add(active); }
+/** In rem, shared with the strip so overflow accounts for its exact chrome. */
+export const rightPanelTabChrome = { gap: 0.125, more: 1.75 } as const;
+
+/** Flex uses intrinsic title widths, truncating to these minima before
+ * overflowing. Only the active tab needs the wider minimum for its X. */
+export function fitRightPanelTabs(ids: readonly string[], active: string | null, available: number, rem: number) {
+	const inactiveMin = 2.5 * rem, activeMin = 4 * rem;
+	const gap = rightPanelTabChrome.gap * rem, more = rightPanelTabChrome.more * rem;
+	const activeIndex = active === null ? -1 : ids.indexOf(active);
+	const activeExtra = activeIndex < 0 ? 0 : activeMin - inactiveMin;
+	const fitsAll = ids.length * inactiveMin + activeExtra + Math.max(0, ids.length - 1) * gap <= available;
+	const capacity = fitsAll ? ids.length : Math.max(1, Math.floor((available - more - activeExtra) / (inactiveMin + gap)));
+	const leadingSlots = activeIndex >= capacity ? capacity - 1 : capacity;
+	const visible = new Set(ids.filter((_, index) => index < leadingSlots || index === activeIndex));
 	const hidden = ids.filter(id => !visible.has(id));
-	const budget = available - (hidden.length ? more + gap : 0) - Math.max(0, visible.size - 1) * gap;
-	const needed = ids.reduce((sum, id, i) => sum + (visible.has(id) ? Math.max(min, Math.min(12 * rem, natural[i] ?? min)) : 0), 0);
-	return { visible, hidden, reserveInactive: needed <= budget, minWidth: Math.max(0, Math.min(min, budget / Math.max(1, visible.size))) };
+	// At extremely narrow widths keep the only visible tab, shrinking it
+	// further rather than clipping the More trigger off the end of the strip.
+	const budget = Math.max(0, available - (hidden.length ? more + gap : 0));
+	return { visible, hidden, activeMin: Math.min(activeMin, budget), inactiveMin: Math.min(inactiveMin, budget) };
 }
 
 export function panelMinimumFrame(chromeMinimum: number): number {

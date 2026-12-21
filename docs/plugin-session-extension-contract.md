@@ -283,20 +283,20 @@ contract, but does not cover the page. Its nonblank title also appears in the ho
 caption. The host chooses initial placement; the learner may drag and resize it.
 Its focused controls own their keys. Main covers and global modals stay in front.
 
-`dockable` defaults to false and applies only at open time. The host offers Pin only
-when it can show the exact page's matching companion. Pin moves the live content
-into an ordinary right-panel tab named after its title; Unpin restores the original
-cover or floating window. These moves retain the DOM, mount signal, editor drafts and
-local state; scroll and window geometry are constrained by the available space.
-Transient anchored popups retire with the old presentation. Where the browser
-supports `Element.moveBefore()`, the host uses its state-preserving DOM move.
-On browsers without it (including Safari on macOS and iOS), the host moves the
-same nodes using ordinary DOM insertion. Embedded frames can reload, media can
-pause, and editors can lose focus or selection; the host restores focus or
-selection where safe and possible. No move calls the main widget's `onClose` or cleanup. Hiding or changing tabs, including temporary narrow
-suppression, does not unpin or dispose it. The tab's X really closes the widget and
-calls `onClose` once. These ad hoc instances do not restore after reload or page departure.
-There is no docking option on dialogs, menus or anchored popovers.
+`dockable` defaults to false and applies only at open time. On desktop it opens the
+widget directly in a named tab of the exact owning page's right panel. There is no
+floating window, cover, Pin or Undock, even when there is not enough room to show the
+panel yet. The page must have a live matching right panel. Switching tabs or hiding
+the panel retains the mount. The tab's X closes the widget and calls `onClose` once.
+Ad hoc instances do not restore after reload or page departure.
+
+On mobile, dockable windows retain their original presentation and existing Pin/Unpin
+behavior. Pin moves the live content to a tab; Unpin restores the original presentation.
+These moves do not call `onClose` or remount the content. Transient anchored popups may
+retire. Browsers without `Element.moveBefore()` move the same nodes using ordinary DOM
+insertion, which can reset embedded frames, pause media, or lose editor focus or selection.
+The host restores focus or selection where safe and possible. There is no docking option
+on dialogs, menus or anchored popovers.
 
 ### Registered page windows
 
@@ -321,23 +321,22 @@ registerPageWindow(window: PluginRegisteredPageWindow): PluginPageWindowRegistra
 
 Register a factory, not content or an opening. IDs follow the right-panel registration
 syntax; windows and ordinary panels have independent ID namespaces. Titles must be
-nonblank. `presentation` defaults to `floating`; `dockable` defaults to false.
-An optional `background` selects the `dimmed` (default) or `opaque` cover before Pin
-and after Unpin, using the same presets as `openSurface`. Floating and docked paint are
-unchanged. `open()` synchronously captures the active page and `open(target)` requires
-the exact live page; a repeated call reuses the opening for that registration and page. Explicitly opening a
-pinned instance, including a restored pin, selects its tab and requests that the right
-panel show, subject to narrow-width suppression. Registered windows use the same context
-shape as registered panels, with a fresh mount container and signal
-on each entry. Scope requests/child UI to the signal and return cleanup. Moving the live
-content between float, cover and pinned presentations uses the same rules as ad hoc Pin.
+nonblank. `dockable` defaults to false. On desktop, `dockable: true` means direct tab
+opening and restoration; `presentation` and `background` do not affect that tab.
+Otherwise `presentation` defaults to `floating`, and `surface` uses `dimmed` (default)
+or `opaque` background, as with `openSurface`. Mobile Pin/Unpin follows the ad hoc rules.
+`open()` synchronously captures the active page and `open(target)` requires the exact
+live page. Repeated opens reuse the opening on that page; an explicit desktop open
+selects and reveals its tab, requesting more room if the panel is temporarily suppressed.
+Registered windows use the same context shape as registered panels, with a fresh mount
+container and signal on each entry. Scope requests/child UI to the signal and return cleanup.
 
-Only layout survives view departure and app restart. A floating instance returns at its
-remembered position and size, constrained by the current viewport. A pinned instance
-returns directly into its remembered tab; selected tab, MRU, Hide/Show intent and split
-width are shared with ordinary panel entries. Unpin goes back to the original presentation;
-a full-page cover lives only for that page visit unless pinned. Restoring is not a request
-to take focus or keyboard ownership. Factories, implementations, content and drafts do not
+Only layout survives view departure and app restart. Previously saved dockable floats
+are promoted to tab intents when restored on desktop. A saved tab layout retains its
+selection and Hide/Show intent; a layout containing only floats shows the converted tabs.
+Restoring never requests focus. Outside desktop tab mode a floating window still restores
+its saved geometry, a saved pin restores directly to the panel, and an unpinned cover
+lives only for the current page visit. Factories, implementations, content and drafts do not
 persist. The X or the opening handle's `dispose()` closes and forgets this page's opening.
 Registration `close(target?)` does the same without selecting or revealing the tab, even
 if the window was restored passively. It uses the same exact target rules as `open` and

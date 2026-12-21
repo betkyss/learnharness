@@ -54,7 +54,7 @@ function createPlanMessages(): LhMessage[] {
 	return [...turn, ...planBlocksFor([], turn, TREE, turn)];
 }
 
-test("clicking the Plan chip toggles the plan popup and aria-expanded state", async () => {
+for (const mobile of [false, true]) test(`clicking the Plan chip toggles the ${mobile ? "mobile cover" : "desktop tab"} and aria-expanded state`, async () => {
 	const messages = createPlanMessages();
 	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 	Object.assign(globalThis, {
@@ -77,6 +77,7 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 					const saved = [
 						[dom.window, "location"],
 						[dom.window, "localStorage"],
+						[dom.window, "innerWidth"],
 						[prototype, "getAnimations"],
 						[prototype, "offsetWidth"],
 					].map(([object, key]) => ({
@@ -85,6 +86,7 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 						descriptor: Object.getOwnPropertyDescriptor(object, key as string),
 					}));
 					const values = new Map<string, string>();
+					if (mobile) Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 640 });
 					Object.defineProperty(dom.window, "location", {
 						configurable: true,
 						value: new URL("http://fixture/chat/one"),
@@ -126,7 +128,7 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 		const doc = fixture.document;
 		const chip = () => doc.querySelector<HTMLButtonElement>('[data-testid="plan-chip"]');
 		const popup = () => doc.querySelector<HTMLElement>('[data-testid="plan-popup"]');
-		const closeBtn = () => doc.querySelector<HTMLButtonElement>('[data-testid="plan-popup-close"]');
+		const closeBtn = () => doc.querySelector<HTMLButtonElement>(mobile ? '[data-testid="plan-popup-close"]' : '[aria-label="Close Plan"]');
 		const planBlock = () => doc.querySelector<HTMLButtonElement>('[data-testid="plan-block-full"]');
 
 		// 1. Initial state: plan-chip rendered with aria-expanded="false", popup absent.
@@ -144,6 +146,10 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 		await fixture.click(chip()!);
 		assert.ok(popup(), "first click on plan-chip should mount plan-popup");
 		assert.equal(chip()!.getAttribute("aria-expanded"), "true");
+		assert.equal(!!popup()!.closest('[role="tabpanel"]'), !mobile);
+		assert.equal(!!popup()!.closest('[data-session-surface-mounts]'), mobile);
+		assert.equal(doc.querySelector('[data-page-widget-pin], [data-right-panel-unpin]'), null);
+		if (!mobile) assert.equal(doc.querySelector('[data-testid="plan-popup-close"]'), null, "only the tab closes desktop Plan");
 
 		// 3. Second click closes plan-popup and sets aria-expanded="false".
 		await fixture.click(chip()!);
@@ -154,7 +160,7 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 		await fixture.click(chip()!);
 		assert.ok(popup(), "third click on plan-chip should reopen plan-popup");
 		assert.equal(chip()!.getAttribute("aria-expanded"), "true");
-		assert.ok(closeBtn(), "plan-popup-close button should be present");
+		assert.ok(closeBtn(), "Plan close button should be present");
 		await fixture.click(closeBtn()!);
 		assert.equal(popup(), null, "clicking plan-popup-close should close plan-popup");
 		assert.equal(chip()!.getAttribute("aria-expanded"), "false");
@@ -182,14 +188,21 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 		assert.ok(popup(), "even a click on the frame itself does not dismiss Plan");
 		assert.equal(chip()!.getAttribute("aria-expanded"), "true");
 
-		// Escape closes popup.
-		const escapeEvent = new window.Event("keydown", { bubbles: true, cancelable: true });
-		Object.defineProperty(escapeEvent, "key", { value: "Escape" });
-		await act(async () => {
-			doc.body.dispatchEvent(escapeEvent);
-		});
-		assert.equal(popup(), null, "Escape should close plan-popup");
-		assert.equal(chip()!.getAttribute("aria-expanded"), "false");
+		if (mobile) {
+			// The cover still closes on Escape.
+			const escapeEvent = new window.Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperty(escapeEvent, "key", { value: "Escape" });
+			await act(async () => { doc.body.dispatchEvent(escapeEvent); });
+			assert.equal(popup(), null, "Escape should close the Plan cover");
+			assert.equal(chip()!.getAttribute("aria-expanded"), "false");
+		} else {
+			const instance = popup();
+			await fixture.click(doc.querySelector<HTMLButtonElement>('[aria-label="Hide right panel"]')!);
+			assert.ok(instance?.closest("[data-right-panel][hidden]"));
+			await fixture.click(planBlock()!);
+			assert.equal(popup(), instance, "a transcript open reveals, rather than remounts, the existing Plan tab");
+			assert.ok(!instance?.closest("[data-right-panel][hidden]"));
+		}
 	} finally {
 		await fixture?.close();
 		if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver);

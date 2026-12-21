@@ -2,6 +2,7 @@ import type { PluginSidePanelContext, PluginSurfaceTarget } from "@/src/core";
 import type { PanelViewKey } from "./right-panel-layout";
 import type { InteractionLayersController } from "./interaction-layers";
 import { rightPanelState, type RightPanelState } from "./right-panel-state";
+import { isMobileSheetViewport } from "./use-narrow-viewport";
 
 /** Private, live view-instance registry. Tokens carry no serializable routing data. */
 export interface SurfaceBoundary {
@@ -53,6 +54,20 @@ export function findSurfaceBoundary(target: PluginSurfaceTarget | undefined): Su
 /** Capture the active page once; never fall back to an older retained page. */
 export function findCurrentSurfaceBoundary(document: Document): SurfaceBoundary | undefined {
 	return findSurfaceBoundary(currentPages.get(document)?.target);
+}
+
+/** Match the host's mobile presentation policy, not the companion's available
+ * width. A cramped desktop still opens a tab, never a float or cover. */
+export function usesPluginWindowTab(boundary: SurfaceBoundary, dockable: boolean): boolean {
+	const win = boundary.body.ownerDocument.defaultView;
+	return dockable && !!win && !isMobileSheetViewport(win);
+}
+
+export function pluginWindowTabMount(boundary: SurfaceBoundary) {
+	const state = boundary.rightPanel;
+	const slot = state?.region.querySelector<HTMLElement>("[data-right-panel-mounts]");
+	if (state?.getPageLifetime() !== boundary.signal || boundary.signal.aborted || state.region.parentElement !== boundary.frame || !slot?.isConnected) return;
+	return { state, slot };
 }
 
 export function requireSurfaceBoundary(target: PluginSurfaceTarget | undefined): SurfaceBoundary {

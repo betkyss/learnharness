@@ -235,9 +235,9 @@ it("passes the same pasteable block Markdown and selector to real Ask, Cite and 
 			<div ref={composer} id="citation-composer" />
 			<SelectionToolbar viewport={viewport} pageTarget={target} actions={selectionActionsFor(core, snapshot.plugins, manager, { sessionId: "lesson", kind: "teaching", surfaceTarget: target })} />
 			{saved.length > 0 && <CitationActionsContext.Provider value={{ openSource: citation => shown.push(resolveCitationRange(viewport!, citation.messageId, citation)) }}>
-				<SideThreadBody state={{ threadId: "side", segmentId: "m1", answering: false, streamText: "", mode: "panel", anchor: { kind: "composer" }, messages: [
+				<SideThreadBody state={{ threadId: "side", segmentId: "m1", answering: false, streamText: "", anchor: { kind: "composer" }, messages: [
 					{ id: "question", role: "user", text: "Why?", at: "", quotes: saved.map(q => q.text), quoteCitations: saved.map(serializeCitation) },
-				] }} onAsk={async () => false} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => {}} />
+				] }} onAsk={async () => false} onStop={() => {}} onClose={() => {}} />
 			</CitationActionsContext.Provider>}
 		</div>;
 	}

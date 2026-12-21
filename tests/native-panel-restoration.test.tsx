@@ -112,11 +112,8 @@ test("actual Chat restores a hidden older native dock beside a registered tab ac
 	try {
 		await f.openPlugin();
 		await f.clickSelector('[data-side-segment-id="earlier"]');
-		assert.ok(document.querySelector('[data-testid="side-thread-popover"]'));
+		assert.equal(document.querySelector('[data-testid="side-thread-popover"]'), null);
 		assert.match(document.querySelector('[data-testid="side-thread"]')!.textContent!, /Saved earlier answer/);
-		assert.deepEqual(f.layout().entries, [{ id: pluginIdentity }], "floating is not a docked entry");
-		assert.deepEqual(f.layout().floating?.[0]?.nativeThread, nativeIntent.nativeThread);
-		await f.clickSelector('[aria-label="Dock side conversation"]');
 		const panel = f.panel();
 		assert.ok(nativeRoot());
 		assert.deepEqual(f.layout().entries, [{ id: pluginIdentity }, nativeIntent]);
@@ -179,12 +176,6 @@ test("actual Chat restores a hidden older native dock beside a registered tab ac
 		assert.equal(nativeRoot()!.querySelector('[data-testid="side-current-step"]'), null);
 		await act(async () => { writer.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "text", text: "STALE OLD STREAM" })}\n`)); writer.close(); });
 		assert.doesNotMatch(nativeRoot()!.textContent!, /STALE OLD STREAM/);
-		await f.clickSelector('[aria-label="Float side conversation"]');
-		assert.deepEqual(f.layout().entries, [{ id: pluginIdentity }]);
-		assert.deepEqual(f.layout().floating?.[0]?.nativeThread, blankIntent.nativeThread);
-		assert.ok(document.querySelector('[data-testid="side-thread-popover"]'));
-		await f.clickSelector('[aria-label="Dock side conversation"]');
-		assert.deepEqual(f.layout().entries, [{ id: pluginIdentity }, blankIntent]);
 		await f.clickSelector('[aria-label="Close side conversation"]');
 		assert.equal(sideInput(), null);
 		assert.deepEqual(f.layout().entries, [{ id: pluginIdentity }]);
@@ -217,15 +208,15 @@ test("actual Chat restores a visible exact dock without autofocus, and explicit 
 		assert.ok(restoreRead && !restoreRead.init!.signal!.aborted);
 		await f.clickSelector('[data-side-segment-id="current"]');
 		assert.equal(restoreRead.init!.signal!.aborted, true);
-		assert.ok(document.querySelector('[data-testid="side-thread-popover"]'));
-		assert.deepEqual(f.layout().entries, []);
+		assert.equal(document.querySelector('[data-testid="side-thread-popover"]'), null);
+		assert.deepEqual(f.layout().entries, [blankIntent]);
 		f.setList(() => listed());
 		await act(async () => pending.resolve(listed()));
-		assert.equal(nativeRoot(), undefined);
-		assert.equal(f.panel().getSnapshot().entries.length, 0);
+		assert.ok(nativeRoot());
+		assert.equal(f.panel().getSnapshot().entries.length, 1);
 		assert.ok(sideInput());
 		assert.equal(document.querySelector('[data-testid="side-current-step"]'), null, "explicitly opened current segment wins over late old intent");
-		assert.deepEqual(f.layout().entries, []);
+		assert.deepEqual(f.layout().entries, [blankIntent]);
 		f.assertReadOnly();
 	} finally { await f.close(); }
 });
@@ -286,7 +277,7 @@ const planLayout: PanelLayout = { entries: [{ id: NATIVE_PLAN_IDENTITY }, { id: 
 	recent: [NATIVE_PLAN_IDENTITY, pluginIdentity], active: pluginIdentity, visible: true };
 const planPopup = () => document.querySelector<HTMLElement>('[data-testid="plan-popup"]');
 
-test("actual Chat restores Plan straight into its tab from saved session content; Unpin returns only a live cover", async () => {
+test("actual Chat restores Plan straight into its tab from saved session content; closing removes the tab without opening a cover", async () => {
 	const f = await fixture(stored(planLayout, 2), { recordMessages: planMessages });
 	try {
 		const panel = f.panel();
@@ -300,14 +291,15 @@ test("actual Chat restores Plan straight into its tab from saved session content
 		assert.equal(findCurrentSurfaceBoundary(document)?.controller.getTopLayer(), null, "pinned restoration does not register a cover");
 		assert.deepEqual(f.layout(), planLayout);
 		await act(async () => panel.select(plan.id));
-		await f.clickSelector('[aria-label="Unpin Plan"]');
-		assert.equal(planPopup(), popup, "Unpin moves the live diagram back to a cover without remounting it");
-		assert.ok(popup.closest('[data-session-surface-mounts]'));
+		assert.equal(document.querySelector('[aria-label="Unpin Plan"]'), null);
+		await f.clickSelector('[aria-label="Close Plan"]');
+		assert.equal(planPopup(), null);
+		assert.equal(findCurrentSurfaceBoundary(document)?.controller.getTopLayer(), null);
 		assert.equal(f.layout().entries.some(entry => entry.id[0] === NATIVE_PLAN_IDENTITY[0]), false);
 		assert.equal(f.layout().floating?.some(entry => entry.id[0] === NATIVE_PLAN_IDENTITY[0]) ?? false, false);
 		await f.enter(true);
 		await f.enter();
-		assert.equal(planPopup(), null, "an unpinned native Plan cover does not reopen on re-entry");
+		assert.equal(planPopup(), null, "a closed Plan tab does not reopen on re-entry");
 		f.assertReadOnly();
 	} finally { await f.close(); }
 });
@@ -322,59 +314,25 @@ test("actual Chat does not restore a saved Plan pin without a session plan", asy
 	} finally { await f.close(); }
 });
 
-test("actual Chat restores an exact floating conversation after restart without taking focus or Escape", async () => {
-	const intent = { ...nativeIntent, frame: { x: 1600, y: 900, width: 1000, height: 900 } };
-	const layout: PanelLayout = { entries: [{ id: pluginIdentity }], recent: [pluginIdentity], active: pluginIdentity, visible: true, floating: [intent] };
-	const storage = stored(layout, 2);
-	storage.set("lh:side-thread-mode:v2", "panel"); // A later explicit Pin choice in another session.
-	const obsoleteFrame = JSON.stringify({ x: 70, y: 80, width: 430, height: 210 });
-	storage.set("lh:side-thread-frame", obsoleteFrame);
-	const pending = deferred<Response>();
-	const f = await fixture(storage, { list: () => pending.promise.then(response => response.clone()) });
+test("legacy floating chat becomes an inactive tab and the top button reopens the last visited segment", async () => {
+	const intent = { ...nativeIntent, frame: { x: 100, y: 120, width: 400, height: 300 } };
+	const storage = stored({ entries: [{ id: pluginIdentity }], recent: [pluginIdentity], active: pluginIdentity, visible: false, floating: [intent] }, 2);
+	storage.set("lh:side-thread-mode:v2", "popover");
+	const f = await fixture(storage);
 	try {
-		const float = () => document.querySelector<HTMLElement>('[data-testid="side-thread-popover"]');
-		assert.equal(float(), null, "no floating placeholder before validating the durable side thread");
-		mainInput().focus();
-		f.setList(() => listed());
-		await act(async () => pending.resolve(listed()));
-		const box = float();
-		assert.ok(box);
-		assert.match(box.textContent!, /Saved earlier answer/);
-		assert.ok(box.querySelector('[data-testid="side-current-step"]'), "restoration stays on the saved earlier segment");
-		assert.deepEqual([box.style.left, box.style.top, box.style.width, box.style.height], ["8px", "8px", "884px", "684px"]);
-		assert.equal(document.activeElement, mainInput());
-		await act(async () => { window.dispatchEvent(new window.Event("lh:kbd-abort-turn")); });
-		assert.equal(float(), box, "passive restoration does not claim Escape from the main composer");
-		assert.deepEqual(f.layout(), layout, "clamping does not overwrite the preferred frame or change dock selection");
-		assert.equal(storage.get("lh:side-thread-mode:v2"), "panel", "passive restoration does not replace the explicit mode preference");
-		assert.equal(nativeRoot(), undefined);
-
-		const handle = box.querySelector<HTMLElement>('[data-floating-resize="se"]')!;
-		const pointer = (kind: string, clientX: number, clientY: number) => {
-			const event = new window.Event(kind, { bubbles: true, cancelable: true });
-			Object.assign(event, { button: 0, pointerId: 1, clientX, clientY });
-			handle.dispatchEvent(event);
-		};
-		handle.setPointerCapture = () => {};
-		await act(async () => pointer("pointerdown", 892, 692));
-		await act(async () => pointer("pointermove", 542, 472));
-		assert.deepEqual([box.style.width, box.style.height], ["534px", "464px"], "resize starts from the fitted frame");
-		assert.deepEqual(f.layout().floating, [intent], "an unfinished gesture does not change saved geometry");
-		await act(async () => pointer("pointerup", 542, 472));
-		const resizedIntent = { ...intent, frame: { x: 8, y: 8, width: 534, height: 464 } };
-		assert.deepEqual(f.layout().floating, [resizedIntent]);
-		assert.equal(storage.get("lh:side-thread-frame"), obsoleteFrame, "desktop geometry belongs only to the lesson layout");
-		await f.enter(true);
-		await f.enter();
-		const restored = float();
-		assert.ok(restored);
-		assert.deepEqual([restored.style.left, restored.style.top, restored.style.width, restored.style.height], ["8px", "8px", "534px", "464px"]);
-		assert.deepEqual(f.layout().floating, [resizedIntent]);
-		await f.clickSelector('[aria-label="Close side conversation"]');
-		assert.equal(float(), null);
+		assert.ok(nativeRoot());
+		assert.equal(f.layout().visible, false);
+		assert.deepEqual(f.layout().active, pluginIdentity);
 		assert.equal(f.layout().floating?.length ?? 0, 0);
-		await f.clickSelector('[data-side-segment-id="earlier"]');
-		assert.ok(nativeRoot(), "opening again obeys the last explicit Pin choice");
+		await f.clickSelector('[aria-label="Open Side Chat"]');
+		assert.equal(f.panel().getSnapshot().active, NATIVE_SIDE_PANEL);
+		assert.equal(f.layout().visible, true);
+		await f.clickSelector('[aria-label="Close side conversation"]');
+		assert.equal(nativeRoot(), undefined);
+		await f.clickSelector('[aria-label="Open Side Chat"]');
+		assert.match(nativeRoot()!.textContent!, /Saved earlier answer/);
+		assert.ok(document.querySelector('[data-testid="side-current-step"]'));
+		assert.equal(document.querySelector('[data-testid="side-thread-popover"]'), null);
 		f.assertReadOnly();
 	} finally { await f.close(); }
 });

@@ -1,3 +1,4 @@
+import { sideChatOpen } from "./tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -19,13 +20,9 @@ async function width(page, width, height = 600) {
 }
 
 async function openPanel(page) {
-	// Wait for the side-thread hook to mount, independently of stats and the
-	// model catalog, and open it directly in the saved docked mode.
+	// Wait for the side-thread hook to mount, independently of stats/model catalog.
 	await page.waitForFunction(() => performance.getEntriesByType("resource").some(entry => entry.name.endsWith(location.pathname.replace("/chat/", "/api/chats/") + "/side-chats")), { timeout: 8000 });
-	await page.evaluate(() => {
-		localStorage.setItem("lh:side-thread-mode", "panel");
-		document.querySelector('[data-testid="side-conversation-button"]').click();
-	});
+	await page.locator(sideChatOpen).click();
 	await paneState(page, true, true);
 }
 

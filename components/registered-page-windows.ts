@@ -2,12 +2,13 @@ import type { PluginSurfaceTarget } from "@/src/core";
 import { floatingViewport } from "./floating-window";
 import { defaultPluginFloatingFrame } from "./plugin-floating-window";
 import type { PluginFrontendManager, RegisteredPageWindowSource } from "./plugin-manager";
-import { findCurrentSurfaceBoundary, requireSurfaceBoundary, type SurfaceBoundary } from "./plugin-surface-targets";
+import { findCurrentSurfaceBoundary, pluginWindowTabMount, requireSurfaceBoundary, usesPluginWindowTab, type SurfaceBoundary } from "./plugin-surface-targets";
 import type { PluginUiStore } from "./plugin-ui-host";
 import { panelIdentityKey, rightPanelLayouts, type PanelIntent } from "./right-panel-layout";
 
 interface Opening {
 	readonly source: RegisteredPageWindowSource;
+	readonly tabOnly: boolean;
 	failed: boolean;
 	dispose(): void;
 }
@@ -24,14 +25,18 @@ function openWindow(ui: PluginUiStore, boundary: SurfaceBoundary, source: Regist
 	if (!openings) { openings = new Map(); pages.set(boundary, openings); }
 	const live = openings;
 	const existing = live.get(key);
-	const select = () => {
+	const select = (tabOnly = false) => {
 		const entry = panel?.getSnapshot().entries.find(entry => entry.identity && panelIdentityKey(entry.identity) === key);
-		if (entry) panel?.select(entry.id);
+		if (entry) {
+			if (tabOnly) panel?.revealEntry(entry.id);
+			else panel?.select(entry.id);
+		}
 	};
 	if (existing?.source === source && (!explicit || !existing.failed)) {
-		if (explicit) select();
+		if (explicit) select(existing.tabOnly);
 		return existing;
 	}
+	const tabOnly = usesPluginWindowTab(boundary, source.dockable);
 
 	let handle: { dispose(): void } | undefined, offLoad: (() => void) | undefined;
 	const current = () => live.get(key) === opening && !signal.aborted && !source.signal.aborted;
@@ -43,7 +48,7 @@ function openWindow(ui: PluginUiStore, boundary: SurfaceBoundary, source: Regist
 		handle?.dispose(); handle = undefined;
 	};
 	const opening: Opening = {
-		source, failed: false,
+		source, tabOnly, failed: false,
 		dispose() {
 			if (!current()) return;
 			// Leave the generation registered while observers see the deletion.
@@ -60,6 +65,17 @@ function openWindow(ui: PluginUiStore, boundary: SurfaceBoundary, source: Regist
 		const layout = layouts.get(panelView);
 		const pinned = layout.entries.find(entry => matches(entry, key));
 		const floating = layout.floating?.find(entry => matches(entry, key));
+		const intent = (frame?: PanelIntent["frame"]): PanelIntent => ({ id, ...(frame && { frame }) });
+		if (tabOnly) {
+			// Passive restoration has already promoted old floating intents. An
+			// explicit open can also promote one directly via attachRemembered.
+			if (!explicit && !pinned) { stop(); return; }
+			try {
+				handle = ui.mountRegisteredWindow(source, { boundary, passive: !explicit, tab: pinned ?? floating ?? intent(), close: opening.dispose, failed });
+				if (!current() || opening.failed) { handle.dispose(); handle = undefined; }
+			} catch (error) { failed(); source.report(error); }
+			return;
+		}
 		if (pinned && (!source.dockable || !panel)) {
 			// An unavailable exact companion is not a request for a cover.
 			// A revised registration that opted out can no longer restore its pin.
@@ -71,7 +87,6 @@ function openWindow(ui: PluginUiStore, boundary: SurfaceBoundary, source: Regist
 			else layouts.update(panelView, layout => ({ ...layout, floating: layout.floating?.filter(entry => !matches(entry, key)) }));
 		}
 		if (!explicit && !pinned && !(floating && source.presentation === "floating")) { stop(); return; }
-		const intent = (frame?: PanelIntent["frame"]): PanelIntent => ({ id, ...(frame && { frame }) });
 		const win = body.ownerDocument.defaultView;
 		let frame = source.presentation === "floating" ? (pinned ?? floating)?.frame : undefined;
 		if (!frame && source.presentation === "floating" && win) {
@@ -125,6 +140,24 @@ export function restoreRegisteredPageWindows(boundary: SurfaceBoundary, manager:
 		if (restoring || !layouts.ready || boundary.signal.aborted) return;
 		restoring = true;
 		try {
+			if (usesPluginWindowTab(boundary, true) && pluginWindowTabMount(boundary)) {
+				const live = pages.get(boundary);
+				const candidates = layouts.get(page).floating?.filter(({ id }) => id[0] === "plugin-window" &&
+					!live?.has(panelIdentityKey(id)) && manager.getRegisteredPageWindow(id[1], id[2])?.dockable);
+				if (candidates?.length) {
+					const keys = new Set(candidates.map(entry => panelIdentityKey(entry.id)));
+					layouts.update(page, previous => {
+						const promoted = previous.floating?.filter(entry => keys.has(panelIdentityKey(entry.id)));
+						if (!promoted?.length) return previous;
+						// Preserve an existing panel's selection, ordering and hide intent.
+						// A float-only layout did have visible windows, so show its tabs.
+						const recent = [...promoted.map(entry => entry.id), ...previous.recent];
+						return { ...previous, entries: [...previous.entries, ...promoted], recent, active: recent.at(-1)!,
+							visible: previous.entries.length ? previous.visible : true,
+							floating: previous.floating?.filter(entry => !keys.has(panelIdentityKey(entry.id))) };
+					});
+				}
+			}
 			const layout = layouts.get(page);
 			for (const { id } of [...layout.entries, ...layout.floating ?? []]) {
 				if (id[0] !== "plugin-window") continue;

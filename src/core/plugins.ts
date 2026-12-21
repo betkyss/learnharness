@@ -248,23 +248,23 @@ export interface PluginRegisteredPageWindow {
 	/** Stable, plugin-local ID. Never encode drafts or content. */
 	id: string;
 	title: string;
-	/** Presentation before Pin and after Unpin. Defaults to floating. */
+	/** Presentation outside a tab. Defaults to floating. */
 	presentation?: "floating" | "surface";
-	/** Cover background before Pin and after Unpin when presentation is surface.
-	 * Defaults to dimmed. Does not affect floating windows or pinned tabs. */
+	/** Cover background when presented as a surface. Defaults to dimmed.
+	 * Does not affect floats or tabs. */
 	background?: "dimmed" | "opaque";
-	/** Offer host Pin in pages with an exact right panel. Off by default. */
+	/** Open directly as a desktop right-panel tab; on mobile opt in to Pin
+	 * when the owning page can show its right panel. Defaults to false. */
 	dockable?: boolean;
-	/** Fresh content and signal on each page entry. Pin and Unpin keep this
-	 * same live mount. Return cleanup and scope child UI to context.signal. */
+	/** Fresh content and signal on each page entry. Hiding or changing tabs
+	 * keeps the live mount. Return cleanup and scope child UI to context.signal. */
 	mount(container: HTMLElement, context: PluginSidePanelContext): void | PluginCleanup | Promise<void | PluginCleanup>;
 }
 export interface PluginPageWindowRegistration {
-	/** Open once per registration and live page. An explicit open selects the
-	 * tab of a pinned opening, including a restored pin, and requests that the
-	 * right panel show, subject to narrow-width suppression. Omit the target
-	 * to capture the current page synchronously. An expired explicit target
-	 * throws. The handle closes and forgets this opening only. */
+	/** Open once per registration and live page. An explicit open selects
+	 * and reveals an existing tab, including one restored passively. Omit the
+	 * target to capture the current page synchronously. An expired explicit
+	 * target throws. The handle closes and forgets this opening only. */
 	open(target?: import("./plugin-ui.ts").PluginSurfaceTarget): { dispose(): void };
 	/** Close and forget this registration's opening on the live page without
 	 * selecting or revealing its tab. No opening on that page is a no-op.

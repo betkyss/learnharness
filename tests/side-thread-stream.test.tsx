@@ -39,8 +39,10 @@ test("a delayed GET cannot rewind newer streamed text; selected quote retains it
 	function Harness() { side = useSideThread("chat_test", messages); return null; }
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(document.getElementById("root")!);
+	const connect = () => source;
+	const render = () => act(async () => root.render(<ServerEventsProvider connect={connect}><Harness /></ServerEventsProvider>));
 	try {
-		await act(async () => root.render(<ServerEventsProvider connect={() => source}><Harness /></ServerEventsProvider>));
+		await render();
 		await act(async () => side.open({ anchor: { kind: "composer" }, passage: { text: "Quoted actual prose.", sourceMessageId: "lesson", selector: { start: 0, end: 20, prefix: "", suffix: "" } } }));
 		assert.equal(side.state!.segmentId, "work");
 		const randomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
@@ -63,11 +65,11 @@ test("a delayed GET cannot rewind newer streamed text; selected quote retains it
 		assert.equal(side.state!.streamText, "New streamed tail"); assert.equal(side.state!.answering, true);
 		side.saveDraft(thread.id, "Saved old-step draft");
 		messages.push({ id: "answer", role: "user", content: "Main answer", timestamp: 2 }, { ...fauxAssistantMessage("A new explanation"), id: "next" });
-		await act(async () => side.expand());
+		await render();
 		assert.equal(side.currentSegmentId, "next");
 		assert.equal(side.state!.threadId, thread.id, "lesson progression never silently switches the open conversation");
 		await act(async () => side.open({ sourceMessageId: side.currentSegmentId!, anchor: { kind: "composer" } }));
-		assert.equal(side.state!.threadId, "side_next"); assert.equal(side.state!.mode, "panel");
+		assert.equal(side.state!.threadId, "side_next");
 		assert.equal(side.draftFor(thread.id), "Saved old-step draft"); assert.equal(side.draftFor("side_next"), "");
 		await act(async () => { frame({ type: "text", text: "OLD THREAD AFTER NAVIGATION" }); frame({ type: "done", thread }); writer.close(); });
 		assert.equal(side.state!.streamText, ""); assert.deepEqual(side.state!.messages, []);
@@ -133,7 +135,7 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 		const id = state.threadId;
 		return <SideThreadBody key={id} state={state} chatId={chatId} draft={side.draftFor(id)} readDraft={() => side.draftFor(id)}
 			onDraftChange={(text) => side.saveDraft(id, text)} onAsk={(text, retry) => side.ask(text, retry, id)}
-			onStop={side.stop} onExpand={side.expand} onFloat={side.float} onClose={side.close} />;
+			onStop={side.stop} onClose={side.close} />;
 	}
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(document.getElementById("root")!);
@@ -176,7 +178,6 @@ test("restores an exact existing earlier conversation with a fresh list and atta
 	]);
 	assert.equal(f.side.currentSegmentId, "next");
 	assert.equal(f.side.state?.threadId, savedThread.id);
-	assert.equal(f.side.state?.mode, "panel");
 	assert.deepEqual(f.side.state?.anchor, { kind: "composer" });
 	assert.equal(f.side.state?.restored, true);
 	assert.deepEqual(f.side.state?.messages, savedThread.messages);
@@ -199,32 +200,24 @@ test("restores an exact existing earlier conversation with a fresh list and atta
 	assert.deepEqual(f.side.threads, [savedThread], "both late stream and snapshot stay detached");
 });
 
-test("restores the exact older blank dock without resurrecting its unsent passage or DOM anchor", async (t) => {
+test("restores the exact older blank tab without resurrecting its unsent passage or DOM anchor", async (t) => {
 	const f = await restoreFixture(t);
 	const stateOf = () => f.side.state;
 	const anchor = { kind: "element" as const, element: document.createElement("div") };
 	await act(async () => {
 		f.side.open({ anchor, passage: { text: "Selected text", sourceMessageId: "lesson" } });
-		f.side.expand();
 		f.side.saveDraft(blankIdentity.threadId, "In-memory only");
 	});
 	assert.equal(stateOf()?.pendingPassage?.text, "Selected text");
 	await act(async () => f.side.leave());
 	assert.equal(stateOf(), null);
 	assert.equal(await f.restore(blankIdentity), "restored");
-	assert.deepEqual(stateOf(), { ...blankIdentity, messages: [], answering: false, streamText: "", mode: "panel", restored: true, anchor: { kind: "composer" } });
+	assert.deepEqual(stateOf(), { ...blankIdentity, messages: [], answering: false, streamText: "", restored: true, anchor: { kind: "composer" } });
 	assert.equal(f.side.draftFor(blankIdentity.threadId), "In-memory only", "navigation does not erase the existing draft map");
 	assert.equal(f.requests.length, 2, "blank restoration creates no server thread or attach");
-	await act(async () => f.side.float());
-	assert.equal(stateOf()?.restored, undefined);
-	await act(async () => f.side.leave());
-	assert.equal(stateOf(), null, "page cleanup also detaches the floating companion");
-	const frame = { x: 10, y: 30, width: 420, height: 240 };
-	await act(async () => assert.equal(await f.side.restoreFloating(blankIdentity, new AbortController().signal, frame), "restored"));
-	assert.deepEqual(stateOf(), { ...blankIdentity, messages: [], answering: false, streamText: "", mode: "popover", restored: true,
-		anchor: { kind: "composer" }, initialFrame: frame });
 	await act(async () => f.side.open({ sourceMessageId: "next", anchor: { kind: "composer" } }));
-	assert.equal(stateOf()?.threadId, "side_next"); assert.equal(stateOf()?.mode, "popover");
+	assert.equal(stateOf()?.threadId, "side_next");
+	assert.equal(stateOf()?.restored, undefined, "an explicit step switch is not a passive restore");
 });
 
 test("only a definitive fresh list and exact canonical segment can prune an unrestorable identity", async (t) => {
@@ -250,7 +243,7 @@ test("only a definitive fresh list and exact canonical segment can prune an unre
 	assert.equal(f.side.state, null);
 });
 
-test("tail-sliced history validates an older blank pin without adopting the full transcript", async (t) => {
+test("tail-sliced history validates an older blank tab without adopting the full transcript", async (t) => {
 	const f = await restoreFixture(t);
 	await f.setHistory([next], [next], true, true);
 	assert.equal(await f.restore(blankIdentity), "restored");
@@ -259,7 +252,7 @@ test("tail-sliced history validates an older blank pin without adopting the full
 	assert.deepEqual(f.requests.slice(1).map(request => request.url), ["/api/chats/chat_test/side-chats", "/api/chats/chat_test"]);
 	await act(async () => f.side.leave());
 	f.complete(async () => Response.json({ messages: [next], truncated: true }));
-	assert.equal(await f.restore(blankIdentity), "failed", "a partial validation read never prunes the saved pin");
+	assert.equal(await f.restore(blankIdentity), "failed", "a partial validation read never prunes the saved tab");
 	const delay = deferred<Response>();
 	f.complete(() => delay.promise);
 	let attempt!: Promise<SideThreadRestoreResult>;
@@ -271,10 +264,9 @@ test("tail-sliced history validates an older blank pin without adopting the full
 	await act(async () => delay.resolve(Response.json({ messages: recordMessages })));
 	assert.equal(await attempt, "expired");
 	assert.equal(f.side.state?.threadId, "side_next");
-	assert.equal(f.side.state?.mode, "popover");
 });
 
-test("aborted and superseded restorations cannot reopen a dock after learner actions or page departure", async (t) => {
+test("aborted and superseded restorations cannot reopen a tab after learner actions or page departure", async (t) => {
 	const f = await restoreFixture(t);
 	for (const invalidate of ["abort", "open", "close", "leave", "newer", "chat"] as const) {
 		await act(async () => f.side.close());
@@ -329,7 +321,7 @@ test("restore also wins if the ordinary mount read is already outstanding", asyn
 	assert.equal(f.side.state?.threadId, savedThread.id);
 });
 
-test("page cleanup detaches a successfully admitted dock even before React commits it", async (t) => {
+test("page cleanup detaches a successfully admitted tab even before React commits it", async (t) => {
 	const f = await restoreFixture(t);
 	const lateAttach = deferred<Response>();
 	f.list(() => listed([savedThread]));
