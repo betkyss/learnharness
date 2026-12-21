@@ -84,6 +84,7 @@ function install(s) {
 			return !!anchor && !!scroll?.contains(anchor) && anchor.classList.contains('lh-source-highlight') &&
 				anchor.textContent.includes(s.marker) && intersects(rect(anchor), rect(scroll));
 		}
+		case 'indexed': return !!q(`${s.transcript}[data-find-indexed=true]`);
 		case 'findHistory': {
 			const focused = shown(q(s.find)) && document.activeElement === q(s.findInput);
 			mark('focused', focused);
@@ -92,15 +93,17 @@ function install(s) {
 		case 'findResult': {
 			const all = CSS.highlights?.get('lh-session-find');
 			const active = CSS.highlights?.get('lh-session-find-active');
-			const count = all?.size ?? 0, first = q(s.findCount)?.textContent === `1/${spec.count}`;
-			const selected = first && count === spec.count && active?.size === 1 && q(s.findInput)?.value === spec.query;
+			const count = all?.size ?? 0, first = q(s.findCount)?.textContent === `${spec.at ?? 1}/${spec.count}`;
+			const virtual = !!q(`${s.transcript}[data-find-indexed=true] [data-transcript-gap]`);
+			const selected = first && (virtual ? count > 0 && count <= spec.count : count === spec.count) && active?.size === 1 && q(s.findInput)?.value === spec.query;
 			mark('count', selected);
 			if (!selected) return false;
 			const [range] = active;
-			const verified = range.toString().toLowerCase() === spec.query.toLowerCase();
+			const verified = all.has(range) && range.toString().toLowerCase() === spec.query.toLowerCase() &&
+				(!spec.passage || range.startContainer.parentElement.closest('[data-transcript-row-id]')?.textContent.includes(spec.passage));
 			const visible = verified && intersects(range.getBoundingClientRect(), rect(scroller()));
 			mark('activeVisible', visible);
-			return verified && (!spec.visible || visible) ? { matches: count, activeVisible: visible } : false;
+			return verified && (!spec.visible || visible) ? { matches: spec.count, mountedHighlights: count, virtual, activeVisible: visible } : false;
 		}
 		case 'findClosed': return !q(s.find) && !CSS.highlights?.has('lh-session-find') && !CSS.highlights?.has('lh-session-find-active');
 		case 'settings': {

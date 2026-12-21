@@ -60,7 +60,7 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext, SavedDispatchReturnsContext, savedDispatchReturns } from "@/components/jobs-context";
 import { DockInputSettings } from "./dock-input-controls";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { cacheChatTail, getCachedChatTail, type CachedChatTail } from "@/components/client-swr";
+import { canSpeculativelyPrefetch, cacheChatTail, getCachedChatTail, type CachedChatTail } from "@/components/client-swr";
 import {
 	isProviderKeyRefusal,
 	firstSourceTextParts,
@@ -97,6 +97,7 @@ import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal, type Pl
 import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
+import { captureSearchText, type FindHistory } from "./session-find-dom";
 import { SessionFind } from "@/components/session-find";
 import { useTranscriptWindow } from "./transcript-window";
 import { SessionMessageNavigation } from "@/components/session-navigation";
@@ -298,7 +299,7 @@ export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
 /** Cached and live tails share the same flow, jump anchors and rail geometry.
  * Only live rows have a page target or can dispatch actions. */
 function TranscriptRows({
-	chatId, canonicalMessages, nativeMessages, messages, rows, visibleStart, gap, phases, sessionStartPhase,
+	chatId, canonicalMessages, nativeMessages, messages, rows, visibleStart, gap, indexing, phases, sessionStartPhase,
 	busy, compacting, streaming, activeMarkdownPartId, pendingPluginId, hasPending, openPlan, onRetryMalformed,
 	sideEntries, mobileDockSource, renderSideAction, toggleSide, surfaceTarget, restoredDemos, reportDemoOpen,
 	transcriptPluginActions, tail = [],
@@ -310,6 +311,7 @@ function TranscriptRows({
 	rows: ReturnType<typeof useDemoTranscriptRows>["rows"];
 	visibleStart: number;
 	gap?: (index: number) => number | null;
+	indexing?: boolean;
 	phases: readonly Phase3[];
 	sessionStartPhase?: Phase3;
 	busy: boolean;
@@ -368,7 +370,7 @@ function TranscriptRows({
 				const jumpId = sourceTextJumpId(part, sourceTextParts);
 				const blank = !part.text?.trim();
 				return entry(
-					<div id={jumpId ? messageAnchorId(jumpId) : undefined} data-source-message-id={sourceId ?? undefined} className="lh-source-passage min-w-0 max-w-full" data-transcript-anchor={blank ? "" : undefined}
+					<div id={!indexing && jumpId ? messageAnchorId(jumpId) : undefined} data-source-message-id={sourceId ?? undefined} className="lh-source-passage min-w-0 max-w-full" data-transcript-anchor={blank ? "" : undefined}
 						data-transcript-entry-text={blank ? undefined : ""}>
 						{!blank && <MessageResponse streaming={streaming}>{part.text}</MessageResponse>}
 					</div>, blank ? "anchor" : "prose", blank ? undefined : "message",
@@ -468,7 +470,7 @@ function TranscriptRows({
 				// control and Teaching cut keep their native segment positions.
 				const segment = side?.get(pi);
 				if (segment || teach === pi) flushThinking();
-				if (sourceId && !sourceTextParts.has(sourceId)) add({ key: `anchor:${sourceStepKey}`, kind: "anchor", node: <span id={messageAnchorId(sourceId)} data-transcript-anchor="" /> });
+				if (!indexing && sourceId && !sourceTextParts.has(sourceId)) add({ key: `anchor:${sourceStepKey}`, kind: "anchor", node: <span id={messageAnchorId(sourceId)} data-transcript-anchor="" /> });
 				if (segment) attachSide(segment);
 				if (teach === pi) add(teachingCut(part));
 				continue;
@@ -571,6 +573,43 @@ function TranscriptRows({
 		return { ...group, wrap: (nodes: ReactNode) => <div data-transcript-row-id={message.id} className="lh-transcript-flow flex flex-col">{nodes}</div> };
 	});
 	return renderTranscriptFlow([...groups, { key: "session-tail:", entries: tail }], transcriptPluginActions);
+}
+
+/** Capture the actual displayed prose, tables and settled cards in small
+ * batches. Probes are inert, outside the log and never own navigation ids.
+ * Do not mount demos, embedded media, plugin controls or live tools here. */
+function SearchPreparation({ chatId, messages, nativeMessages, phases, sideEntries, paused, done }: Pick<ComponentProps<typeof TranscriptRows>,
+	"chatId" | "messages" | "nativeMessages" | "phases" | "sideEntries"> & { paused: boolean; done: (index: FindHistory) => void }) {
+	const probe = useRef<HTMLDivElement>(null);
+	const [offset, setOffset] = useState(-1);
+	const index = useMemo(() => new Map<string, string[]>(), [messages]);
+	const source = useRef(messages);
+	const batch = 3;
+	useEffect(() => {
+		if (paused) return;
+		if (source.current !== messages) {
+			source.current = messages;
+			setOffset(-1);
+		} else if (offset >= 0) {
+			const rows = probe.current?.querySelectorAll<HTMLElement>("[data-transcript-row-id]");
+			if (!rows?.length) return;
+			for (const row of rows) index.set(row.dataset.transcriptRowId!, captureSearchText(row));
+			if (offset + batch >= messages.length) {
+				if (index.size === messages.length && messages.every(m => index.has(m.id))) done(index);
+				return;
+			}
+		}
+		const id = window.requestIdleCallback(() => setOffset(previous => previous < 0 ? 0 : previous + batch), { timeout: 100 });
+		return () => window.cancelIdleCallback(id);
+	}, [offset, messages, done, index, paused]);
+	if (offset < 0 || paused) return null;
+	return <div inert aria-hidden="true" data-session-find-exclude="" className="pointer-events-none absolute inset-x-0 top-0 h-0 overflow-hidden opacity-0" style={{ contain: "strict" }}>
+		<div ref={probe} className={`${COLUMN} lh-transcript-flow flex flex-col`}>
+			<TranscriptRows indexing chatId={chatId} messages={messages} nativeMessages={nativeMessages} canonicalMessages={nativeMessages}
+				rows={messages.slice(offset, offset + batch).map((message, i) => ({ message, index: offset + i }))}
+				visibleStart={0} phases={phases} sideEntries={sideEntries} busy={false} openPlan={() => {}} onRetryMalformed={() => {}} renderSideAction={() => null} />
+		</div>
+	</div>;
 }
 
 /** Paint the same read-only rows while the new route checks the live turn and session gates. */
@@ -795,7 +834,28 @@ export function Chat({
 	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
 	const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_MESSAGES);
 	const [finding, setFinding] = useState(false);
-	const history = useTranscriptWindow(messages, transcriptElement, !finding && visibleCount === Infinity && !hasEarlierMessages);
+	const [prepared, setPrepared] = useState<{ messages: readonly LhViewMessage[]; index: FindHistory } | null>(null);
+	const findIndex = prepared?.messages === messages ? prepared.index : undefined;
+	useEffect(() => {
+		if (prepared && prepared.messages !== messages) setPrepared(null);
+	}, [prepared, messages]);
+	const publishIndex = useCallback((index: FindHistory) => setPrepared({ messages, index }), [messages]);
+	const indexable = useMemo(() => messages.length > 18 && messages.every(m => !isSubagentSteer(m) && m.parts.every(p =>
+		!p.pluginQuestion && !p.pluginProblem && (p.type === "step-start" || p.type === "reasoning" ||
+		(p.type === "text" && !/!\[|<img|```(?:mermaid|svg)/i.test(p.text ?? "")) ||
+		["tool-quiz", "tool-probe", "tool-explain", "tool-recall", "tool-ask_user_question", "tool-read", "tool-grep", "tool-plan_init"].includes(p.type)))), [messages]);
+	const [liveSearch, setUseLiveSearch] = useState(false);
+	const preparing = !liveSearch && indexable && !findIndex && !hasEarlierMessages && typeof window !== "undefined" &&
+		typeof window.requestIdleCallback === "function" && document.documentElement.classList.contains("lh-electron") &&
+		!loadingEarlier && status === "ready" && totalMessageCount <= 2500;
+	useEffect(() => {
+		if (!finding || !preparing) return;
+		// Never strand a query if idle callbacks are suspended or the
+		// transcript cannot be indexed without interactive content.
+		const timer = window.setTimeout(() => setUseLiveSearch(true), 1500);
+		return () => window.clearTimeout(timer);
+	}, [finding, preparing]);
+	const history = useTranscriptWindow(messages, transcriptElement, (!finding || !!findIndex || preparing) && visibleCount === Infinity && !hasEarlierMessages);
 	const seek = history.seek;
 	const hasEarlierMessagesRef = useRef(hasEarlierMessages);
 	hasEarlierMessagesRef.current = hasEarlierMessages;
@@ -2254,6 +2314,42 @@ export function Chat({
 		setFullHistoryPending(false);
 		if (hasEarlierMessages) void loadAllMessages();
 	}, [fullHistoryPending, hasEarlierMessages, busy, loadingEarlier, loadAllMessages]);
+	// Prepare only the current, idle Electron lesson. Never persist search
+	// text in SWR, browser storage or a separate on-disk lesson file.
+	const warmed = useRef(false);
+	const [quiet, setQuiet] = useState(false);
+	useEffect(() => {
+		if (!chatReady || mobileViewport || !document.documentElement.classList.contains("lh-electron")) return;
+		// Idle callbacks alone also run between rapid zoom commands. Let the
+		// interaction finish before spending frame time measuring history.
+		let timer: number;
+		const defer = () => {
+			setQuiet(false);
+			window.clearTimeout(timer);
+			timer = window.setTimeout(() => setQuiet(!document.hidden), 550);
+		};
+		const events = ["resize", "keydown", "pointerdown", "wheel", "visibilitychange"];
+		for (const name of events) window.addEventListener(name, defer, { passive: true, capture: true });
+		defer();
+		return () => {
+			window.clearTimeout(timer);
+			for (const name of events) window.removeEventListener(name, defer, true);
+		};
+	}, [chatReady, mobileViewport]);
+	const idleLesson = chatReady && !busy && !loadingEarlier && !compacting && !finding && !mobileViewport &&
+		typeof window !== "undefined" && typeof window.requestIdleCallback === "function" && document.documentElement.classList.contains("lh-electron") &&
+		canSpeculativelyPrefetch() && totalMessageCount <= 2500;
+	useEffect(() => {
+		if (!idleLesson || totalMessageCount < 60 || !hasEarlierMessages || warmed.current || fullHistoryPending || visibleCount !== INITIAL_VISIBLE_MESSAGES) return;
+		const task = window.requestIdleCallback(() => {
+			if (document.hidden || !transcriptElement || !isPinnedToBottom(transcriptElement)) return;
+			warmed.current = true;
+			// Preserve the exact initial tail after the full snapshot arrives.
+			setVisibleCount(Math.min(messages.length, INITIAL_VISIBLE_MESSAGES));
+			void loadAllMessages();
+		});
+		return () => window.cancelIdleCallback(task);
+	}, [idleLesson, totalMessageCount, hasEarlierMessages, fullHistoryPending, visibleCount, transcriptElement, messages.length, loadAllMessages]);
 	const historyVisible = !hasEarlierMessages && visibleStart === 0;
 	const planTeachingSteps = useMemo(() => {
 		if (!planOpen || (hasEarlierMessages && !serverPlanSteps)) return null;
@@ -2940,7 +3036,9 @@ export function Chat({
 							captureContext={captureActionContext} refreshRef={refreshPluginActions} />} />
 				</TopBar>
 
-				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={() => { setFinding(true); showAllMessages(); }} onClose={() => { history.savePosition(); setFinding(false); }} />
+				{preparing && (idleLesson || finding) && <SearchPreparation paused={planOpen || (!quiet && !finding)}
+					chatId={chatId} messages={messages} nativeMessages={nativeMessages} phases={phases} sideEntries={sideEntries} done={publishIndex} />}
+				<SessionFind pending={preparing || (hasEarlierMessages && (loadingEarlier || fullHistoryPending))} history={findIndex} seek={seek} scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={() => { setFinding(true); showAllMessages(); }} onClose={() => { history.savePosition(); setFinding(false); setUseLiveSearch(false); }} />
 				<div
 					ref={sessionFindScopeRef}
 					data-page-main-body=""
@@ -2967,7 +3065,7 @@ export function Chat({
 						onRestoringChange={setOrientationResizing}
 					/>
 					<ConversationContent className="min-h-full gap-0 p-0" style={dockExitFloor ? { minHeight: `max(100%, ${dockExitFloor}px)` } : undefined}>
-						<div ref={transcriptColumnRef} data-session-find-root="" data-full-history={visibleCount === Infinity || undefined} className={`${COLUMN} lh-transcript-flow flex ${dockExitFloor ? "flex-none" : "flex-1"} flex-col pt-4`}>
+						<div ref={transcriptColumnRef} data-session-find-root="" data-find-indexed={findIndex ? "true" : undefined} data-full-history={visibleCount === Infinity || undefined} className={`${COLUMN} lh-transcript-flow flex ${dockExitFloor ? "flex-none" : "flex-1"} flex-col pt-4`}>
 							{showEarlierControl && (
 								<div className="flex justify-center py-1">
 									<button

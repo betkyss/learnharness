@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
 import ChatLoading from "../app/chat/[id]/loading.tsx";
 import { isRouteContentReadyForReveal } from "../components/chat-open-transition.ts";
-import { cacheChatTail, getSwrData, retainImageSnapshot, setSwrData, SWR_KEYS } from "../components/client-swr.ts";
+import { cacheChatTail, getCachedChatTail, prefetchChatTail, getSwrData, retainImageSnapshot, setSwrData, SWR_KEYS } from "../components/client-swr.ts";
 import { SessionPending } from "../components/session-pending.tsx";
 import { SidebarChatPreviewIdContext } from "../components/sidebar.tsx";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
@@ -126,4 +126,20 @@ test("displayed session images survive the route handoff while idle snapshots ar
 	settle.forEach(release => release());
 	t.mock.timers.tick(10_000);
 	assert.equal(keys.filter(key => getSwrData(key)).length, 4, "idle image memory is bounded again");
+});
+
+test("a speculative tail response cannot replace the snapshot from the live route", async (t) => {
+	const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+	t.after(() => Object.defineProperty(globalThis, "navigator", oldNavigator));
+	let respond!: (response: Response) => void;
+	const fetch = t.mock.method(globalThis, "fetch", () => new Promise<Response>(resolve => { respond = resolve; }));
+	prefetchChatTail("prefetch-race");
+	await Promise.resolve();
+	assert.equal(fetch.mock.callCount(), 1);
+	const live = { id: "prefetch-race", title: "Live", messages: [], turnInFlight: true };
+	cacheChatTail(live.id, live);
+	respond(Response.json({ title: "Speculative", messages: [], turnInFlight: false }));
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.equal(getCachedChatTail(live.id), live);
 });

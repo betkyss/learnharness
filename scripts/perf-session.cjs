@@ -11,7 +11,7 @@ const { createInterface } = require('node:readline');
 const { parseArgs } = require('node:util');
 
 const ROOT = path.resolve(__dirname, '..');
-const GROUPS = ['plan', 'plan-short', 'plan-mid', 'search', 'zoom', 'entry', 'settings', 'settings-after-plan',
+const GROUPS = ['plan', 'plan-short', 'plan-mid', 'search', 'search-warm', 'zoom', 'entry', 'settings', 'settings-after-plan',
 	'themes', 'panel', 'panel-after-plan', 'sidebar', 'sidebar-search'];
 const PREFIX = 'LH_PERF ';
 const USAGE = `Usage: node scripts/perf-session.cjs [--url http://127.0.0.1:3193] [--repetitions 1]

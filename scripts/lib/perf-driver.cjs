@@ -218,11 +218,14 @@ class Driver {
 			return this.measure(name, type('findResult', { query, count, visible: true }), () => this.wc.insertText(query), context);
 		} catch (error) { return this.record(name, { ok: false, error: reason(error) }, context); }
 	}
-	async search() {
+	async search(warm = false) {
 		await this.load(LONG);
+		if (warm) await this.wait('check', [type('indexed')], 'index not ready', 6500);
 		if (!await this.findOpen()) return;
 		await this.query('find.unique.first_match', S.marker, 1, false);
 		await this.query('find.common.first_match', 'поручение', 1112, true);
+		await this.measure('find.wrap.last', type('findResult', { query: 'поручение', count: 1112, at: 1112, passage: 'Шаг 139', visible: true }), () => this.key('Enter', ['shift']));
+		await this.measure('find.wrap.first', type('findResult', { query: 'поручение', count: 1112, at: 1, passage: S.marker, visible: true }), () => this.key('Enter'));
 		await this.click('find.close.x', S.findClose, type('findClosed'));
 	}
 	async sidebarReady() {
@@ -447,7 +450,7 @@ function worker(config, root, prefix) {
 				const driver = new Driver(win, Menu, config, emit);
 				const scenarios = {
 					plan: () => driver.plan(), 'plan-short': () => driver.plan(SHORT), 'plan-mid': () => driver.plan(MID),
-					search: () => driver.search(), zoom: () => driver.zoom(), entry: () => driver.entry(),
+					search: () => driver.search(), 'search-warm': () => driver.search(true), zoom: () => driver.zoom(), entry: () => driver.entry(),
 					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, true),
 					themes: () => driver.settings(true), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel(true),
 					sidebar: () => driver.sidebar(), 'sidebar-search': () => driver.sidebarSearch(),

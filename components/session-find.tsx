@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { kbdEventForAction, stepSessionMatch } from "@/src/core";
 import {
-	sameSessionRange, indexSessionDisplay, sessionRangeIdentity, type SessionRangeIdentity,
+	sameSessionRange, indexSessionDisplay, sessionRangeIdentity, type SessionRangeIdentity, type FindHistory, type FindHit,
 } from "@/components/session-find-dom";
 import { scrollSessionTarget, type SessionScrollContext } from "@/components/session-navigation";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -35,15 +35,16 @@ export function clearSessionFindHighlights(): void {
 	CSS.highlights?.delete(SESSION_FIND_ACTIVE_HIGHLIGHT);
 }
 
-function publishHighlights(ranges: readonly Range[], index: number): void {
+function publishHighlights(ranges: readonly FindHit[], index: number): void {
 	if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined") return;
 	// Avoid a huge argument spread when a short query matches many times.
 	const all = new Highlight();
-	for (const range of ranges) all.add(range);
+	for (const range of ranges) if (typeof range !== "string") all.add(range);
 	CSS.highlights.set(SESSION_FIND_HIGHLIGHT, all);
 	const active = new Highlight();
 	active.priority = 1;
-	if (ranges[index]) active.add(ranges[index]!);
+	const selected = ranges[index];
+	if (selected && typeof selected !== "string") active.add(selected);
 	CSS.highlights.set(SESSION_FIND_ACTIVE_HIGHLIGHT, active);
 }
 
@@ -57,11 +58,14 @@ export function sessionFindHasForegroundLayer(doc: Document, scope?: HTMLElement
 /** Mounted for the lifetime of ONE Chat (which is keyed by chatId). Closing
  * keeps the query/reading position; changing sessions resets all local state.
  * The bar lives outside scopeRef, so it never finds its own query or count. */
-export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose }: {
+export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, history, seek, pending }: {
 	scopeRef: RefObject<HTMLDivElement | null>;
 	scrollContextRef: RefObject<SessionScrollContext | null>;
 	onOpen?: () => void;
 	onClose?: () => void;
+	history?: FindHistory;
+	pending?: boolean;
+	seek?: (id: string) => void;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const [open, setOpen] = useState(false);
@@ -74,7 +78,22 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose }: {
 	onOpenRef.current = onOpen;
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	const previousFocus = useRef<HTMLElement | null>(null);
-	const rangesRef = useRef<Range[]>([]);
+	const rangesRef = useRef<FindHit[]>([]);
+	const pendingScroll = useRef(false);
+	const select = useCallback((ranges: FindHit[], index: number, reveal: boolean) => {
+		const hit = ranges[index];
+		rangesRef.current = ranges;
+		indexRef.current = index;
+		identityRef.current = hit && typeof hit !== "string" ? sessionRangeIdentity(hit) : null;
+		setResult(old => old.index === index && old.count === ranges.length ? old : { index, count: ranges.length });
+		publishHighlights(ranges, index);
+		if (!reveal) return;
+		pendingScroll.current = typeof hit === "string";
+		if (typeof hit === "string") {
+			scrollContextRef.current?.stopScroll();
+			seek?.(hit);
+		} else if (hit && scopeRef.current) scrollSessionTarget(hit, scopeRef.current, scrollContextRef.current, { revealMathX: true });
+	}, [scopeRef, scrollContextRef, seek]);
 	const indexRef = useRef(-1);
 	const identityRef = useRef<SessionRangeIdentity | null>(null);
 	const refreshRef = useRef<((query: string) => void) | null>(null);
@@ -82,6 +101,7 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose }: {
 
 	const close = useCallback(() => {
 		clearSessionFindHighlights();
+		pendingScroll.current = false;
 		onCloseRef.current?.();
 		setOpen(false);
 		if (isInteractionScopeEligible(previousFocus.current, controller)) previousFocus.current!.focus({ preventScroll: true });
@@ -116,23 +136,18 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose }: {
 	}, [open, close, controller, scopeRef]);
 
 	useEffect(() => {
-		if (!open || !scopeRef.current) return;
+		if (!open || !scopeRef.current || pending) return;
 		const scope = scopeRef.current;
 		let frame: number | null = null;
 		let search: ReturnType<typeof indexSessionDisplay> | null = null;
 		const refresh = (query: string) => {
 			const selectFirst = lastQueryRef.current !== query;
 			lastQueryRef.current = query;
-			const ranges = query ? (search ??= indexSessionDisplay(scope))(query) : [];
-			let index = selectFirst ? 0 : ranges.findIndex((range) => sameSessionRange(range, identityRef.current));
+			const ranges = query ? (search ??= indexSessionDisplay(scope, history))(query) : [];
+			let index = selectFirst ? 0 : ranges.findIndex((range) => typeof range !== "string" && sameSessionRange(range, identityRef.current));
 			if (index < 0) index = Math.max(0, Math.min(indexRef.current, ranges.length - 1));
 			if (!ranges.length) index = -1;
-			rangesRef.current = ranges;
-			indexRef.current = index;
-			identityRef.current = ranges[index] ? sessionRangeIdentity(ranges[index]!) : null;
-			setResult((old) => old.index === index && old.count === ranges.length ? old : { index, count: ranges.length });
-			publishHighlights(ranges, index);
-			if (selectFirst && ranges[index]) scrollSessionTarget(ranges[index]!, scope, scrollContextRef.current, { revealMathX: true });
+			select(ranges, index, selectFirst || pendingScroll.current);
 		};
 		// New queries start at the session's first match. Reopening the retained
 		// query or receiving streamed content only refreshes; neither yanks scroll.
@@ -154,23 +169,20 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose }: {
 			if (frame !== null) window.cancelAnimationFrame(frame);
 			clearSessionFindHighlights();
 		};
-	}, [open, scopeRef, scrollContextRef]);
+	}, [open, scopeRef, scrollContextRef, history, select, pending]);
 
 	useEffect(() => {
 		if (open) refreshRef.current?.(query);
-	}, [open, query]);
+	}, [open, query, history, pending]);
 
 	// Also clear on a session switch when Find was already closed.
 	useEffect(() => clearSessionFindHighlights, []);
 
 	const step = (direction: 1 | -1) => {
+		if (pending) return;
 		const ranges = rangesRef.current;
 		const index = stepSessionMatch(indexRef.current, ranges.length, direction);
-		indexRef.current = index;
-		identityRef.current = ranges[index] ? sessionRangeIdentity(ranges[index]!) : null;
-		setResult({ index, count: ranges.length });
-		publishHighlights(ranges, index);
-		if (ranges[index] && scopeRef.current) scrollSessionTarget(ranges[index]!, scopeRef.current, scrollContextRef.current, { revealMathX: true });
+		select(ranges, index, true);
 	};
 
 	if (!open) return null;
@@ -207,14 +219,14 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose }: {
 				className="lh-input min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
 			/>
 			<output aria-live="polite" data-testid="session-find-count" className="shrink-0 text-xs tabular-nums text-muted-foreground">
-				{query ? `${result.index + 1}/${result.count}` : ""}
+				{query ? pending ? "Searching…" : `${result.index + 1}/${result.count}` : ""}
 			</output>
 			<button type="button" aria-label="Previous match" title="Previous match (Shift+Enter)" className={buttonClass}
-				disabled={!result.count} onMouseDown={(event) => event.preventDefault()} onClick={() => step(-1)}>
+				disabled={pending || !result.count} onMouseDown={(event) => event.preventDefault()} onClick={() => step(-1)}>
 				<ChevronUpIcon className="size-4" aria-hidden />
 			</button>
 			<button type="button" aria-label="Next match" title="Next match (Enter)" className={buttonClass}
-				disabled={!result.count} onMouseDown={(event) => event.preventDefault()} onClick={() => step(1)}>
+				disabled={pending || !result.count} onMouseDown={(event) => event.preventDefault()} onClick={() => step(1)}>
 				<ChevronDownIcon className="size-4" aria-hidden />
 			</button>
 			<button type="button" aria-label="Close Find" title="Close Find (Esc)" className={buttonClass} onClick={close}>

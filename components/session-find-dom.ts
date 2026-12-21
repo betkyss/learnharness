@@ -15,7 +15,14 @@ interface DisplaySpan {
 	start: number; node: Text; offset: number;
 	spaceEnd?: { node: Text; offset: number };
 }
-interface DisplayRun { text: string; spans: DisplaySpan[] }
+interface DisplayRun { text: string; spans: DisplaySpan[]; gap?: string }
+export type FindHistory = ReadonlyMap<string, readonly string[]>;
+export type FindHit = Range | string; // row id for a currently unmounted hit
+
+/** Never retain DOM nodes in the lesson index. */
+export function captureSearchText(row: HTMLElement): string[] {
+	return displayRuns(row).map(run => run.text);
+}
 
 const BLOCK_DISPLAYS = new Set(["block", "flex", "grid", "list-item", "table", "table-row", "table-cell", "table-caption", "flow-root"]);
 
@@ -42,7 +49,7 @@ function displayedRoot(root: Element): boolean {
 /** Preserve a source-point map while collapsing ordinary HTML whitespace.
  * This lets a phrase span inline markup, without concatenating separate cards
  * or paragraphs. Preformatted code/user text keeps its literal whitespace. */
-function displayRuns(root: Element): DisplayRun[] {
+function displayRuns(root: Element, history?: FindHistory): DisplayRun[] {
 	const runs: DisplayRun[] = [];
 	let text = "";
 	let spans: DisplaySpan[] = [];
@@ -84,6 +91,12 @@ function displayRuns(root: Element): DisplayRun[] {
 	const visit = (element: Element) => {
 		const style = styleOf(element);
 		if (hidden(element, style)) return;
+		const gap = history && element.getAttribute("data-transcript-gap");
+		if (gap) {
+			flush();
+			for (const text of history.get(gap) ?? []) runs.push({ text, spans: [], gap });
+			return;
+		}
 		if (element.tagName === "BR") { flush(); return; }
 		const block = !!style && BLOCK_DISPLAYS.has(style.display);
 		// Without a CSS OM (test DOMs), the HTML defaults stand: only pre-family
@@ -131,7 +144,7 @@ class StaticRangeLike {
 	}
 }
 
-export function indexSessionDisplay(scope: HTMLElement) {
+export function indexSessionDisplay(scope: HTMLElement, history?: FindHistory) {
 	const roots = [
 		...(scope.matches("[data-session-find-root]") ? [scope] : []),
 		...scope.querySelectorAll<HTMLElement>("[data-session-find-root]"),
@@ -142,18 +155,19 @@ export function indexSessionDisplay(scope: HTMLElement) {
 		// A nested marker must not double-count its text.
 		const ancestor = root.parentElement?.closest("[data-session-find-root]");
 		if ((ancestor && marked.has(ancestor)) || !displayedRoot(root)) continue;
-		for (const run of displayRuns(root)) runs.push(run);
+		for (const run of displayRuns(root, history)) runs.push(run);
 	}
-	return (query: string): Range[] => {
-		const ranges: Range[] = [];
+	return (query: string): FindHit[] => {
+		const ranges: FindHit[] = [];
 		if (!query) return ranges;
-		for (const { text, spans } of runs) {
+		for (const { text, spans, gap } of runs) {
 			let cursor = 0;
 			const spanAt = (offset: number) => {
 				while (cursor + 1 < spans.length && spans[cursor + 1]!.start <= offset) cursor++;
 				return spans[cursor]!;
 			};
 			for (const match of findSessionTextMatches(text, query)) {
+				if (gap) { ranges.push(gap); continue; }
 				const start = spanAt(match.start);
 				const end = spanAt(match.end - 1);
 				const native = scope.ownerDocument.createRange?.();
@@ -169,7 +183,7 @@ export function indexSessionDisplay(scope: HTMLElement) {
 }
 
 export function sessionFindRanges(scope: HTMLElement, query: string): Range[] {
-	return query ? indexSessionDisplay(scope)(query) : [];
+	return query ? indexSessionDisplay(scope)(query).filter(hit => typeof hit !== "string") : [];
 }
 
 /** Frozen boundary identity, rather than a mutable live Range, survives text
