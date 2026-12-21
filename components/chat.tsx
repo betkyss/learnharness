@@ -146,7 +146,7 @@ import {
 	projectView,
 	sliceChatTailForClient,
 	activeProblemOf,
-	pendingQuestionOf,
+	pendingQuizRepair, pendingQuestionOf,
 	malformedQuestionsOf,
 	dismissedAnswer,
 	endsInFailedTurn,
@@ -2772,6 +2772,14 @@ export function Chat({
 		const waiting = status === "submitted" && last?.role === "toolResult" && last.toolName === "quiz";
 		transcriptTail.push({ key: "compacting", kind: "work", provisional: true, node: <TranscriptWorkingNote label={waiting ? "Answer pending — compacting context" : "Compacting context"} /> });
 	} else if (status === "submitted" || turnInFlight) transcriptTail.push({ key: "working", kind: "work", provisional: true, node: <PendingTurnIndicator evaluating={evaluating} /> });
+	const quizRepair = !busy && !pending && !pluginOwnsDock && pendingQuizRepair(nativeMessages);
+	if (quizRepair) transcriptTail.push({ key: `quiz-repair-${quizRepair.id}`, kind: "block", node: (
+		<div data-testid="quiz-repair" role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+			<span>The quiz couldn’t be created. Your explanation is saved.</span>
+			<Button type="button" size="sm" variant="outline" disabled={compacting || reconciliation !== "ready" || submissionRunner.occupied}
+				onClick={() => void send({ type: "retry-quiz", messageId: quizRepair.id })}>Retry quiz</Button>
+		</div>
+	) });
 	if (openingError) transcriptTail.push({ key: "opening-error", kind: "block", node: <p role="alert" className="text-sm text-destructive">{openingError}</p> });
 	if (error) transcriptTail.push({ key: "error", kind: "block", node: (
 		<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">

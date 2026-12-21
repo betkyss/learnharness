@@ -264,6 +264,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 					if (!streamingMessage && block.thinking.trim().length === 0) continue;
 					reasoning.push(sourced({ type: "reasoning", id: `${m.id}-r${reasoningN++}`, text: block.thinking, state: "done" }, m, sourceIndex, contentIndex));
 				} else if (block.type === "toolCall") {
+					if (block.name === "finish_without_quiz") continue; // Internal step disposition, not a visible operation.
 					const annotation = readPluginQuestionMessageAnnotation(m, contentIndex);
 					if (annotation.status !== "absent") {
 						// Source position, not reasoning-partitioned/grouped view index.
