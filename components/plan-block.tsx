@@ -23,10 +23,7 @@ import { Hint } from "@/components/ui/hint";
 import { useAppearance } from "@/components/settings/appearance";
 import { InteractionLayerOwner } from "./interaction-layers";
 import { PageSurfaceFrame, usePageSurfaceLayer } from "./page-surface-frame";
-import { attachNativeToolTab } from "./native-tool-tab";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
-import { NATIVE_PLAN_IDENTITY } from "./session-plan-opening";
-import { isMobileSheetViewport } from "./use-narrow-viewport";
 
 /**
  * PLAN BLOCKS — the plan lives in the chat (wave 4): persisted
@@ -37,8 +34,7 @@ import { isMobileSheetViewport } from "./use-narrow-viewport";
  *   scales to the full column width (viewBox = layout extent + GRAPH_PAD,
  *   so strokes/glow never clip), natural height, labels capped at the
  *   chat's reading size (textCap: fills the column, never oversizes text).
- * - Clicking opens the full plan in a desktop tab or, when there is no
- *   dock, a session-scoped cover below the drag bar. This is the LIVE
+ * - Clicking opens the full plan over the chat below the drag bar. This is the LIVE
  *   plan: the latest tree from the transcript with statuses
  *   derived at click time (contracts/plan.ts derivePlanStatuses). Blocks
  *   are frozen snapshots rendered exactly as carried (never re-derived);
@@ -606,49 +602,26 @@ interface PlanPopupProps {
 	tree?: PlanTree | null;
 	baseStatuses?: SerializedPlanStatuses | null;
 	nodeLink?: (id: string) => { href: string; label: string } | undefined;
-	onFollowNode?: (href: string, docked: boolean) => void;
+	onFollowNode?: (href: string) => void;
 	onClose: () => void;
 }
 
-/** Choose the presentation before mounting the live diagram. Desktop
- * opens and restores directly into a tab; the cover is a fallback. */
-export function SessionPlanPopup({ pageTarget, onDockChange, restored = false, ...props }: PlanPopupProps & {
-	pageTarget: PluginSurfaceTarget;
-	restored?: boolean;
-	onDockChange(docked: boolean): void;
-}) {
-	const { onClose } = props;
-	const [mount, setMount] = useState<{ pageTarget: PluginSurfaceTarget; target: HTMLElement; docked: boolean }>();
+/** Render above this session, without mounting or changing any panel tab. */
+export function SessionPlanPopup({ pageTarget, ...props }: PlanPopupProps & { pageTarget: PluginSurfaceTarget }) {
+	const [mount, setMount] = useState<HTMLElement | null>(null);
 	useLayoutEffect(() => {
 		const boundary = findSurfaceBoundary(pageTarget);
-		const original = boundary?.stack?.querySelector<HTMLElement>("[data-session-surface-mounts]");
-		if (!boundary || !original?.isConnected) return;
-		const doc = original.ownerDocument;
-		const opener = doc.activeElement;
-		const win = doc.defaultView;
-		const intent = restored ? boundary.rightPanel?.getLayout().entries.find(entry => entry.id[0] === NATIVE_PLAN_IDENTITY[0]) : { id: NATIVE_PLAN_IDENTITY };
-		const tab = win && !isMobileSheetViewport(win) ? attachNativeToolTab(boundary, {
-			title: "Plan", opener: !restored && opener instanceof HTMLElement ? opener : null, close: onClose, intent, restored,
-		}) : undefined;
-		if (restored && !tab) return;
-		const target = tab?.target ?? doc.createElement("div");
-		if (!tab) {
-			target.style.display = "contents";
-			original.append(target);
-		}
-		const docked = !!tab;
-		const retire = () => { if (tab) tab.dispose(); else target.remove(); };
+		const host = boundary?.stack?.querySelector<HTMLElement>("[data-session-surface-mounts]");
+		if (!boundary || !host?.isConnected) return;
+		const retire = () => setMount(null);
 		boundary.signal.addEventListener("abort", retire, { once: true });
-		setMount({ pageTarget, target, docked });
-		return () => { boundary.signal.removeEventListener("abort", retire); retire(); };
-	}, [pageTarget, onClose, restored]);
-	return mount?.pageTarget === pageTarget ? createPortal(<PlanPopup {...props} docked={mount.docked} onDockChange={onDockChange} />, mount.target) : null;
+		setMount(host);
+		return () => boundary.signal.removeEventListener("abort", retire);
+	}, [pageTarget]);
+	return mount ? createPortal(<PlanPopup {...props} />, mount) : null;
 }
 
-export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose, nodeLink, onFollowNode, docked = false, onDockChange }: PlanPopupProps & {
-	docked?: boolean;
-	onDockChange?(docked: boolean): void;
-}) {
+export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose, nodeLink, onFollowNode }: PlanPopupProps) {
 	const tree = useMemo(() => providedTree === undefined ? latestTree(messages) : providedTree, [messages, providedTree]);
 	const statuses = useMemo(
 		() => (tree ? mergePlanStatuses(tree, baseStatuses, derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1])) : null),
@@ -658,11 +631,10 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 
 	const rootRef = useRef<HTMLDivElement>(null);
 	const layer = usePageSurfaceLayer({
-		enabled: !docked, rootRef,
+		enabled: true, rootRef,
 		onClose: () => { onClose(); return "closed"; },
 	});
 
-	useLayoutEffect(() => { onDockChange?.(docked); }, [docked, onDockChange]);
 
 	// ── pan/zoom viewport (harvested semantics: fit floor = the default) ──
 	// The full canvas owns pan and fit. The close and zoom overlays don't
@@ -708,7 +680,7 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 		laidOutSize.current = size;
 		if (userAdjustedRef.current) {
 			// Keep the same point under the viewport center. Retaining absolute
-			// translation could put an enlarged cover graph entirely off a tab.
+			// translation could move the enlarged graph outside a smaller viewport.
 			const dx = (size.w - previous.w) / 2, dy = (size.h - previous.h) / 2;
 			if (dx || dy) setView(view => ({ ...view, x: view.x + dx, y: view.y + dy }));
 			return;
@@ -795,7 +767,7 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 		}
 		if (!onFollowNode || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
 		e.preventDefault();
-		onFollowNode(href, docked);
+		onFollowNode(href);
 	};
 	const stepZoom = (factor: number) => {
 		userAdjustedRef.current = true;
@@ -810,8 +782,8 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
 
 	return (
-		<InteractionLayerOwner.Provider value={docked ? null : layer.id}>
-		<PageSurfaceFrame ref={rootRef} data-testid="plan-popup" data-sidebar-swipe-ignore="" zIndex={layer.zIndex} docked={docked}
+		<InteractionLayerOwner.Provider value={layer.id}>
+		<PageSurfaceFrame ref={rootRef} data-testid="plan-popup" data-sidebar-swipe-ignore="" zIndex={layer.zIndex}
 			role="region" aria-label="The full plan"
 			cornerClose={{ onClose, testId: "plan-popup-close", wrap: button => <Hint label="Close" binding="escape" side="left">{button}</Hint> }}>
 			<div
