@@ -58,6 +58,12 @@ rl.on('line', async line => {
   }
   if((resumed && !graded) || params.prompt.at(-1)?.text?.startsWith('[Tool result for coding_question]')) {
    send({jsonrpc:'2.0',method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Native reaction to the learner'}}}});
+   // This reaction only clarifies a grade; end the step explicitly after
+   // the plan so this fixture continues to require exactly one dispatch.
+   if(params.prompt.at(-1)?.text?.startsWith('[Tool result for coding_question]')) {
+    const exception=await tool('finish_without_quiz',{reason:'clarification'});
+    return reply({stopReason:exception?.isError?'refusal':'cancelled',usage:{inputTokens:7,outputTokens:3,totalTokens:10}});
+   }
    return reply({stopReason:'end_turn',usage:{inputTokens:7,outputTokens:3,totalTokens:10}});
   }
   if(graded){

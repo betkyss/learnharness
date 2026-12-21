@@ -33,6 +33,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import type { LhMessage } from "./native-messages.ts";
 import {
+	pendingQuizRepair,
 	activeProblemOf,
 	activeProblemOccurrenceOf,
 	concludedByDismissalPair,
@@ -65,6 +66,7 @@ export type ChatInput =
 	| { type: "continue" }
 	/** The failed-turn retry (issue #110): the banner's Retry button. */
 	| { type: "retry" }
+	| { type: "retry-quiz"; messageId: string }
 	/** Explicit replacement of the current malformed question batch. */
 	| { type: "retry-question"; messageId: string; contentIndex: number; toolCallId: string }
 	/** The practice dock's two buttons (owner, 2026-10-04): the learner's
@@ -263,6 +265,9 @@ export function parseChatInput(input: unknown): ChatInput {
 			return { type: "continue" };
 		case "retry":
 			return { type: "retry" };
+		case "retry-quiz":
+			if (typeof i.messageId !== "string" || !i.messageId) throw new ChatInputError("Missing explanation ID");
+			return { type: "retry-quiz", messageId: i.messageId };
 		case "retry-question":
 			if (typeof i.messageId !== "string" || !i.messageId || typeof i.toolCallId !== "string" || !i.toolCallId ||
 				typeof i.contentIndex !== "number" || !Number.isSafeInteger(i.contentIndex) || i.contentIndex < 0) {
@@ -321,6 +326,10 @@ export function inputAppends(
 		case "retry":
 			// The input already landed write-ahead. retryDrops affects only
 			// the temporary agent history — nothing new appends here.
+			return [];
+		case "retry-quiz":
+			if (record.kind === "practice" || pendingQuizRepair(record.messages)?.id !== input.messageId)
+				throw new ChatInputError("This quiz request is no longer current.");
 			return [];
 		case "retry-question":
 			return questionRecoveryAppends(record.messages, input);

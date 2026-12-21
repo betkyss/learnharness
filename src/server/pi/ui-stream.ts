@@ -94,6 +94,8 @@ export interface PiTurnSpec {
 	 *  Receives the agent's FULL final state (native messages) — the caller
 	 *  persists the slice past its own base count. */
 	onFinish: (messages: AgentMessage[], isAborted: boolean) => void;
+	/** Optional bounded finalization while ownership, abort and replay stay live. */
+	beforeFinish?: (messages: AgentMessage[], signal: AbortSignal) => Promise<void> | undefined;
 	/** Tool-call ids already used in this chat's record (THE LACAN FIX,
 	 *  owner-approved 2026-10-04): when present, a ToolCallIdUniquifier
 	 *  sits at this boundary — providers that reset ids every response
@@ -239,11 +241,20 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 	// suppressing the fresh per-turn re-seed). Our app mints no system
 	// messages of its own (the prompt is composed per turn), so dropping
 	// the role wholesale is exact; revisit if prompt-updates ever land.
-	const settleWith = () => {
+	let finishing = false;
+	const finalization = new AbortController();
+	const settleWith = async (cleanEnd = false) => {
+		if (finishing) return;
+		finishing = true;
 		try {
 			const settled_ = [...agent.state.messages].filter((m) => (m as { role?: string }).role !== "system");
 			const mapped = (uniquifier?.remapSettled(settled_) as AgentMessage[]) ?? settled_;
-			onFinish(questions?.settled(settled_, mapped) ?? mapped, sawAbort);
+			const messages = questions?.settled(settled_, mapped) ?? mapped;
+			if (cleanEnd && !sawAbort && !reportedErrorText) {
+				const work = spec.beforeFinish?.(messages, finalization.signal);
+				if (work) await work;
+			}
+			onFinish(messages, sawAbort);
 		} catch (err) {
 			console.error("[turn] settlement failed:", err);
 			try { onSettleFailure?.(err, reportedErrorText); }
@@ -252,11 +263,11 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 				reportedErrorText = onSettleError?.(err) ?? "An error occurred.";
 				send({ type: "error", errorText: reportedErrorText });
 			}
-		}
+		} finally { closeAll(); }
 	};
 
 	const handle = (event: AgentEvent) => {
-		if (settled) return;
+		if (settled || finishing) return;
 		// THE LACAN FIX: ids uniquify HERE, before any view — the one seam
 		// every consumer downstream shares. No uniquifier → verbatim.
 		const mapped = uniquifier ? uniquifier.event(event) : event;
@@ -274,8 +285,7 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 		}
 		if (event.type === "agent_end") {
 			// Persist/report before the terminal closes every view to new frames.
-			settleWith();
-			closeAll();
+			void settleWith(true);
 		}
 	};
 	requestCycle?.bindRelease(handle);
@@ -313,8 +323,7 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 			console.error("[turn] agent loop failed:", err);
 			reportedErrorText = onError?.(err) ?? "An error occurred.";
 			send({ type: "error", errorText: reportedErrorText });
-			settleWith();
-			closeAll();
+			void settleWith();
 		}
 	})();
 
@@ -394,6 +403,7 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 		abort() {
 			if (settled) return;
 			sawAbort = true;
+			finalization.abort();
 			try { spec.onExplicitAbort?.(); }
 			finally { requestCycle?.abort(); agent.abort(); }
 		},
