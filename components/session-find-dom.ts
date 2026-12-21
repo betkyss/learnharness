@@ -136,10 +136,12 @@ export function indexSessionDisplay(scope: HTMLElement) {
 		...(scope.matches("[data-session-find-root]") ? [scope] : []),
 		...scope.querySelectorAll<HTMLElement>("[data-session-find-root]"),
 	];
+	const marked = new Set<Element>(roots);
 	const runs: DisplayRun[] = [];
 	for (const root of roots) {
 		// A nested marker must not double-count its text.
-		if (roots.some((other) => other !== root && other.contains(root)) || !displayedRoot(root)) continue;
+		const ancestor = root.parentElement?.closest("[data-session-find-root]");
+		if ((ancestor && marked.has(ancestor)) || !displayedRoot(root)) continue;
 		for (const run of displayRuns(root)) runs.push(run);
 	}
 	return (query: string): Range[] => {

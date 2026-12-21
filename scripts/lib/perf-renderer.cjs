@@ -31,19 +31,30 @@ function install(s) {
 		return null;
 	};
 	function geometry() {
-		const dpr = devicePixelRatio, b = rect(chat()), chip = rect(q(s.chip));
+		const dpr = devicePixelRatio, b = rect(chat()), chip = q(s.chip), chipBox = rect(chip);
+		const region = panel(), side = rect(region);
 		return { factor: Number(document.documentElement.style.getPropertyValue('--lh-zoom')) || 0,
-			dpr, viewportW: innerWidth, viewportH: innerHeight, mainW: b?.width ?? 0,
-			mainH: b?.height ?? 0, chipDeviceH: (chip?.height ?? 0) * dpr, panelW: panelWidth() };
+			dpr, viewportW: innerWidth, viewportH: innerHeight, mainW: b?.width ?? 0, mainH: b?.height ?? 0,
+			mainLeft: b?.left ?? null, mainRight: b?.right ?? null, sidebarW: rect(q('[data-session-sidebar]'))?.width ?? 0,
+			chipVisible: shown(chip), chipDeviceH: (chipBox?.height ?? 0) * dpr,
+			panelW: side?.width ?? 0, panelLeft: side?.left ?? null, panelRight: side?.right ?? null,
+			panelVisible: !!region && !region.hidden && shown(q(s.sideInput)), panelMoving: !!region?.hasAttribute('data-right-panel-motion') };
 	}
 	function zoomState(g, base, factor, withPanel) {
 		const cssFactor = Math.abs(g.factor - factor) < .001;
-		const pixelRatio = Math.abs(g.dpr / base.dpr - factor) < .002;
-		const geometryReady = pixelRatio && g.mainW > 0 && g.mainH > 0 && base.chipDeviceH > 0 &&
-			Math.abs(g.chipDeviceH - base.chipDeviceH * factor) <= 3 &&
-			Math.abs(g.viewportW * g.dpr - base.viewportW * base.dpr) <= 4 &&
-			(withPanel ? g.panelW > 1 : g.panelW <= 1);
-		return { cssFactor, pixelRatio, geometry: geometryReady };
+		const scale = g.dpr / base.dpr;
+		const pixelRatio = Math.abs(scale - factor) < .002;
+		// Both viewport axes should describe the same native content size. Allow
+		// CSS viewport rounding; unlike the viewport, the Plan chip can change
+		// CSS height at the md breakpoint (e.g. 948 DIPs / 1.25 < 768 CSS px).
+		const viewport = pixelRatio && Math.abs(g.viewportW * scale - base.viewportW) <= 2 &&
+			Math.abs(g.viewportH * scale - base.viewportH) <= 2;
+		const near = (a, b) => a != null && b != null && Math.abs(a - b) <= 2;
+		const panelReady = viewport && !g.panelMoving && (withPanel ? g.panelVisible && g.panelW > 1 &&
+			near(g.mainRight, g.panelLeft) && near(g.panelRight, g.viewportW) :
+			!g.panelVisible && g.panelW <= 1 && near(g.mainRight, g.viewportW));
+		const geometryReady = panelReady && g.chipVisible && g.mainW > 0 && g.mainH > 0 && near(g.mainLeft, g.sidebarW);
+		return { cssFactor, pixelRatio, viewport, panel: panelReady, geometry: geometryReady };
 	}
 	function condition(spec, mark = () => {}, events = {}) {
 		const { type, id } = spec;
@@ -51,7 +62,7 @@ function install(s) {
 		case 'chat': {
 			const main = chat();
 			const ready = location.pathname === `/chat/${id}` && main?.dataset.chatId === id && !q(s.loading) && shown(main, .99);
-			return ready && (!spec.sidebar || !!q(`[data-session-id="${id}"][aria-current="page"]`));
+			return ready && (!spec.sidebar || shown(q(`${s.sidebarRows}[data-session-id="${id}"][aria-current="page"]`)));
 		}
 		case 'plan': {
 			const svg = q(s.svg), frame = q(s.cover), box = rect(svg);
@@ -60,8 +71,9 @@ function install(s) {
 			mark('svg', !!box?.width && !!box.height && nodes > 0);
 			const opacity = !!svg && shown(frame) && shown(svg) && Number(getComputedStyle(svg.parentElement).opacity) >= .99;
 			mark('opacity', opacity);
-			mark('links', !!links && (!spec.links || links === spec.links));
-			return opacity && nodes > 0 && (spec.links ? links === spec.links && nodes === spec.links : true) ? { nodes, links } : false;
+			const linksReady = links >= spec.minLinks && links <= spec.maxLinks;
+			mark('links', linksReady);
+			return opacity && nodes === spec.nodes && linksReady ? { nodes, links } : false;
 		}
 		case 'planClosed':
 			return !q(s.cover) && q(s.chip)?.getAttribute('aria-expanded') === 'false' &&
@@ -107,10 +119,27 @@ function install(s) {
 		}
 		case 'panelHidden': {
 			mark('hidden', panel()?.hidden);
-			return panel()?.hidden && panelWidth() <= 1 && !panel()?.hasAttribute('data-right-panel-motion');
+			return panel()?.hidden && panelWidth() <= 1 && !panel()?.hasAttribute('data-right-panel-motion') && shown(q(s.show));
 		}
 		case 'panelClosed': return panelWidth() <= 1 && !q(s.sideInput) && !panel()?.hasAttribute('data-right-panel-motion');
-		case 'sidebar': return shown(q('[data-session-sidebar][aria-hidden="false"]')) && rect(q('[data-session-sidebar]')).width >= 240;
+		case 'sidebar': return shown(q(s.sidebar)) && rect(q(s.sidebar)).width >= 240;
+		case 'sidebarSearch': {
+			const input = q(s.sidebarSearch), valueReady = shown(input) && input.value === spec.query;
+			mark('query', valueReady);
+			if (!valueReady) return false;
+			const ids = new Set(Array.from(document.querySelectorAll(s.sidebarRows), row => row.dataset.sessionId));
+			const rowsReady = (spec.count == null || ids.size === spec.count) && spec.ids.every(id => ids.has(id));
+			mark('rows', rowsReady);
+			return rowsReady ? { rows: ids.size } : false;
+		}
+		case 'focused': return shown(q(spec.selector)) && document.activeElement === q(spec.selector);
+		case 'editor': {
+			const el = q(s.editor);
+			const updated = shown(el) && document.activeElement === el && el.textContent === spec.text &&
+				el.dataset.empty === String(spec.text.length === 0);
+			mark('draft', updated);
+			return updated ? { draftChars: spec.text.length, editorH: rect(el).height } : false;
+		}
 		case 'zoom': {
 			const g = geometry(), state = zoomState(g, spec.base, spec.factor, spec.withPanel);
 			for (const [key, good] of Object.entries(state)) mark(key, good);
@@ -161,7 +190,8 @@ function install(s) {
 				if (run.frames.length === 1) resolve(true); // baseline rAF, before main sends input
 				else if (spec.type === 'zoomBurst') {
 					const g = geometry();
-					run.observations.push({ t: now(), frame: frameNow, g });
+					const states = spec.factors.map(factor => zoomState(g, spec.base, factor, spec.withPanel));
+					run.observations.push({ t: now(), frame: frameNow, g, states });
 				} else {
 					try {
 						const state = condition(spec, (key, ok) => { if (ok) run.marks[key] ??= now(); }, run.events);
@@ -178,6 +208,26 @@ function install(s) {
 			run.timer = setTimeout(() => { resolve(false); finish(run, false, 'condition timed out'); }, timeout);
 			run.raf = requestAnimationFrame(frame);
 		});
+	}
+	function selectText(selector) {
+		const el = q(selector);
+		if (!el || document.activeElement !== el) return false;
+		if (el instanceof HTMLInputElement) el.select();
+		else if (el.isContentEditable) {
+			const range = document.createRange(), selection = getSelection();
+			range.selectNodeContents(el);
+			selection.removeAllRanges();
+			selection.addRange(range);
+		} else return false;
+		return true;
+	}
+	function paste(text) {
+		const el = q(s.editor);
+		if (!el || document.activeElement !== el) return false;
+		// Exercise PathInput's paste listener without touching the OS clipboard.
+		const clipboardData = new DataTransfer();
+		clipboardData.setData('text/plain', text);
+		return !el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
 	}
 	let originalFetch;
 	function mockThemes(enable) {
@@ -200,7 +250,7 @@ function install(s) {
 		return true;
 	}
 	window.__lhPerf = {
-		now, hits, geometry, check: condition, arm, done: () => current.done,
+		now, hits, geometry, selectText, paste, check: condition, arm, done: () => current.done,
 		stop: () => finish(current, true),
 		previousTheme: () => ({ light: document.documentElement.classList.contains('light'),
 			background: getComputedStyle(document.documentElement).getPropertyValue('--background').trim(),

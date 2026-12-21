@@ -93,9 +93,9 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 		if (motionTimer !== undefined) clearTimeout(motionTimer);
 		region.setAttribute("data-right-panel-motion", "");
 		revealButton?.setAttribute("data-right-panel-motion", "");
-		// CSS uses the sidebar's 55ms transition. A bounded fallback also
+		// CSS uses the sidebar's 24ms transition. A bounded fallback also
 		// settles reduced-motion or a detached/nonpainted view.
-		motionTimer = setTimeout(finishMotion, 80);
+		motionTimer = setTimeout(finishMotion, 50);
 	};
 	const syncReveal = () => {
 		if (!revealButton) return;

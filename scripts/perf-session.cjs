@@ -11,11 +11,13 @@ const { createInterface } = require('node:readline');
 const { parseArgs } = require('node:util');
 
 const ROOT = path.resolve(__dirname, '..');
-const GROUPS = ['plan', 'search', 'zoom', 'settings', 'themes', 'panel', 'sidebar'];
+const GROUPS = ['plan', 'plan-short', 'plan-mid', 'search', 'zoom', 'entry', 'settings', 'settings-after-plan',
+	'themes', 'panel', 'panel-after-plan', 'sidebar', 'sidebar-search'];
 const PREFIX = 'LH_PERF ';
 const USAGE = `Usage: node scripts/perf-session.cjs [--url http://127.0.0.1:3193] [--repetitions 1]
   [--only ${GROUPS.join(',')}] [--timeout-ms 12000] [--out node_modules/.perf/results.jsonl]
-Read-only external server with chat_long, chat_short and chat_mid seeded. No Electron/server is reused or stopped.
+Use a read-only loopback server with chat_long, chat_short and chat_mid seeded. No existing Electron/server is reused or stopped.
+Requests 948x1033 content DIPs; records the actual size. Entry only edits a scratch draft; paste uses no system clipboard.
 Output: JSONL on stdout (or a new file under node_modules/.perf); exit 1 if any sample fails.`;
 
 function options() {

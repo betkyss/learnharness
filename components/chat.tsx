@@ -66,7 +66,7 @@ import {
 	firstSourceTextParts,
 	firstTeachingStepByNode,
 	cliContextWindowOf,
-	messageAnchorId,
+	messageAnchorId, messageIdFromHash,
 	sideEntryPoints,
 	sideSegmentId,
 	sourceTextJumpId,
@@ -98,6 +98,7 @@ import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
 import { SessionFind } from "@/components/session-find";
+import { useTranscriptWindow } from "./transcript-window";
 import { SessionMessageNavigation } from "@/components/session-navigation";
 import { SelectionToolbar } from "@/components/selection-toolbar";
 import { selectionActionsFor } from "@/components/selection-action-registry";
@@ -297,7 +298,7 @@ export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
 /** Cached and live tails share the same flow, jump anchors and rail geometry.
  * Only live rows have a page target or can dispatch actions. */
 function TranscriptRows({
-	chatId, canonicalMessages, nativeMessages, messages, rows, visibleStart, phases, sessionStartPhase,
+	chatId, canonicalMessages, nativeMessages, messages, rows, visibleStart, gap, phases, sessionStartPhase,
 	busy, compacting, streaming, activeMarkdownPartId, pendingPluginId, hasPending, openPlan, onRetryMalformed,
 	sideEntries, mobileDockSource, renderSideAction, toggleSide, surfaceTarget, restoredDemos, reportDemoOpen,
 	transcriptPluginActions, tail = [],
@@ -308,6 +309,7 @@ function TranscriptRows({
 	messages: readonly LhViewMessage[];
 	rows: ReturnType<typeof useDemoTranscriptRows>["rows"];
 	visibleStart: number;
+	gap?: (index: number) => number | null;
 	phases: readonly Phase3[];
 	sessionStartPhase?: Phase3;
 	busy: boolean;
@@ -560,6 +562,10 @@ function TranscriptRows({
 	// Preserve native indices for phases, demos and plugin identities. Replay
 	// anchors have no current index, but must keep their iframe mounted.
 	const groups = rows.filter(({ index }) => index === undefined || index >= visibleStart).map(({ message, index }) => {
+		const height = index === undefined ? null : gap?.(index);
+		if (height != null && !isSubagentSteer(message)) return {
+			key: `gap:${message.id}`, entries: [], wrap: () => <div data-transcript-gap={message.id} aria-hidden="true" style={{ height, flex: "none" }} />,
+		};
 		const group = renderTranscriptMessage(message, index);
 		if (message.role !== "user") return group;
 		return { ...group, wrap: (nodes: ReactNode) => <div data-transcript-row-id={message.id} className="lh-transcript-flow flex flex-col">{nodes}</div> };
@@ -786,7 +792,11 @@ export function Chat({
 	};
 	const textTarget = (): Extract<PluginSubmissionTarget, { type: "text" }> | undefined => surfaceTarget ? { type: "text", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"] } : undefined;
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
+	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
 	const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_MESSAGES);
+	const [finding, setFinding] = useState(false);
+	const history = useTranscriptWindow(messages, transcriptElement, !finding && visibleCount === Infinity && !hasEarlierMessages);
+	const seek = history.seek;
 	const hasEarlierMessagesRef = useRef(hasEarlierMessages);
 	hasEarlierMessagesRef.current = hasEarlierMessages;
 	const [fullHistoryPending, setFullHistoryPending] = useState(false);
@@ -804,13 +814,19 @@ export function Chat({
 	} | null>(null);
 	useIsoLayoutEffect(() => {
 		const hasHash = typeof window !== "undefined" && Boolean(window.location.hash);
-		if (hasHash) showAllMessages();
+		if (hasHash) {
+			seek(messageIdFromHash(window.location.hash) ?? "");
+			showAllMessages();
+		}
 		else setVisibleCount(INITIAL_VISIBLE_MESSAGES);
 		pendingScrollRestoreRef.current = null;
-	}, [chatId, showAllMessages]);
+	}, [chatId, showAllMessages, seek]);
 	useEffect(() => {
 		const onLocationChange = () => {
-			if (window.location.hash) showAllMessages();
+			if (window.location.hash) {
+				seek(messageIdFromHash(window.location.hash) ?? "");
+				showAllMessages();
+			}
 		};
 		window.addEventListener("hashchange", onLocationChange);
 		window.addEventListener("popstate", onLocationChange);
@@ -818,7 +834,7 @@ export function Chat({
 			window.removeEventListener("hashchange", onLocationChange);
 			window.removeEventListener("popstate", onLocationChange);
 		};
-	}, [showAllMessages]);
+	}, [showAllMessages, seek]);
 	const visibleStart = Math.max(0, messages.length - visibleCount);
 	const firstVisibleRowId = messages[visibleStart]?.id ?? null;
 	const visibleStartRef = useRef(visibleStart);
@@ -1706,7 +1722,6 @@ export function Chat({
 	// CITE (2026-10-31): selected tutor text → a citation chip in the
 	// composer, then its comment popover. The transcript's scroll element
 	// arrives late (StickToBottom attaches it), so it is reported up.
-	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
 	// Gate first paint of populated chats until the scroller attaches, dock
 	// height measures, and scrollTop snaps to the bottom so opening a session
 	// never flashes scrollTop=0 or a premature scroll-down button.
@@ -2026,7 +2041,8 @@ export function Chat({
 					navigate: (href) => router.push(href),
 				});
 			};
-			if (citation.chatId === chatId && (visibleStartRef.current > 0 || hasEarlierMessagesRef.current)) {
+			if (citation.chatId === chatId && (visibleStartRef.current > 0 || hasEarlierMessagesRef.current || !document.getElementById(messageAnchorId(citation.messageId)))) {
+				seek(citation.messageId);
 				setVisibleCount(Infinity);
 				if (hasEarlierMessagesRef.current) {
 					void loadAllMessages().then(() => requestAnimationFrame(run));
@@ -2037,7 +2053,7 @@ export function Chat({
 			}
 			run();
 		},
-	}), [chatId, router, loadAllMessages]);
+	}), [chatId, router, loadAllMessages, seek]);
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -2252,6 +2268,13 @@ export function Chat({
 	};
 	const followPlanNode = (href: string) => {
 		closePlan();
+		stopInitialScrollSettle();
+		seek(messageIdFromHash(href) ?? "");
+		// Start the record request in the click, not after the close frame.
+		if (hasEarlierMessages && !busy && !loadingEarlier) {
+			setVisibleCount(Infinity);
+			void loadAllMessages();
+		} else showAllMessages();
 		// Release bottom-follow before the browser scrolls the fragment, and let
 		// the cover restore focus before positioning the transcript.
 		const scroller = scrollContextRef.current;
@@ -2917,7 +2940,7 @@ export function Chat({
 							captureContext={captureActionContext} refreshRef={refreshPluginActions} />} />
 				</TopBar>
 
-				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={showAllMessages} />
+				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={() => { setFinding(true); showAllMessages(); }} onClose={() => { history.savePosition(); setFinding(false); }} />
 				<div
 					ref={sessionFindScopeRef}
 					data-page-main-body=""
@@ -2937,7 +2960,7 @@ export function Chat({
 				>
 					{/* Mount the hash watcher with the anchors, including when a
 					    same-session hash change triggered an asynchronous prepend. */}
-					{historyVisible && <SessionMessageNavigation />}
+					{historyVisible && <SessionMessageNavigation virtual={visibleCount === Infinity && messages.length > 18} />}
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<OrientationScrollStabilizer
 						isSuspended={() => pendingScrollRestoreRef.current !== null}
@@ -2960,7 +2983,7 @@ export function Chat({
 							)}
 
 							<TranscriptRows chatId={chatId} canonicalMessages={canonicalMessages} nativeMessages={nativeMessages}
-								messages={messages} rows={transcriptRows} visibleStart={visibleStart} phases={phases} sessionStartPhase={sessionStartPhase}
+								messages={messages} rows={transcriptRows} gap={history.gap} visibleStart={visibleStart} phases={phases} sessionStartPhase={sessionStartPhase}
 								busy={busy} compacting={compacting} streaming={status === "streaming"} activeMarkdownPartId={activeMarkdownPartId}
 								pendingPluginId={pendingPlugin?.questionId} hasPending={!!pending} openPlan={openPlan} onRetryMalformed={handleRetryMalformed}
 								sideEntries={sideEntries} mobileDockSource={mobileViewport ? dockSideSource : undefined}

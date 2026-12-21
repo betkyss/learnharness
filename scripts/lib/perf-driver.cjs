@@ -10,6 +10,10 @@ const COVER = '[data-session-surface-mounts] [data-testid="plan-popup"]';
 const SVG = `${COVER} [data-plan-viewport] svg[aria-label="Plan diagram"]`;
 const PANEL = '[data-session-surface] [data-right-panel]';
 const FIND = '[data-testid="session-find"]';
+const SIDEBAR = '[data-session-sidebar][aria-hidden="false"]';
+const WINDOW_DIP = [948, 1033];
+const LESSONS = [SHORT, MID, LONG];
+const ENTRY_TEXT = 'benchmark draft text '.repeat(100).slice(0, 1999) + 'a';
 const S = {
 	cover: COVER, svg: SVG, chip: '[data-testid="plan-chip"]', x: `${COVER} [data-testid="plan-popup-close"]`,
 	firstLink: `${SVG} a:is([aria-label="Шаг 1: Go to teaching step"], [aria-label="Этап 1: работа команды: Go to teaching step"])`,
@@ -23,10 +27,16 @@ const S = {
 	sideAction: '[data-testid="side-conversation-button"]', hide: `${PANEL} [aria-label="Hide right panel"]`,
 	show: '[data-right-panel-reveal][aria-label="Show right panel"]',
 	sideX: `${PANEL} [data-right-panel-tab-close]:is([aria-label="Close Side Chat"], [aria-label="Close side conversation"])`,
-	sidebarOpen: '[aria-label="Open sidebar"][aria-hidden="false"]',
+	sidebar: SIDEBAR, sidebarOpen: '[aria-label="Open sidebar"][aria-hidden="false"]',
+	sidebarSearch: `${SIDEBAR} input[data-testid="session-search"]`,
+	sidebarRows: `${SIDEBAR} [data-testid="session-list"] [data-session-id]`,
+	editor: '[data-session-surface] [data-testid="composer"] [data-composer-editor][contenteditable="true"]',
 };
 const type = (type, extra) => ({ type, ...extra });
-const planReady = type('plan', { links: 15 });
+// The short fixture has four explanations but not necessarily a check
+// linked to each one. The diagram itself is still the 15-node tree.
+const planReady = (id = LONG) => type('plan', { nodes: 15, minLinks: id === SHORT ? 3 : 15, maxLinks: id === SHORT ? 4 : 15 });
+const sidebarRow = id => `${S.sidebarRows}[data-session-id="${id}"]`;
 const chatReady = id => type('chat', { id });
 const round = n => Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 const max = values => values.length ? round(Math.max(...values)) : null;
@@ -104,6 +114,11 @@ class Driver {
 		this.wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
 		this.wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
 	}
+	typeChar(char) {
+		this.wc.sendInputEvent({ type: 'keyDown', keyCode: char.toUpperCase() });
+		this.wc.sendInputEvent({ type: 'char', keyCode: char });
+		this.wc.sendInputEvent({ type: 'keyUp', keyCode: char.toUpperCase() });
+	}
 	async arm(spec, timeout = this.config.timeout) {
 		must(this.win.isFocused() && !this.win.isMinimized(), 'benchmark window lost focus');
 		must(await this.call('arm', spec, timeout), 'no baseline animation frame');
@@ -111,7 +126,7 @@ class Driver {
 	record(name, result, context = {}) {
 		this.samples++;
 		if (!result.ok) this.failures++;
-		this.emit({ type: 'sample', group: this.group, repetition: this.rep, name, ...context, ...result });
+		this.emit({ type: 'sample', group: this.group, repetition: this.rep, name, windowDip: this.win.getContentSize(), ...context, ...result });
 		return result.ok;
 	}
 	async scope(name, fn, context = {}) {
@@ -135,10 +150,12 @@ class Driver {
 			const extra = action(start);
 			if (extra?.then) await extra;
 			const row = this.result(await this.call('done'), start);
-			if (spec.type === 'zoom' && Math.abs(extra.mainFactor - spec.factor) >= .001) {
+			if (spec.type === 'zoom' && !(Math.abs(extra.mainFactor - spec.factor) < .001)) {
 				row.ok = false;
 				row.error = 'main-process zoom factor did not reach expected step';
 			}
+			if (spec.type === 'zoom') Object.assign(row, { factor: spec.factor,
+				...(row.ok ? {} : { diagnosticGeometry: await this.call('geometry').catch(() => null) }) });
 			return this.record(name, { ...row, ...(extra?.then ? {} : extra) }, context);
 		} catch (error) { return this.record(name, { ok: false, error: reason(error) }, context); }
 	}
@@ -153,39 +170,43 @@ class Driver {
 		this.key('Escape');
 		await this.wait('check', [type('planClosed')], 'could not dismiss plan');
 	}
-	async plan() {
-		await this.load(LONG);
+	async plan(id = LONG) {
+		await this.load(id);
+		const ready = planReady(id), context = { chatId: id };
 		let previousX;
 		await this.scope('plan.x.setup', async () => {
-			await this.click('plan.open.cold', S.chip, planReady);
+			must(await this.click('plan.open.cold', S.chip, ready, false, context), 'plan not ready');
 			previousX = await this.target(S.x);
-			await this.measure('plan.close.x', type('planClosed'), () => this.clickAt(previousX));
-		});
+			await this.measure('plan.close.x', type('planClosed'), () => this.clickAt(previousX), context);
+		}, context);
 		await this.scope('plan.immediate.setup', async () => {
 			must(previousX, 'no previous close-button coordinates');
 			await this.recoverPlan();
 			const chip = await this.target(S.chip);
-			let closeDispatchMs;
 			// Same main-process turn, no wait for React, layout, or a new hit test.
 			await this.measure('plan.open_then_immediate_x', type('planClosed', { immediate: true }), start => {
 				this.clickAt(chip);
-				closeDispatchMs = round(now() - start);
+				const closeDispatchMs = round(now() - start);
 				this.clickAt(previousX);
 				return { closeDispatchMs };
-			});
-		});
+			}, context);
+		}, context);
 		await this.scope('plan.escape.setup', async () => {
 			await this.recoverPlan();
-			await this.click('plan.open.before_escape', S.chip, planReady);
-			must(await this.check(type('plan')), 'plan did not open');
-			await this.measure('plan.close.escape', type('planClosed'), () => this.key('Escape'));
-		});
+			must(await this.click('plan.open.before_escape', S.chip, ready, false, context), 'plan not ready');
+			await this.measure('plan.close.escape', type('planClosed'), () => this.key('Escape'), context);
+		}, context);
 		await this.scope('plan.jump.setup', async () => {
 			await this.recoverPlan();
-			await this.click('plan.open.before_jump', S.chip, planReady);
+			must(await this.click('plan.open.before_jump', S.chip, ready, false, context), 'plan not ready');
 			const hash = must(await this.call('link'), 'first teaching step link not found');
-			await this.click('plan.jump.first_step', S.firstLink, type('jump', { hash }));
-		});
+			await this.click('plan.jump.first_step', S.firstLink, type('jump', { hash }), false, context);
+		}, context);
+	}
+	async visitPlan(context) {
+		const prefix = `${this.group}.setup`;
+		must(await this.click(`${prefix}.plan_open`, S.chip, planReady(), false, context), 'plan not ready');
+		must(await this.click(`${prefix}.plan_close`, S.x, type('planClosed'), false, context), 'plan not closed');
 	}
 	async findOpen(context) { return this.measure('find.open.mod_f', type('findHistory'), () => this.key('F', [chord]), context); }
 	async query(name, query, count, replace, context) {
@@ -210,16 +231,60 @@ class Driver {
 		await this.wait('check', [type('sidebar')], 'sidebar did not open');
 	}
 	async sidebar() {
-		for (const from of [SHORT, MID]) await this.scope('sidebar.setup', async () => {
-			await this.load(from);
-			await this.sidebarReady();
-			await this.click('sidebar.switch_to_long', `[data-session-id="${LONG}"]`, type('chat', { id: LONG, sidebar: true }), true, { from });
-		}, { from });
+		for (const [from, to] of [[SHORT, LONG], [MID, LONG], [LONG, SHORT], [LONG, MID]]) {
+			const context = { from, to };
+			await this.scope('sidebar.setup', async () => {
+				await this.load(from);
+				await this.sidebarReady();
+				await this.wait('check', [type('chat', { id: from, sidebar: true })], 'source sidebar row not active');
+				await this.click(`sidebar.switch_to_${to.slice('chat_'.length)}`, sidebarRow(to),
+					type('chat', { id: to, sidebar: true }), true, context);
+			}, context);
+		}
 	}
-	async settings(themes) {
+	async sidebarSearch() {
 		await this.load(LONG);
 		await this.sidebarReady();
-		if (!await this.click('settings.open', S.settingsOpen, type('settings'))) return;
+		const rowState = (query, ids, count) => type('sidebarSearch', { query, ids, count });
+		const baseline = await this.wait('check', [rowState('', LESSONS)], 'unfiltered fixture rows not ready');
+		this.clickAt(await this.target(S.sidebarSearch));
+		await this.wait('check', [type('focused', { selector: S.sidebarSearch })], 'sidebar search not focused');
+		if (!await this.measure('sidebar.search.filter', rowState('Тест short', [SHORT], 1), () => this.wc.insertText('Тест short'))) return;
+		must(await this.call('selectText', S.sidebarSearch), 'could not select sidebar query');
+		await this.measure('sidebar.search.clear', rowState('', LESSONS, baseline.rows), () => this.key('Backspace'));
+	}
+	async entry() {
+		await this.load(LONG);
+		const editor = text => type('editor', { text });
+		this.clickAt(await this.target(S.editor));
+		const clear = async () => {
+			must(await this.call('selectText', S.editor), 'could not select composer draft');
+			this.key('Backspace');
+			await this.wait('check', [editor('')], 'composer did not clear');
+		};
+		await this.wait('check', [type('focused', { selector: S.editor })], 'composer not focused');
+		if (!await this.check(editor(''))) await clear();
+		try {
+			await this.measure('entry.type', editor('a'), () => this.typeChar('a'), { input: 'electron-key-events', chars: 1 });
+			await clear();
+			await this.measure('entry.paste.2000', editor(ENTRY_TEXT), async () => {
+				must(await this.call('paste', ENTRY_TEXT), 'composer did not accept paste event');
+			},
+				{ input: 'synthetic-clipboard-event', chars: ENTRY_TEXT.length });
+			await clear();
+			const prefix = ENTRY_TEXT.slice(0, -1);
+			must(await this.call('paste', prefix), 'could not seed composer draft');
+			await this.wait('check', [editor(prefix)], 'composer draft not seeded');
+			await this.measure('entry.type.at_2000', editor(ENTRY_TEXT), () => this.typeChar('a'),
+				{ input: 'electron-key-events', chars: 1, draftCharsBefore: prefix.length });
+		} finally { await clear(); }
+	}
+	async settings(themes, afterPlan = false) {
+		await this.load(LONG);
+		const context = afterPlan ? { stage: 'after_plan' } : undefined;
+		if (afterPlan) await this.visitPlan(context);
+		await this.sidebarReady();
+		if (!await this.click('settings.open', S.settingsOpen, type('settings'), false, context)) return;
 		try {
 			if (!themes || !await this.click('settings.appearance', S.appearance, type('appearance'))) return;
 			await this.call('mockThemes', true);
@@ -231,21 +296,32 @@ class Driver {
 			}
 		} finally {
 			if (themes) await this.call('mockThemes', false);
-			await this.click('settings.close.x', S.settingsClose, type('settingsClosed'));
+			await this.click('settings.close.x', S.settingsClose, type('settingsClosed'), false, context);
 		}
 	}
 	async panelOpen(context) {
 		if (await this.check(type('panelOpen'))) return true;
+		if (await this.check(type('panelHidden'))) return this.click('panel.show', S.show, type('panelOpen'), false, context);
 		const action = await this.call('hits', S.sideOpen) ? S.sideOpen : S.sideAction;
 		return this.click('panel.open', action, type('panelOpen'), action === S.sideAction, context);
 	}
-	async panel() {
-		await this.load(LONG);
-		if (!await this.panelOpen()) return;
-		if (await this.click('panel.hide', S.hide, type('panelHidden'))) {
-			await this.click('panel.show', S.show, type('panelOpen'));
+	async closeRetainedPanel(context) {
+		if (await this.check(type('panelClosed'))) return;
+		const prefix = `${this.group}.setup`;
+		if (await this.check(type('panelHidden'))) {
+			must(await this.click(`${prefix}.panel_show`, S.show, type('panelOpen'), false, context), 'retained panel not shown');
 		}
-		await this.click('panel.close.x', S.sideX, type('panelClosed'));
+		must(await this.click(`${prefix}.panel_close`, S.sideX, type('panelClosed'), false, context), 'retained panel not closed');
+	}
+	async panel(afterPlan = false) {
+		await this.load(LONG);
+		const context = afterPlan ? { stage: 'after_plan' } : undefined;
+		await this.closeRetainedPanel(context);
+		if (afterPlan) await this.visitPlan(context);
+		if (!await this.panelOpen(context)) return;
+		if (await this.click('panel.hide', S.hide, type('panelHidden'), false, context) &&
+			!await this.click('panel.show', S.show, type('panelOpen'), false, context)) return;
+		await this.click('panel.close.x', S.sideX, type('panelClosed'), false, context);
 	}
 	menu(label) {
 		const view = this.Menu.getApplicationMenu()?.items.find(item => item.label === 'View');
@@ -263,10 +339,18 @@ class Driver {
 				start => this.zoomDispatch(label, start), context);
 		}
 	}
+	async zoom125(base, withPanel, context) {
+		const factor = 1.25;
+		this.zoomMenu('Zoom In');
+		await this.wait('check', [type('zoom', { base, factor: 1.1, withPanel })], '110% before isolated 125% not ready');
+		await this.measure('zoom.step.125', type('zoom', { base, factor, withPanel }),
+			start => this.zoomDispatch('Zoom In', start), context);
+	}
 	async zoomBurst(base, withPanel, context) {
-		await this.arm(type('zoomBurst'), this.config.timeout);
+		const ladder = [['Zoom In', 1.1], ['Zoom In', 1.25], ['Zoom Out', 1.1], ['Zoom Out', 1]];
+		await this.arm(type('zoomBurst', { base, withPanel, factors: ladder.map(([, factor]) => factor) }));
 		const steps = [];
-		for (const [label, factor] of [['Zoom In', 1.1], ['Zoom In', 1.25], ['Zoom Out', 1.1], ['Zoom Out', 1]]) {
+		for (const [label, factor] of ladder) {
 			const previous = steps.at(-1);
 			if (previous) await sleep(Math.max(0, Math.ceil(previous.start + 65 - now())));
 			const start = now();
@@ -277,20 +361,24 @@ class Driver {
 		for (const [i, step] of steps.entries()) {
 			const zero = step.start - this.clock.offset, next = steps[i + 1];
 			const boundary = next ? next.start - this.clock.offset : run.stop;
-			const observations = run.observations.filter(o => o.t >= zero && o.t < boundary);
-			const css = o => Math.abs(o.g.factor - step.factor) < .001;
-			const dpr = o => Math.abs(o.g.dpr / base.dpr - step.factor) < .002;
-			const visible = o => dpr(o) && o.g.mainW > 0 && o.g.mainH > 0 &&
-				Math.abs(o.g.chipDeviceH - base.chipDeviceH * step.factor) <= 3 &&
-				Math.abs(o.g.viewportW * o.g.dpr - base.viewportW * base.dpr) <= 4 && (withPanel ? o.g.panelW > 1 : o.g.panelW <= 1);
-			const index = observations.findIndex(o => visible(o) && css(o));
-			const ready = index < 0 ? undefined : observations[index], frame = index < 0 ? undefined : observations[index + 1];
-			const ok = run.visible && Math.abs(step.mainFactor - step.factor) < .001 && !!frame && css(frame) && visible(frame);
-			this.record(`zoom.burst.${i + 1}`, { ok, ...(!ok ? { error: 'expected zoom geometry and next rAF not seen in step window' } : {}),
+			const observations = run.observations.filter(o => o.frame >= zero && o.t < boundary);
+			const css = o => o?.states[i].cssFactor;
+			const geometry = o => o?.states[i].geometry;
+			const verified = o => css(o) && geometry(o);
+			const pair = observations.findIndex((o, j) => verified(o) && verified(observations[j + 1]));
+			const ready = pair < 0 ? observations.find(verified) : observations[pair];
+			const frame = pair < 0 ? undefined : observations[pair + 1];
+			const mainOK = Math.abs(step.mainFactor - step.factor) < .001;
+			const ok = run.ok && run.visible && mainOK && !!frame;
+			const last = observations.at(-1);
+			this.record(`zoom.burst.${i + 1}`, { ok, ...(!ok ? { error: run.reason ?? (!run.visible ? 'renderer not visible' :
+				!mainOK ? 'main-process zoom factor did not reach expected step' : 'expected zoom geometry and next rAF not seen in step window'),
+				lastObservedState: last?.g ?? null } : {}),
 				factor: step.factor, mainFactor: step.mainFactor, mainStepMs: step.mainStepMs,
 				intervalMs: i ? round(step.start - steps[i - 1].start) : null, clockUncertaintyMs: round(this.clock.uncertainty),
-				conditionMs: round(ready?.t - zero), nextRafMs: round(frame?.frame - zero), state: ready?.g,
-				milestonesMs: { cssFactor: round(observations.find(css)?.t - zero), pixelRatio: round(observations.find(dpr)?.t - zero), geometry: round(observations.find(visible)?.t - zero) },
+				conditionMs: round(ready?.t - zero), nextRafMs: round(frame?.frame - zero), state: ready?.g ?? null,
+				milestonesMs: Object.fromEntries(['cssFactor', 'pixelRatio', 'viewport', 'panel', 'geometry'].map(key =>
+					[key, round(observations.find(o => o.states[i][key])?.t - zero)])),
 				...telemetry(run, zero, frame?.frame ?? boundary) }, context);
 		}
 	}
@@ -300,26 +388,35 @@ class Driver {
 			await this.scope('zoom.setup', async () => {
 				this.zoomMenu('Actual Size');
 				await this.load(LONG);
-				if (stage === 'after_plan') {
-					must(await this.click('zoom.setup.plan_open', S.chip, planReady, false, context), 'plan not ready');
-					must(await this.click('zoom.setup.plan_close', S.x, type('planClosed'), false, context), 'plan not closed');
-				} else if (stage === 'after_search') {
+				if (stage === 'after_plan') await this.visitPlan(context);
+				else if (stage === 'after_search') {
 					must(await this.findOpen(context), 'Find did not open');
 					must(await this.query('zoom.setup.find_common', 'поручение', 1112, false, context), 'Find did not yield 1112 visible-first matches');
 					must(await this.click('zoom.setup.find_close', S.findClose, type('findClosed'), false, context), 'Find not closed');
 				}
 				if (withPanel) must(await this.panelOpen(context), 'side panel not ready');
-				else if (await this.check(type('panelOpen'))) {
-					must(await this.click('zoom.setup.panel_close', S.sideX, type('panelClosed'), false, context), 'side panel not closed');
-				}
-				const base = await this.call('geometry');
-				must(await this.check(type('zoom', { base, factor: 1, withPanel })), '100% reference geometry not ready');
-				await this.zoomPair(base, withPanel, context);
-				this.zoomMenu('Actual Size');
-				await this.wait('check', [type('zoom', { base, factor: 1, withPanel })], 'zoom did not reset to 100%');
-				await this.zoomBurst(base, withPanel, context);
+				else await this.closeRetainedPanel(context);
+				const base = await this.call('geometry'), referenceWindowDip = this.win.getContentSize();
+				const zoomContext = { ...context, referenceWindowDip, referenceGeometry: base };
+				const reset = async () => {
+					this.zoomMenu('Actual Size');
+					await this.wait('check', [type('zoom', { base, factor: 1, withPanel })], '100% reference geometry not ready');
+				};
+				await this.scope('zoom.pair.setup', async () => {
+					await reset();
+					await this.zoomPair(base, withPanel, zoomContext);
+				}, zoomContext);
+				await this.scope('zoom.step.125.setup', async () => {
+					await reset();
+					await this.zoom125(base, withPanel, zoomContext);
+				}, zoomContext);
+				await this.scope('zoom.burst.setup', async () => {
+					await reset();
+					await this.zoomBurst(base, withPanel, zoomContext);
+				}, zoomContext);
 			}, context);
 		}
+		this.zoomMenu('Actual Size');
 	}
 }
 
@@ -342,18 +439,27 @@ function worker(config, root, prefix) {
 		done({ cancel: false });
 	}));
 	app.once('browser-window-created', (_event, win) => {
+		win.setContentSize(...WINDOW_DIP);
 		win.webContents.once('did-finish-load', async () => {
 			win.show();
 			try {
 				must(app.getPath('userData') === dir('profile-dev') && app.getPath('sessionData') === dir('session'), 'not a scratch Electron profile');
 				const driver = new Driver(win, Menu, config, emit);
+				const scenarios = {
+					plan: () => driver.plan(), 'plan-short': () => driver.plan(SHORT), 'plan-mid': () => driver.plan(MID),
+					search: () => driver.search(), zoom: () => driver.zoom(), entry: () => driver.entry(),
+					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, true),
+					themes: () => driver.settings(true), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel(true),
+					sidebar: () => driver.sidebar(), 'sidebar-search': () => driver.sidebarSearch(),
+				};
 				emit({ type: 'run', url: config.url, groups: config.groups, repetitions: config.repetitions, timeoutMs: config.timeout,
-					platform: process.platform, electron: process.versions.electron, windowDip: win.getContentSize(), burstTargetIntervalMs: 65,
+					platform: process.platform, electron: process.versions.electron, requestedWindowDip: WINDOW_DIP,
+					windowDip: win.getContentSize(), outerWindowDip: win.getSize(), burstTargetIntervalMs: 65,
 					timing: 'main dispatch to renderer condition and following rAF, not compositor presentation' });
 				for (let i = 1; i <= config.repetitions; i++) for (const group of config.groups) {
 					driver.group = group;
 					driver.rep = i;
-					await driver.scope(`${group}.setup`, () => group === 'themes' || group === 'settings' ? driver.settings(group === 'themes') : driver[group]());
+					await driver.scope(`${group}.setup`, scenarios[group]);
 				}
 				const { samples, failures } = driver;
 				await new Promise(resolve => process.stdout.write(prefix + JSON.stringify({ type: 'summary', samples, failures }) + '\n', resolve));
