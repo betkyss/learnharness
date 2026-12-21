@@ -225,12 +225,13 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 		await request(base, "/api/settings/graph", "PUT", { enabled: false, rendering: false });
 		browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 			env: childEnv, userDataDir: path.join(home, "browser"), headless: true, args: ["--disable-background-networking", "--disable-sync", "--no-first-run", "--disable-default-apps"] });
-		await t.test("narrow composer controls", async child => {
+		const sendOnly = process.env.LH_SCROLL_SMOKE_CASE === "send";
+		if (!sendOnly) await t.test("narrow composer controls", async child => {
 			try { await checkNarrowComposer({ browser, base, data, request, child, customModel: model, quiz }); }
 			finally { await request(base, "/api/settings/appearance", "PUT", {}); }
 		});
 		if (process.env.LH_SCROLL_SMOKE_CASE === "narrow-composer") return;
-		await t.test("plan marginalia stays inside the log on resize and still opens the plan", async child => {
+		if (!sendOnly) await t.test("plan marginalia stays inside the log on resize and still opens the plan", async child => {
 			const id = "chat_scroll_plan";
 			const tree = { nodes: [{ id: "a", title: "Short paths" }, { id: "b", title: "Vector spaces" }], edges: [{ from: "a", to: "b" }], version: 1 };
 			const messages = [user("u1", "Compare a graph and a vector space."),
@@ -284,6 +285,7 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 			["stop", "stopping a short reply leaves no extra space"],
 			["reading", "settling after a small scroll up preserves the reading position"],
 		]) {
+			if (sendOnly && scenario !== "send") continue;
 			const answer = scenario !== "send";
 			const short = scenario === "short" || scenario === "stop";
 			await t.test(description, async child => {
@@ -309,8 +311,8 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 					const load = { timeout: answer ? 15_000 : 45_000 }; // First route compiles cold.
 					const [response] = await Promise.all([
 						page.goto(`${base}/chat/${id}`, { ...load, waitUntil: "domcontentloaded" }),
-						// The stats read is kicked off by ChatView's mount effect, not SSR.
-						page.waitForResponse(`${base}/api/chats/${id}?view=stats`, load),
+						// Stats now arrive via SSR; settings still load on mount.
+						page.waitForResponse(`${base}/api/chats/${id}?view=settings`, load),
 					]);
 					assert.equal(response?.status(), 200, serverOutput);
 					const selector = inputSelector(answer ? "thinking-field" : "composer");
@@ -344,10 +346,25 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 					await bottom(page);
 					const before = await startTrace(page);
 					assert.ok(before.top > (short ? 0 : 200) && before.total - before.viewport - before.top <= 2, JSON.stringify(before));
+					if (replyStart) await page.evaluate((editor, column) => {
+						const original = window.fetch;
+						window.fetch = function (url, init) {
+							if (url === "/api/chat" && init?.method === "POST") {
+								window.previewAtPost = {
+									draft: document.querySelector(editor).textContent.trim(),
+									rows: [...document.querySelectorAll(`${column} [data-testid="user-message"]`)]
+										.filter(row => row.textContent.includes("Synthetic input.")).length,
+								};
+								window.fetch = original;
+							}
+							return original.call(window, url, init);
+						};
+					}, selector, columnSelector);
 					await page.keyboard.press("Enter");
 					if (replyStart) {
 						const thinking = `${columnSelector} [data-testid="braille-spinner"][aria-label="Thinking"]`;
 						await page.waitForSelector(thinking, { visible: true });
+						assert.deepEqual(await page.evaluate(() => window.previewAtPost), { draft: "", rows: 1 });
 						const geometry = await page.$eval(thinking, (spinner, selector) => {
 							const column = spinner.closest(selector);
 							const learner = [...column.querySelectorAll('[data-testid="user-message"]')].at(-1);
@@ -400,6 +417,7 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 				}
 			});
 		}
+		if (sendOnly) return;
 		await t.test("an open Thinking row keeps focus through a saved reply and stays open", async child => {
 			const id = "chat_thinking_settle";
 			const at = new Date().toISOString();

@@ -40,8 +40,11 @@ export function createSideQuestionActions({ open }: { open: (args: SideThreadOpe
 		},
 	})];
 }
+function composerPassage(state: SideThreadState) {
+	return state.pendingPassage === state.optimisticQuestion?.passage ? undefined : state.pendingPassage;
+}
 export function sideThreadPlaceholder(state: SideThreadState): string {
-	return state.pendingPassage ? "Ask about this passage…" : state.messages.length ? "Ask a follow-up…" : "Ask a side question…";
+	return composerPassage(state) ? "Ask about this passage…" : (state.messages.length || state.optimisticQuestion) ? "Ask a follow-up…" : "Ask a side question…";
 }
 export interface SideThreadHandlers {
 	dictation?: { phase: DictationPhase; active: boolean; blocked: boolean; error: string | null; levelRef?: { current: number }; toggle: () => void; finish: () => Promise<void>; clearError?: () => void };
@@ -73,18 +76,13 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
 	const panelChrome = useRightPanelChrome();
-	const [question, setQuestion] = useState(draft || state.failedQuestion || "");
+	const [question, setQuestion] = useState(draft ?? "");
 	const draftRef = useRef(question);
-	const draftWriter = useRef(onDraftChange); draftWriter.current = onDraftChange;
-	const changeDraft = (text: string) => { draftRef.current = text; setQuestion(text); draftWriter.current?.(text); };
-	useEffect(() => {
-		if (state.failedQuestion && !draftRef.current.trim()) {
-			draftRef.current = state.failedQuestion; setQuestion(state.failedQuestion); draftWriter.current?.(state.failedQuestion);
-		}
-	}, [state.failedQuestion]);
+	const changeDraft = (text: string) => { draftRef.current = text; setQuestion(text); onDraftChange?.(text); };
 	useLayoutEffect(() => {
-		if (draft !== undefined && draft !== draftRef.current) { draftRef.current = draft; setQuestion(draft); }
-	}, [draft]);
+		const saved = readDraft?.() ?? draft;
+		if (saved !== undefined && saved !== draftRef.current) { draftRef.current = saved; setQuestion(saved); }
+	}, [draft, readDraft, state]);
 	const localInputRef = useRef<HTMLTextAreaElement>(null);
 	const inputRef = editorRef ?? localInputRef;
 	const dictationActive = Boolean(dictation?.active);
@@ -186,8 +184,8 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		// A single long question can move the reply a screen away in one commit.
 		// On phones, use the reader's position from before the content grew.
 		const follow = (mobileSheet || isMobileSheetViewport(window)) ? followAnswer.current : scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160;
-		if (follow) scroll.scrollTop = scroll.scrollHeight;
-	}, [state.messages, state.streamText, state.answering, mobileSheet]);
+		if (follow || (state.sending && state.optimisticQuestion && followAnswer.current)) scroll.scrollTop = scroll.scrollHeight;
+	}, [state.messages, state.optimisticQuestion, state.sending, state.streamText, state.answering, mobileSheet]);
 	useEffect(() => {
 		const scroll = scrollRef.current;
 		if (!scroll) return;
@@ -234,22 +232,31 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 			observer?.disconnect();
 		};
 	}, [mobileSheet]);
-	const submit = async () => {
+	const submitting = useRef(false);
+	const submit = async (retry = false) => {
 		const scope = composerRef.current ?? inputRef.current;
-		if (state.answering || !isInteractionScopeEligible(scope, controller)) return;
-		if (dictation?.active) {
-			try { await dictation.finish(); }
-			catch { return; } // Keep the draft and inline dictation error.
-		}
-		if (!isInteractionScopeEligible(scope, controller)) return;
-		// A dictation flush updates the saved draft synchronously, before
-		// React commits its new prop. Never submit the pre-flush local text.
-		const sent = readDraft?.() ?? draftRef.current;
-		if (!sent.trim()) return;
-		followAnswer.current = true;
-		if (await onAsk(sent) && (readDraft?.() ?? draftRef.current) === sent) changeDraft("");
+		if (submitting.current || state.sending || state.answering || !isInteractionScopeEligible(scope, controller)) return;
+		submitting.current = true;
+		try {
+			if (!retry && dictation?.active) {
+				try { await dictation.finish(); }
+				catch { return; } // Keep the draft and inline dictation error.
+			}
+			if (!scope?.isConnected || !isInteractionScopeEligible(scope, controller)) return;
+			// A dictation flush updates the saved draft synchronously, before
+			// React commits its new prop. Never submit the pre-flush local text.
+			const sent = retry ? "" : readDraft?.() ?? draftRef.current;
+			if (!retry && !sent.trim()) return;
+			followAnswer.current = true;
+			await onAsk(sent, retry || undefined);
+		} finally { submitting.current = false; }
 	};
-	const last = state.messages.at(-1);
+	const optimistic = state.optimisticQuestion;
+	// On a transport retry the same request may already be in durable history.
+	const messages = optimistic && !state.messages.some((message) => message.id === optimistic.message.id)
+		? [...state.messages, optimistic.message] : state.messages;
+	const pendingPassage = composerPassage(state);
+	const last = messages.at(-1);
 	const canSend = Boolean(question.trim() || dictationActive);
 	return (
 		<div
@@ -320,7 +327,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					followAnswer.current = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 4;
 				}}
 			>
-				{state.messages.map((message) => (
+				{messages.map((message) => (
 					message.role === "user" ? (
 						<div
 							key={message.id}
@@ -365,15 +372,15 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					</div>
 				)}
 				{state.error && <p role="alert" className="text-xs text-destructive">{state.error}</p>}
-				{!state.answering && (last?.role === "user" || (last?.role === "assistant" && last.error !== undefined)) && (
-					<button type="button" className="self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={() => void onAsk("", true)}>Retry answer</button>
+				{!state.sending && !state.answering && !optimistic && (last?.role === "user" || (last?.role === "assistant" && last.error !== undefined)) && (
+					<button type="button" className="self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={() => void submit(true)}>Retry answer</button>
 				)}
 			</div>
 			<div className={cn("flex shrink-0 flex-col gap-1.5", mobileSheet && "lh-mobile-sheet-footer border-t border-divider/60 bg-background px-3 pt-2")}>
 				{onCurrentStep && <button type="button" data-testid="side-current-step" className="flex items-center gap-1.5 self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={onCurrentStep}>
 					Go to current step <ArrowRight aria-hidden="true" className="size-3.5" />
 				</button>}
-				{state.pendingPassage && <Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} />}
+				{pendingPassage && <Passage text={pendingPassage.text} chatId={chatId} sourceMessageId={pendingPassage.sourceMessageId} selector={pendingPassage.selector} />}
 				{dictation && <MobileDictationError dictation={dictation} />}
 				<div
 					{...composerLayout}
@@ -422,7 +429,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 							onPointerDown={event => {
 								if (event.pointerType === "touch" && (mobileSheet || isMobileSheetViewport(window)) && document.activeElement === inputRef.current) event.preventDefault();
 							}}
-							disabled={!state.answering && !canSend}
+							disabled={state.sending || (!state.answering && !canSend)}
 							onClick={state.answering ? onStop : () => void submit()}
 							className="flex size-11 shrink-0 items-center justify-center rounded-full bg-transparent transition-colors"
 						>
