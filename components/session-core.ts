@@ -441,6 +441,9 @@ export class SessionModel {
 	/** Normalized bytes cannot identify an optimistic image entry before its
 	 * POST resolves. Defer transcript adoption only for this live HTTP owner. */
 	private imagePostOwner: AbortController | null = null;
+	// The server can spend minutes compacting before it writes the answer
+	// or claims a running turn. An idle metadata snapshot is not a refusal.
+	private answerPostOwner: AbortController | null = null;
 	private imagePreview: { owner: AbortController; ids: ReadonlySet<string> } | null = null;
 	/** Only learner answers submitted through send(), never silent dismissals. */
 	private unconfirmedAnswers = new Map<string, string>();
@@ -1231,6 +1234,7 @@ export class SessionModel {
 		},
 		ctx?: { reason?: string; hiddenMs?: number },
 	): Promise<"settled" | "reattached" | "noop"> {
+		if (this.answerPostOwner && this.answerPostOwner === this.consumeAbort) return "noop";
 		const isTransientDrop = this.statusValue === "error" && this.errorValue?.message === STREAM_DROPPED;
 		if (this.statusValue !== "submitted" && this.statusValue !== "streaming" && !isTransientDrop) {
 			return "noop";
@@ -1402,8 +1406,10 @@ export class SessionModel {
 			// connection is Diet A's whole job.
 			let res: Response;
 			try {
+				if (input.type === "answer") this.answerPostOwner = controller;
 				res = await this.postInputEvent(input, undefined, imageBearing ? pending => this.imagePostPending(controller, pending) : undefined);
 			} finally {
+				if (this.answerPostOwner === controller) this.answerPostOwner = null;
 				// The response follows optional processing and save. A detached or
 				// superseded request must never clear its successor's label.
 				if (this.evaluationOwner === controller) this.mutate(() => { this.evaluationOwner = null; });

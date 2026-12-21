@@ -2047,6 +2047,7 @@ export function Chat({
 	// server's registry mutex is the structural gate; this is the
 	// affordance).
 	const [compacting, setCompacting] = useState(initiallyCompacting);
+	const compactionRevision = useRef(0);
 	submissionLive.current.ready = !compacting && reconciliation === "ready";
 	// A failed model response (issue #110): Retry keeps the saved input
 	// and completed work, without another learner message. Offered from
@@ -2589,6 +2590,7 @@ export function Chat({
 		// this only keeps the affordance honest). On finish, record-changed
 		// (emitted by the compaction write itself) carries the marker in.
 		if (p.chatId !== chatId) return;
+		compactionRevision.current++;
 		setCompacting(p.running);
 	});
 	useServerEvent("record-changed", (p) => {
@@ -2614,6 +2616,7 @@ export function Chat({
 				// Never abort or probe a healthy active stream just because the initial
 				// /api/events EventSource opened on page mount.
 				if (localStreamRef.current && ctx.reason === "initial") return;
+				const revision = ++compactionRevision.current;
 				const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}?view=meta`, { cache: "no-store" });
 				if (!submissionMounted.current) return;
 				if (res.status === 401) {
@@ -2631,7 +2634,8 @@ export function Chat({
 					compacting: boolean;
 				};
 				if (!submissionMounted.current) return;
-				setCompacting(Boolean(meta.compacting));
+				// A delayed metadata response must not reverse a newer event.
+				if (revision === compactionRevision.current) setCompacting(Boolean(meta.compacting));
 				// P0-2 foreground resume recovery: never deadlock behind a frozen
 				// mobile fetch() socket when the tab returns from background.
 				if (localStreamRef.current) {
@@ -2763,8 +2767,11 @@ export function Chat({
 		title="New session" description="The teacher will open by probing what you already know." /> });
 	// These cues use the spacing of reasoning but may disappear without
 	// leaving a row, so neither can commit a rule.
-	if (compacting) transcriptTail.push({ key: "compacting", kind: "work", provisional: true, node: <TranscriptWorkingNote label="Compacting context" /> });
-	if (status === "submitted" || turnInFlight) transcriptTail.push({ key: "working", kind: "work", provisional: true, node: <PendingTurnIndicator evaluating={evaluating} /> });
+	if (compacting) {
+		const last = nativeMessages.at(-1);
+		const waiting = status === "submitted" && last?.role === "toolResult" && last.toolName === "quiz";
+		transcriptTail.push({ key: "compacting", kind: "work", provisional: true, node: <TranscriptWorkingNote label={waiting ? "Answer pending — compacting context" : "Compacting context"} /> });
+	} else if (status === "submitted" || turnInFlight) transcriptTail.push({ key: "working", kind: "work", provisional: true, node: <PendingTurnIndicator evaluating={evaluating} /> });
 	if (openingError) transcriptTail.push({ key: "opening-error", kind: "block", node: <p role="alert" className="text-sm text-destructive">{openingError}</p> });
 	if (error) transcriptTail.push({ key: "error", kind: "block", node: (
 		<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">

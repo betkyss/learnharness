@@ -628,21 +628,27 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 	const shown = useMemo(() => rows?.flatMap((r) => r.type === "session" ? [r.session] : []) ?? null, [rows]);
 
 	const refreshInFlightRef = useRef(false);
+	const compactionRevision = useRef(0);
 	const refresh = useCallback(async () => {
 		// In-flight coalesce (S6): event bursts may land several refresh
 		// calls at once — one fetch serves them all; anything newer arrives
 		// with the next event's fetch.
 		if (refreshInFlightRef.current) return;
 		refreshInFlightRef.current = true;
+		const revision = compactionRevision.current;
 		try {
 			const res = await fetch("/api/chats", { cache: "no-store" });
 			const d = (await res.json()) as { chats: ChatListItem[] };
-			setChats(d.chats);
+			// The compaction event schedules a fresh list read. Do not let an
+			// older snapshot bring its finished spinner back.
+			if (revision === compactionRevision.current) setChats(d.chats);
 		} catch {
 			// a transient failure keeps the last snapshot
 			setChats((prev) => prev ?? []);
 		} finally {
 			refreshInFlightRef.current = false;
+			// The debounced refresh may itself have coalesced with this read.
+			if (revision !== compactionRevision.current) void refreshRef.current();
 		}
 	}, []);
 
@@ -755,7 +761,11 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 			scheduleEventRefresh();
 		}
 	});
-	useServerEvent("compaction-changed", scheduleEventRefresh);
+	useServerEvent("compaction-changed", ({ chatId, running }) => {
+		compactionRevision.current++;
+		setChats(prev => prev?.map(c => c.id === chatId ? { ...c, compacting: running } : c) ?? null);
+		scheduleEventRefresh();
+	});
 	useServerResync(() => void refreshRef.current());
 	useEffect(
 		() => () => {
