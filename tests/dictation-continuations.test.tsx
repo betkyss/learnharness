@@ -232,7 +232,7 @@ test("side send, close and navigation leave the companion and draft intact on fa
 	} finally { await f.close(); }
 });
 
-test("a held side dictation close or switch cannot undo newer pin, float or hide choices", async () => {
+test("held side dictation respects newer tab navigation and panel visibility", async () => {
 	const messages: LhMessage[] = [
 		{ ...lesson[0]!, id: "earlier", content: [{ type: "text", text: "Earlier lesson." }], stopReason: "stop" } as LhMessage,
 		{ role: "user", id: "learner", timestamp: 2, content: "I follow." },
@@ -244,24 +244,30 @@ test("a held side dictation close or switch cannot undo newer pin, float or hide
 	const click = async (selector: string) => { const element = document.querySelector<HTMLElement>(selector); assert.ok(element, selector); await f.click(element); };
 	const layout = () => rightPanelLayouts(document).get(["session", "one"]);
 	const native = (segmentId: string) => ({ id: NATIVE_SIDE_PANEL_IDENTITY, nativeThread: { threadId: `side_${segmentId}`, segmentId } });
-	const popover = () => document.querySelector('[data-testid="side-thread-popover"]');
-	const dock = () => document.querySelector('[data-testid="side-thread-panel"]');
+	const panel = () => document.querySelector('[data-testid="side-thread-panel"]');
 	const step = () => document.querySelector('[data-testid="side-current-step"]');
 	const mic = () => click('[data-testid="side-dictation-toggle"]');
-	const pin = () => click('[aria-label="Dock side conversation"]');
-	const float = () => click('[aria-label="Float side conversation"]');
 	const close = () => click('[aria-label="Close side conversation"]');
 	const switchStep = () => click('[data-testid="side-current-step"]');
 	const finish = () => f.settle(Response.json({ text: "kept words" }));
 	try {
-		await click('[data-side-segment-id="earlier"]');
+		const earlier = () => click('[data-side-segment-id="earlier"]');
+		const input = () => document.querySelector<HTMLTextAreaElement>('[data-testid="side-thread-input"]')!;
+		await earlier();
+		assert.ok(panel());
+		assert.deepEqual(layout().entries, [native("earlier")]);
 		await mic(); await close(); // waits for transcription response
-		await pin();
-		assert.deepEqual(layout().entries, [native("earlier")]);
+		assert.ok(panel(), "the tab stays mounted until dictation settles");
+		await switchStep();
 		await finish();
-		assert.ok(dock(), "late floating Close must not close a newly pinned view");
+		assert.ok(panel(), "a late close must not undo the newer step switch");
+		assert.equal(step(), null);
+		assert.deepEqual(layout().entries, [native("question")]);
+		await earlier();
 		assert.deepEqual(layout().entries, [native("earlier")]);
-		assert.match(document.querySelector<HTMLTextAreaElement>('[data-testid="side-thread-input"]')!.value, /kept words/);
+		// React initializes the controlled textarea through defaultValue;
+		// linkedom does not implement that property-to-textContent reflection.
+		assert.match(input().defaultValue, /kept words/, "speech still belongs to the earlier step's draft");
 		const serialized = localStorage.getItem("lh:right-panel-layout");
 		assert.ok(serialized && !serialized.includes("kept words"), "unsent draft never enters browser layout");
 		const retainedPanel = findCurrentSurfaceBoundary(document)?.rightPanel;
@@ -269,30 +275,25 @@ test("a held side dictation close or switch cannot undo newer pin, float or hide
 		assert.equal(localStorage.getItem("lh:right-panel-layout"), serialized);
 		await f.render(activity());
 		assert.equal(findCurrentSurfaceBoundary(document)?.rightPanel, retainedPanel, "Activity retained the same Chat instance");
-		assert.ok(dock()); assert.ok(step(), "exact earlier blank dock restores instead of the current step");
+		assert.ok(panel()); assert.ok(step(), "exact earlier blank tab restores instead of the current step");
 		assert.deepEqual(layout().entries, [native("earlier")]);
-		// React initializes the controlled textarea through defaultValue;
-		// linkedom does not implement that property-to-textContent reflection.
-		assert.match(document.querySelector<HTMLTextAreaElement>('[data-testid="side-thread-input"]')!.defaultValue, /kept words/, "the existing same-mount draft map survives Activity");
+		assert.match(input().defaultValue, /kept words/, "the existing same-mount draft map survives Activity");
 
-		await mic(); await close(); await float(); await finish();
-		assert.ok(popover(), "late docked Close must not close a newly floated view");
+		await mic(); await switchStep(); await close();
+		await finish();
+		assert.equal(panel(), null, "a late step switch must not undo the newer close");
 		assert.deepEqual(layout().entries, []);
+		await earlier();
 
-		await pin(); await mic(); await switchStep(); await float(); await finish();
-		assert.ok(popover());
-		assert.ok(step(), "late switch cannot change a subsequently floated conversation");
-		assert.deepEqual(layout().entries, []);
-
-		await pin(); await mic(); await switchStep();
+		await mic(); await switchStep();
 		await click('[aria-label="Hide right panel"]');
 		await finish();
-		assert.ok(dock()); assert.equal(step(), null, "chosen switch may still complete within the retained dock");
+		assert.ok(panel()); assert.equal(step(), null, "chosen switch may still complete within the retained tab");
 		assert.deepEqual(layout().entries, [native("question")]);
 		assert.equal(layout().visible, false, "identity replacement must not reveal a panel hidden while dictation settles");
 		assert.equal(findCurrentSurfaceBoundary(document)?.rightPanel?.getSnapshot().visible, false);
 		await click('[aria-label="Show right panel"]'); await close();
-		assert.equal(dock(), null); assert.deepEqual(layout().entries, []);
+		assert.equal(panel(), null); assert.deepEqual(layout().entries, []);
 		assert.equal(f.posts(), 0, "no side question or other record mutation was submitted");
 	} finally { await f.close(); }
 });

@@ -896,7 +896,7 @@ disabled?: boolean;
 
 Public SDK type, exported as `PluginDockableWidgetOptions`. Import with `import type`; the SDK has no runtime exports.
 
-Opening-time options for a covering surface or floating window only.
+Opening-time options for a page surface or floating window.
 
 ```ts
 export interface PluginDockableWidgetOptions extends PluginWidgetOptions {
@@ -912,7 +912,8 @@ export interface PluginDockableWidgetOptions extends PluginWidgetOptions {
 
 ### PluginDockableWidgetOptions dockable
 
-Opt in to the host's Pin control when the owning page can show its right panel. Defaults to false.
+Open directly as a desktop right-panel tab; on mobile opt in to Pin
+when the owning page can show its right panel. Defaults to false.
 
 ```ts
 dockable?: boolean;
@@ -922,7 +923,8 @@ dockable?: boolean;
 
 Public SDK type, exported as `PluginFloatingWindowProps`. Import with `import type`; the SDK has no runtime exports.
 
-A page-owned nonmodal window with host drag, resize and close controls.
+A page-owned nonmodal window with host drag, resize and close controls
+when presented as a float, not a desktop tab.
 
 ```ts
 export interface PluginFloatingWindowProps {

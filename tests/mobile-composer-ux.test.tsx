@@ -464,8 +464,8 @@ describe("Single-row mobile composer pill + inline dictation + fullscreen overla
 		assert.match(active, /data-desktop-composer-layout/);
 		assert.match(active, /data-composer-leading/);
 		const side = renderToStaticMarkup(createElement(SideThreadBody, {
-			state: { threadId: "t", segmentId: "s", messages: [], answering: false, streamText: "", mode: "panel", anchor: { kind: "composer" } },
-			draft: "A follow-up question", onAsk: async () => true, onStop: () => {}, onExpand: () => {}, onFloat: () => {}, onClose: () => {},
+			state: { threadId: "t", segmentId: "s", messages: [], answering: false, streamText: "", anchor: { kind: "composer" } },
+			draft: "A follow-up question", onAsk: async () => true, onStop: () => {}, onClose: () => {},
 		}));
 		assert.match(side, /data-desktop-composer-layout/);
 		assert.match(side, /<textarea[^>]*data-composer-editor/);

@@ -11,12 +11,12 @@ import { ANTIGRAVITY_SIDE_METADATA_UNAVAILABLE, ANTIGRAVITY_SIDE_UNSYNCHRONIZED 
 const state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", messages: [
 	{ id: "question", role: "user", text: "Why?", quotes: ["Selected words"], at: "2026-11-05T00:00:01Z" },
 	{ id: "answer", role: "assistant", text: "Because it is continuous.", at: "2026-11-05T00:00:02Z" },
-], answering: false, streamText: "", mode: "popover", anchor: { kind: "composer" } };
-const handlers = { onAsk: async () => true, onStop() {}, onExpand() {}, onFloat() {}, onClose() {} };
+], answering: false, streamText: "", anchor: { kind: "composer" } };
+const handlers = { onAsk: async () => true, onStop() {}, onClose() {} };
 const render = (s = state, dictation?: SideThreadHandlers["dictation"], onCurrentStep?: () => void, mobileSheet = false) =>
 	parseHTML(`<html><body>${renderToStaticMarkup(<SideThreadBody state={s} dictation={dictation} onCurrentStep={onCurrentStep} mobileSheet={mobileSheet} {...handlers} />)}</body></html>`).document;
 
-describe("floating/docked raw side conversation", () => {
+describe("raw side conversation", () => {
 	it("matches main chat message styling (full-width left-bordered You card + assistant MessageResponse) with no summary, tutor toggle, or delete action", () => {
 		const doc = render();
 		const learner = doc.querySelector('[data-testid="side-learner-message"]')!;
@@ -44,9 +44,6 @@ describe("floating/docked raw side conversation", () => {
 		assert.equal(sendBtn.querySelector(".bg-destructive"), null, "idle send does not use stop styling");
 		assert.equal(doc.querySelector('[data-testid="mobile-attach-button"]'), null, "no + attachment button in Side question");
 		assert.equal(doc.querySelector('[data-testid="mobile-session-settings-trigger"]'), null, "no model sparkles trigger in Side question");
-		assert.ok(doc.querySelector('[title="Pin to side"] svg.lucide-pin'));
-		assert.ok(doc.querySelector('[aria-label="Close side conversation"]'));
-		assert.ok(doc.querySelector('[aria-label="Dock side conversation"]'));
 		assert.equal(doc.querySelector('[data-testid="side-note"]'), null);
 		assert.doesNotMatch(doc.body.textContent!, /Tell tutor|Send to tutor|Delete/);
 	});
@@ -87,10 +84,10 @@ describe("floating/docked raw side conversation", () => {
 		assert.equal(stopped.querySelectorAll('[data-testid="side-helper-message"] strong').length, 0);
 		assert.ok(stopped.body.textContent?.includes(text));
 	});
-	it("can return a docked conversation to its floating window", () => {
-		const doc = render({ ...state, mode: "panel" });
-		assert.ok(doc.querySelector('[aria-label="Float side conversation"]'));
-		assert.ok(doc.querySelector('[title="Unpin to float"] svg.lucide-pin-off'));
+	it("leaves desktop header and close controls to the tab strip", () => {
+		const doc = render();
+		assert.equal(doc.querySelector("header"), null);
+		assert.equal(doc.querySelector('[aria-label="Close side conversation"]'), null);
 	});
 	it("uses the unified pill dictation button and 10-bar InlineDictationIndicator while recording", () => {
 		const dictation = { phase: "idle" as const, active: false, blocked: false, error: null, levelRef: { current: 0 }, toggle() {}, finish: async () => {}, clearError() {} };

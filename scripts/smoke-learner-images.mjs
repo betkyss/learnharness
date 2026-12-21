@@ -2,6 +2,7 @@
  * No inference, private files or ambient credentials; fresh HOME/data/browser profile.
  * Set LH_MEDIA_SCREENSHOTS_DIR to capture optional expanded-media screenshots.
  */
+import { sideChatOpen } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -285,7 +286,6 @@ try {
 		fs.mkdirSync(screenshotDir, { recursive: true });
 		const panel = '[data-right-panel]:not([hidden])';
 		const show = '[aria-label="Show right panel"]:not([hidden])';
-		const nativeSide = '[data-testid="side-conversation-button"]';
 		const invert = '[aria-label="Invert figure brightness"]';
 		const ordinaryFigure = `[data-testid="visual-card"]:has(${invert})`;
 		for (const [mode, theme] of [['dark', 'default'], ['light', 'ivory']]) {
@@ -298,7 +298,7 @@ try {
 			await page.waitForSelector('[data-testid="md-mermaid-expand"]');
 			await page.waitForNetworkIdle();
 			if (mode === 'light') {
-				// The previous pass left a docked tab. Wait for its restore to finish
+				// The previous pass left a Side Chat tab. Wait for its restore to finish
 				// before hiding, rather than mistaking the pre-hydration gap for hidden.
 				await page.waitForSelector(panel, { visible: true });
 				await page.locator('[aria-label="Hide right panel"]').click();
@@ -308,13 +308,10 @@ try {
 				if (open) {
 					await page.setViewport({ width: 1440, height: 900 });
 					if (await page.$(show)) await page.locator(show).click();
-					else {
-						await page.$eval(nativeSide, button => button.click());
-						await page.locator('[aria-label="Dock side conversation"]').click();
-					}
+					else await page.locator(sideChatOpen).click();
 					await page.waitForSelector(panel, { visible: true });
 				}
-				for (const [width, height] of [[1440, 900], [640, 750]]) {
+				for (const [width, height] of [[1440, 900], [800, 750]]) {
 					await page.setViewport({ width, height });
 					await page.waitForFunction(() => !document.querySelector('[data-right-panel-motion]'));
 					assert.equal(!!await page.$(panel), open);

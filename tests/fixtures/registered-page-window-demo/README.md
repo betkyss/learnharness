@@ -22,38 +22,29 @@ is a second independent page; neither page needs a session or model credentials.
 
 ## Try it
 
-1. **Same live mount:** On A, click **Open registered float**, type a distinctive
-   draft, and open it again. There should be only one float and the draft and mount
-   number should be unchanged. Drag it to a recognizable position. Pin it to the
-   right panel, select its tab, then **Unpin**. The draft and mount number should
-   survive; it returns as a float. Do the same with **Open registered cover**: it
-   covers the page body, then pins as a tab and unpins back to a cover. If a float
-   overlaps the page buttons, drag it aside or pin it. Without `Element.moveBefore()`
-   (e.g. Safari), the same nodes move and the textarea draft should survive, but
-   focus/selection can be lost and embedded frames or media may reset.
-2. **Compare:** On A, pin **Registered float** and open **Registered panel**. They
-   are separate tabs despite sharing local ID `scratchpad`. The panel's **Open
-   registered cover here** passes its live page target explicitly. Pin that cover
-   too. Open both ad hoc widgets and pin them; their drafts survive live moves,
-   but they won't restore after leaving A.
-3. **Leave and return:** Go to B via the sidebar; nothing from A should appear
-   there. Return to A. The registered float and cover should be pinned again, with
-   blank drafts and new mounts; the registered panel should also return, and neither
-   ad hoc tab should reappear. Unpin the float (leave it open) and keep the cover
-   pinned. Reload A at the same origin in the same browser profile, or quit and
-   relaunch Electron with the same scratch profile and open A again. Expect a fresh
-   float near its saved geometry (clamped to fit) and a fresh pinned cover, both
-   with blank drafts. Unpin the cover, leave A, and return: an unpinned cover does
-   not reopen over the page.
-4. **Forget one vs. all:** Leave an open registered float on A and on B. In A,
-   click **Open registered float** again to obtain its current opening handle, then
+1. **Same live mount (desktop):** On A, click **Open registered float**, type a
+   distinctive draft in its tab, hide the right panel, and click Open again. It should
+   reveal and select the same tab, preserving the draft and mount number. Do the same
+   with **Open registered cover**. Neither should float, cover the main pane, or show
+   Pin/Undock; the button names describe the registered fallback presentations.
+2. **Compare:** Open **Registered panel**. It is a separate tab from **Registered
+   float** despite sharing local ID `scratchpad`. Its **Open registered cover here**
+   passes the exact page target. Open both ad hoc widgets: they are tabs on desktop,
+   but only the registered openings are remembered after leaving A.
+3. **Leave and return:** Hide the panel and go to B via the sidebar; nothing from A
+   should appear there. Return to A. The panel should stay hidden. Reveal it and
+   verify the three registered tabs return with fresh mounts and blank drafts, but
+   neither ad hoc tab returns. Repeat after reloading the same scratch profile.
+4. **Forget one vs. all:** Open the registered float on A and on B. In A, click
+   **Open registered float** again to obtain its current opening handle, then
    **Forget this page’s float** to dispose it. Leave and return: A stays closed; B
-   still restores its float. Open A's float again, then click **Forget float on all
-   pages**. This disposes the registration and re-registers the same factory. On
-   both pages (and after reload), the float should stay closed until opened again;
-   the same-ID registered panel should remain on A. The float's own **X**, the
-   cover's corner **X**, and a pinned window tab's **X** also forget the corresponding
-   opening rather than just hiding it.
+   still restores its tab. Open A's float again, then click **Forget float on all
+   pages**. Both pages should now stay closed until reopened; the same-ID registered
+   panel remains. The tab's X also forgets the corresponding opening.
+5. **Compatibility:** In a mobile viewport, a new registered float still floats and
+   a new registered cover still covers the page until optionally pinned. Leave the
+   mobile float open, then reload the same scratch profile in a desktop viewport.
+   Verify the saved float restores directly as a tab without stealing focus.
 
 **Downgrade caveat:** The new app reads historical v1 layouts and writes v2 when
 needed for the new window intents. The older app cannot restore a v2 layout and

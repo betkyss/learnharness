@@ -105,11 +105,10 @@ import { createCiteAction, type CitationEditTarget } from "@/components/citation
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
 import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
-import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover, SideThreadSheet } from "@/components/side-thread";
+import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadSheet } from "@/components/side-thread";
 import { attachOrientationScrollGuard } from "@/components/scroll-anchor";
 import { useMobileViewport } from "@/components/use-narrow-viewport";
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
-import { useNativeFloatingSideThread } from "./native-floating-side-thread";
 import { useRouter } from "next/navigation";
 import { PracticeDock } from "@/components/practice-dock";
 import { PluginProblemDockContent, type PluginProblemDockProps } from "./plugin-problem-dock";
@@ -1061,17 +1060,18 @@ export function Chat({
 	const pluginAbortTarget = useRef<PluginQuestionDismissalTarget | null>(null);
 	const pluginDismissal = useRef({ canonicalMessages, reconciliation, stop, dismissPluginQuestion });
 	pluginDismissal.current = { canonicalMessages, reconciliation, stop, dismissPluginQuestion };
+	const mobileViewport = useMobileViewport();
 	const closeAbortAsk = useCallback(() => { pluginAbortTarget.current = null; setAbortAsk(null); }, []);
 	useEffect(() => {
 		const onAbort = () => {
 			if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
 			const pluginQuestion = capturePluginQuestionDismissal(pluginDismissal.current.canonicalMessages);
 			const side = sideThreadStateRef.current;
-			const sideRoot = (side?.mode === "panel" ? rightPanelRef.current : sessionFindScopeRef.current)?.querySelector<HTMLElement>('[data-testid="side-thread"]') ?? null;
+			const sideRoot = (mobileViewport ? sessionFindScopeRef.current : rightPanelRef.current)?.querySelector<HTMLElement>('[data-testid="side-thread"]') ?? null;
 			const target = escAbortTarget({
 				abortAsk: abortAskRef.current !== null,
 				sideThread: !!side && isInteractionScopeEligible(sideRoot, controller) &&
-					(side.mode !== "popover" || !side.restored || !!sideRoot?.contains(document.activeElement)),
+					(!side.restored || !!sideRoot?.contains(document.activeElement)),
 				mermaidFocus: mermaidFocusRef.current !== null || figureFocusRef.current !== null,
 				planOpen: planOpenRef.current && !planDocked.current,
 				setupOpen: setupOpenRef.current,
@@ -1089,7 +1089,7 @@ export function Chat({
 		};
 		window.addEventListener("lh:kbd-abort-turn", onAbort);
 		return () => window.removeEventListener("lh:kbd-abort-turn", onAbort);
-	}, [controller]);
+	}, [controller, mobileViewport]);
 	const confirmAbort = useCallback(
 		(mode: AbortMode) => {
 			const pluginQuestion = pluginAbortTarget.current;
@@ -1699,7 +1699,6 @@ export function Chat({
 	 * is null, and the thinking field is left alone by design. */
 	const dictationWasActiveRef = useRef(false);
 	// The shell stays mounted through composer, quiz and practice variants.
-	const sideDockAnchor = useCallback(() => sessionFindScopeRef.current?.querySelector<HTMLElement>("[data-attachment-composer]") ?? null, []);
 
 	// CITE (2026-10-31): selected tutor text → a citation chip in the
 	// composer, then its comment popover. The transcript's scroll element
@@ -1820,7 +1819,7 @@ export function Chat({
 		return workingRef.current;
 	}, { canonicalMessages, truncated: hasEarlierMessages, historyReady: !busy && reconciliation === "ready" && (status === "ready" || status === "error") });
 	const sideNavigation = useRef(0);
-	const mobileViewport = useMobileViewport();
+
 	const nativePanel = findSurfaceBoundary(surfaceTarget)?.rightPanel;
 	const readVisibleNativePanel = useCallback(() => {
 		const snapshot = nativePanel?.getSnapshot();
@@ -1837,7 +1836,7 @@ export function Chat({
 		setMobilePin(previous => previous.open === open ? previous : { ...previous, open });
 	}, []);
 	const { restorePanel: restoreSidePanel, leave: leaveSideView } = sideThread;
-	const { cancelFloatingRestore, openSideThreadView, floatSideThreadView, closeSideThreadView, popoverProps } = useNativeFloatingSideThread(surfaceTarget, sideThread);
+	const { open: openSideThreadView, close: closeSideThreadView } = sideThread;
 	// A tail slice is not evidence that a remembered demo disappeared.
 	// Load its backing history before mounting the card or pruning its tab.
 	const hasDemoIntent = useSyncExternalStore(nativePanel?.subscribe ?? noPanelSubscription,
@@ -1850,6 +1849,10 @@ export function Chat({
 		const generation = {};
 		const sync = () => {
 			if (boundary.signal.aborted || !panel.isLayoutReady()) return;
+			if (panel.getLayout().floating?.some(entry => entry.id[0] === NATIVE_SIDE_PANEL)) {
+				panel.restoreLegacySideTab();
+				return;
+			}
 			const intent = panel.getLayout().entries.find(entry => entry.id[0] === NATIVE_SIDE_PANEL);
 			if (!intent?.nativeThread) return;
 			panel.requestRemembered(intent, generation, opening => {
@@ -1869,16 +1872,13 @@ export function Chat({
 		const id = sideThread.state?.threadId;
 		if (!id) return;
 		const navigation = ++sideNavigation.current;
-		const docked = sideThread.state?.mode === "panel";
 		void recording.finishFor(`side:${id}`).then(() => {
 			if (navigation !== sideNavigation.current) return;
-			if (docked) findSurfaceBoundary(surfaceTarget)?.rightPanel?.forgetIntent(NATIVE_SIDE_PANEL_IDENTITY);
+			findSurfaceBoundary(surfaceTarget)?.rightPanel?.forgetIntent(NATIVE_SIDE_PANEL_IDENTITY);
 			closeSideThreadView(id);
 			setMobilePinnedSheetOpen(false);
 		}, () => {}); // Keep the companion and its dictation error visible.
-	}, [recording.finishFor, sideThread.state?.threadId, sideThread.state?.mode, closeSideThreadView, surfaceTarget, setMobilePinnedSheetOpen]);
-	const expandSideThread = () => { sideNavigation.current++; sideThread.expand(); };
-	const floatSideThread = () => { sideNavigation.current++; floatSideThreadView(); };
+	}, [recording.finishFor, sideThread.state?.threadId, closeSideThreadView, surfaceTarget, setMobilePinnedSheetOpen]);
 	const revealDockedSideThread = useCallback(() => {
 		if (mobileViewport) return false;
 		const panel = findSurfaceBoundary(surfaceTarget)?.rightPanel;
@@ -1892,11 +1892,10 @@ export function Chat({
 	const openSideThread = useCallback((args: SideThreadOpenArgs) => {
 		revealDockedSideThread();
 		const navigation = ++sideNavigation.current;
-		cancelFloatingRestore();
 		const current = sideThread.state;
-		// An explicit floating opening supersedes a still-pending restored dock.
+		// An explicit opening supersedes a still-pending restored dock.
 		// Never let its delayed read retarget the newly chosen conversation.
-		if (current?.mode !== "panel") findSurfaceBoundary(surfaceTarget)?.rightPanel?.forgetIntent(NATIVE_SIDE_PANEL_IDENTITY);
+		if (!current) findSurfaceBoundary(surfaceTarget)?.rightPanel?.forgetIntent(NATIVE_SIDE_PANEL_IDENTITY);
 		const source = args.sourceMessageId ?? args.passage?.sourceMessageId ?? (args.questionCallId ? nativeMessages.find((message) => message.role === "assistant" &&
 			message.content.some((block) => block.type === "toolCall" && block.id === args.questionCallId))?.id : undefined);
 		const open = () => {
@@ -1907,7 +1906,7 @@ export function Chat({
 		if (current && current.segmentId !== sideSegmentId(nativeMessages, source) && recording.active && recording.destinationId === `side:${current.threadId}`) {
 			void recording.finishFor(`side:${current.threadId}`).then(open, () => {});
 		} else open();
-	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, openSideThreadView, cancelFloatingRestore, sideThread.state, revealDockedSideThread, surfaceTarget, mobileViewport, setMobilePinnedSheetOpen]);
+	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, openSideThreadView, sideThread.state, revealDockedSideThread, surfaceTarget, mobileViewport, setMobilePinnedSheetOpen]);
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
 	const sideDictationFor = (id: string) => {
@@ -1919,7 +1918,6 @@ export function Chat({
 			finish: () => recording.finishFor(destinationId),
 			clearError: recording.clearError };
 	};
-	const sideThreadComposer = useCallback(() => composerInputRef.current, []);
 	const sideState = sideThread.state;
 	const sideProps = sideState && {
 		state: sideState,
@@ -1930,19 +1928,38 @@ export function Chat({
 		onDraftChange: sideThread.saveDraft.bind(null, sideState.threadId),
 		onAsk: (text: string, retry?: boolean) => sideThread.ask(text, retry, sideState.threadId),
 		onStop: sideThread.stop,
-		onExpand: expandSideThread,
-		onFloat: floatSideThread,
 		onClose: closeSideThread,
 		onCurrentStep: goToCurrentSideStep,
 	};
 	// Mobile keeps the fullscreen presentation, but a passive pinned restore
 	// must not open a modal over the session or claim the learner's focus.
-	const showMobileSide = mobileViewport && (!!sideState && (mobilePin.open || (sideState.mode === "popover" && !sideState.restored)));
-	const pinnedSide = sideState?.mode === "panel" ? sideState : null;
-	const dockedSide = mobileViewport ? null : pinnedSide;
+	const showMobileSide = mobileViewport && mobilePin.open && !!sideState;
+
+	const dockedSide = mobileViewport ? null : sideState;
 	const savedNativeThread = nativePanel?.getLayout().entries.find(entry => entry.id[0] === NATIVE_SIDE_PANEL)?.nativeThread;
-	const pinnedThreadId = pinnedSide?.threadId;
-	const pinnedSegmentId = pinnedSide?.segmentId;
+	// Closing a tab removes its layout entry, not the last visited lesson segment.
+	const lastSideKey = `lh:last-side-segment:${chatId}`;
+	const lastSide = useRef<{ key: string; segment: string } | null>(null);
+	useEffect(() => {
+		if (!sideState) return;
+		lastSide.current = { key: lastSideKey, segment: sideState.segmentId };
+		try { localStorage.setItem(lastSideKey, sideState.segmentId); } catch { /* in-memory fallback */ }
+	}, [lastSideKey, sideState?.segmentId]);
+	const reopenSideChat = () => {
+		if (sideState) {
+			sideNavigation.current++;
+			revealDockedSideThread();
+			nativePanel?.region.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });
+			return;
+		}
+		let segment = savedNativeThread?.segmentId ?? (lastSide.current?.key === lastSideKey ? lastSide.current.segment : undefined);
+		try { segment ??= localStorage.getItem(lastSideKey) ?? undefined; } catch { /* storage unavailable */ }
+		const known = segment && (sideSegmentId(nativeMessages, segment) || sideThread.threads.some(t => t.anchor.messageId === segment));
+		const sourceMessageId = known ? segment : sideThread.threads.at(-1)?.anchor.messageId;
+		openSideThread({ sourceMessageId, anchor: { kind: "composer" } });
+	};
+	const pinnedThreadId = sideState?.threadId;
+	const pinnedSegmentId = sideState?.segmentId;
 	useLayoutEffect(() => {
 		// A mobile sheet can retarget an existing pin. Update the exact identity
 		// even though there is no native tab DOM, without selecting or revealing it.
@@ -1954,7 +1971,7 @@ export function Chat({
 	// The same pin can reattach after a narrow browser viewport without
 	// selecting it again or overwriting its saved hidden/MRU state.
 	const dockRestored = dockedSide && (dockedSide.restored || (dockedSide.threadId === savedNativeThread?.threadId && dockedSide.segmentId === savedNativeThread.segmentId));
-	const expandedSideSegment = !mobileViewport && (sideState?.mode === "popover" || nativePanelVisible) ? sideState?.segmentId : undefined;
+	const expandedSideSegment = !mobileViewport && nativePanelVisible ? sideState?.segmentId : undefined;
 	const sideEntryToggle = (sourceMessageId: string, element: HTMLElement) => {
 		if (expandedSideSegment === sourceMessageId) closeSideThread();
 		else openSideThread({ sourceMessageId, anchor: { kind: "element", element } });
@@ -2813,7 +2830,13 @@ export function Chat({
 				    LH wordmark band, so the header's border-b continues that
 				    band's bottom edge as one line across the app (owner, round 6). */}
 				<TopBar
-					companionReveal={<RightPanelRevealButton target={surfaceTarget} />}
+					companionReveal={<>
+						<Button className="lh-no-drag hidden shrink-0 md:inline-flex" variant="ghost" size="icon" aria-label="Open Side Chat" title="Side Chat"
+							onClick={reopenSideChat} disabled={!sideState && !savedNativeThread && !sideThread.currentSegmentId && !sideThread.threads.length}>
+							<MessageCircleQuestionIcon className="size-4" aria-hidden />
+						</Button>
+						<RightPanelRevealButton target={surfaceTarget} />
+					</>}
 					// While renaming the bar is NOT a drag surface: app-region:drag
 					// would eat the mousedown, so click-to-escape (below) could
 					// never fire. Rename mode is interactive mode (owner ask) —
@@ -3067,8 +3090,7 @@ export function Chat({
 					}}
 				/>
 				</Conversation>
-				{sideProps && (showMobileSide ? <SideThreadSheet {...sideProps} />
-					: !mobileViewport && sideState?.mode === "popover" ? <SideThreadPopover {...popoverProps} {...sideProps} composer={sideThreadComposer} dockAnchor={sideDockAnchor} /> : null)}
+				{sideProps && showMobileSide && <SideThreadSheet {...sideProps} />}
 
 				{/* The session-scoped focuses (chrome-melt wave, 2026-09-19): mounted
 				    INSIDE the session area — absolute inset-0 siblings of the scroller,
@@ -3109,7 +3131,7 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
-			<RightPanelRegion regionRef={rightPanelRef} onNativeClose={closeSideThread} onNativeFloat={floatSideThread} nativeTarget={surfaceTarget}
+			<RightPanelRegion regionRef={rightPanelRef} onNativeClose={closeSideThread} nativeTarget={surfaceTarget}
 				nativeThread={dockedSide ? { threadId: dockedSide.threadId, segmentId: dockedSide.segmentId } : undefined}
 				nativeRestored={Boolean(dockRestored)} native={dockedSide && sideProps && (
 					<SideThreadPanel><SideThreadBody key={dockedSide.threadId} {...sideProps} passageFocusReady={nativePanelVisible} /></SideThreadPanel>

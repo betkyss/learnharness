@@ -1,5 +1,6 @@
 /** Browser scroll regressions against the real dev UI and a keyless loopback fixture.
  * Run: node --test scripts/smoke-session-scroll.mjs (optional CHROME_PATH and LH_SCROLL_SMOKE_PORTS overrides). */
+import { sideChatPanel, sideChatSheet } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -271,7 +272,7 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 				await waitForOpacity(1);
 				assert.ok(await marginalia.evaluate(button => button.isConnected), "the same marginalia must fade back in");
 				await marginalia.click();
-				await page.waitForSelector('[data-testid="plan-popup"] svg[aria-label="Plan diagram"]', { visible: true, timeout: 5000 });
+				await page.waitForSelector('[data-right-panel] [data-testid="plan-popup"] svg[aria-label="Plan diagram"]', { visible: true, timeout: 5000 });
 				child.diagnostic(`Log widths with the sidebar open: ${JSON.stringify(narrow)}`);
 				assert.deepEqual(narrow.filter(({ scroll, client }) => scroll !== client), [], "narrow log must not overflow horizontally");
 			} finally {
@@ -631,7 +632,7 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 			};
 			const assertSpeakerRan = async () => {
 				assert.ok(await page.$(`${speaker}[data-clicked]`), "the inserted action still receives clicks");
-				assert.equal(await page.$('[data-testid="side-thread-popover"]'), null);
+				assert.equal(await page.$(`${sideChatPanel}, ${sideChatSheet}`), null);
 			};
 			const pickMenuItem = async (side, label) => {
 				await page.click(actionTrigger(side));
@@ -772,9 +773,9 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 				await expectFocus(trigger);
 				await verifyRailFrames('direct', 'menu');
 				await pickMenuItem(sideButton, "Ask a side question");
-				await page.waitForSelector('[data-testid="side-thread-popover"]');
+				await page.waitForSelector(sideChatPanel, { visible: true });
 				await page.keyboard.press("Escape");
-				await page.waitForSelector('[data-testid="side-thread-popover"]', { hidden: true });
+				await page.waitForSelector(sideChatPanel, { hidden: true });
 
 				// A teacher segment can consist of nothing but the pending dock
 				// question. Its side action still needs a reachable gutter target.
@@ -784,7 +785,7 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 				await page.waitForSelector(questionSide, { visible: true });
 				assert.equal(await page.$eval(questionSide, node => node.closest('[data-transcript-anchor]').getBoundingClientRect().height), 0);
 				await page.click(questionSide);
-				await page.waitForSelector('[data-testid="side-thread-popover"]');
+				await page.waitForSelector(sideChatSheet);
 
 				// A dock question after an answered question can start a new
 				// segment with a short Thinking row or no transcript row at all.
@@ -800,9 +801,9 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 					});
 					assert.ok(hit.hit, `${neighborId}: ${JSON.stringify(hit)}`);
 					await page.click(questionSide);
-					await page.waitForSelector('[data-testid="side-thread-popover"]', { timeout: 5000 });
+					await page.waitForSelector(sideChatSheet, { timeout: 5000 });
 					await page.keyboard.press("Escape");
-					await page.waitForSelector('[data-testid="side-thread-popover"]', { hidden: true });
+					await page.waitForSelector(sideChatSheet, { hidden: true });
 					const hostBoxes = await Promise.all([rect(lessonSide), rect(questionSide)]);
 					assert.ok(hostBoxes[0].bottom <= hostBoxes[1].top + 0.5, `${neighborId}: the segment buttons do not overlap`);
 					assert.ok(await page.$eval(lessonSide, node => !!node.closest('.lh-transcript-action-entry').querySelector('[data-source-message-id="lesson"]')), "in a mixed segment the explanation owns the rail");
@@ -813,7 +814,7 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 					await pickMenuItem(lessonSide, "Read explanation aloud");
 					await assertSpeakerRan();
 					await page.click(questionSide);
-					await page.waitForSelector('[data-testid="side-thread-popover"]');
+					await page.waitForSelector(sideChatSheet);
 				}
 
 				await request(base, "/api/settings/appearance", "PUT", { proseFontSize: 12 });
@@ -832,9 +833,9 @@ test("session scroll during submit (real Chrome)", { timeout: 180_000 }, async t
 				assert.deepEqual(await rect(previousSide), prior);
 				assert.ok(prior.bottom <= short.top + 0.5, "the short successor does not take any of the previous control's area");
 				await page.click(previousSide);
-				await page.waitForSelector('[data-testid="side-thread-popover"]');
+				await page.waitForSelector(sideChatSheet);
 				await page.keyboard.press("Escape");
-				await page.waitForSelector('[data-testid="side-thread-popover"]', { hidden: true });
+				await page.waitForSelector(sideChatSheet, { hidden: true });
 				await pickMenuItem(shortSide, "Read explanation aloud");
 				await assertSpeakerRan();
 

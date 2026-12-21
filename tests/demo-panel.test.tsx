@@ -48,7 +48,7 @@ const close = (title: string) => `[aria-label="Close ${title}"]`;
 const panelIframe = '[data-right-panel] [data-testid="demo-iframe"]';
 const inlineIframe = '[data-testid="transcript"] [data-testid="demo-iframe"]';
 
-it("opens demos lazily in separate tabs and moves the same iframe to and from the transcript", async () => {
+it("opens demos lazily in separate desktop tabs without pinning or moving iframes inline", async () => {
 	const fixture = await mountPluginChrome({ activate() {} }, <Session count={1} />);
 	try {
 		const { document, click, render } = fixture;
@@ -86,15 +86,10 @@ it("opens demos lazily in separate tabs and moves the same iframe to and from th
 		assert.ok(!visible(oscillator));
 		await click(button(open("Oscillator")));
 		assert.ok(visible(oscillator));
-		await click(button('[aria-label="Show Oscillator inline"]'));
-		assert.equal(document.querySelector(inlineIframe), oscillator);
-		assert.equal(oscillator.getAttribute("scrolling"), "no");
-		assert.ok(!visible(button(open("Oscillator"))));
-		assert.ok(visible(interference), "the other demo stays open");
-		await click(button('[aria-label="Pin Oscillator to right panel"]'));
-		assert.deepEqual(frames(), [interference, oscillator]);
-		assert.equal(oscillator.getAttribute("scrolling"), "auto");
-		assert.ok(visible(button(open("Oscillator"))));
+		assert.equal(document.querySelector(inlineIframe), null);
+		assert.equal(document.querySelector('[data-page-widget-pin], [data-right-panel-unpin]'), null);
+		assert.equal(panel.getSnapshot().entries.find(entry => entry.title === "Oscillator")?.unpin, undefined);
+		assert.deepEqual(frames(), [oscillator, interference]);
 		await click(button(close("Oscillator")));
 		assert.ok(!oscillator.isConnected);
 		assert.deepEqual(frames(), [interference]);
@@ -136,11 +131,11 @@ it("restores the same ordered tabs and selection on return, but not a live ifram
 		await render(<Session count={1} />);
 		assert.equal(document.querySelectorAll(panelIframe).length, 1);
 		assert.deepEqual(rightPanelLayouts(document).get(["session", "first"]).entries, [{ id: ["native-demo", first.id] }], "definitively deleted demo intent is removed");
-		await click(button('[aria-label="Show Oscillator inline"]'));
-		assert.ok(document.querySelector(inlineIframe));
+		assert.equal(panel.getSnapshot().entries[0]?.unpin, undefined, "restored tabs also have no unpin action");
+		await click(button(close("Oscillator")));
 		await render(<Session id="other" />);
 		await render(<Session count={1} />);
-		assert.equal(document.querySelector('iframe'), null, "a demo left inline is not started on return");
+		assert.equal(document.querySelector('iframe'), null, "a closed demo is not started on return");
 		assert.ok(visible(button(open("Oscillator"))));
 	} finally { await fixture.close(); }
 });
@@ -151,7 +146,7 @@ it("does not restore a saved tab from a provisional demo", async () => {
 	try {
 		const { document, render } = fixture;
 		const intent = { id: ["native-demo", first.id] } as const;
-		rightPanelLayouts(document).update(["session", "first"], old => ({ ...old, entries: [intent], recent: [intent.id], active: intent.id, visible: true }));
+		await act(async () => { rightPanelLayouts(document).update(["session", "first"], old => ({ ...old, entries: [intent], recent: [intent.id], active: intent.id, visible: true })); });
 		model.applyWireEvent({ type: "message_start", message: first });
 		await render(<Session model={model} />);
 		assert.ok(document.querySelector(open("Oscillator")), "the actual provisional card can still be opened manually");
@@ -181,13 +176,33 @@ it("Open can request room in a narrow desktop window without mounting a second i
 	} finally { await fixture.close(); }
 });
 
-it("a live page with no right panel does not advertise an actionable Open button", async () => {
-	const fixture = await mountPluginChrome({ activate() {} }, <Session withPanel={false} />);
-	try {
-		assert.ok(findCurrentSurfaceBoundary(fixture.document));
-		assert.equal(fixture.document.querySelector<HTMLButtonElement>(open("Oscillator"))?.disabled, true);
-	} finally { await fixture.close(); }
-});
+for (const mobile of [false, true]) {
+	it(`${mobile ? "mobile" : "a page with no right panel"} opens demos lazily inline`, async () => {
+		const fixture = await mountPluginChrome({ activate() {} }, <Session withPanel={mobile} />);
+		try {
+			const { document, click, render } = fixture;
+			if (mobile) await fixture.resize(640);
+			const button = document.querySelector<HTMLButtonElement>('[aria-label="Open Oscillator inline"]');
+			assert.ok(button && !button.disabled);
+			assert.equal(button.getAttribute("aria-expanded"), "false");
+			assert.equal(document.querySelector("iframe"), null);
+			await click(button);
+			assert.equal(button.getAttribute("aria-expanded"), "true");
+			const iframe = document.querySelector<HTMLIFrameElement>(inlineIframe);
+			assert.equal(iframe?.getAttribute("scrolling"), "no");
+			assert.ok(iframe?.parentElement?.querySelector('[data-testid="demo-download"]'));
+			assert.equal(document.querySelector('[data-page-widget-pin], [data-right-panel-unpin], ' + panelIframe), null);
+			assert.equal(findCurrentSurfaceBoundary(document)?.rightPanel?.getLayout().entries.length ?? 0, 0);
+			await click(button);
+			assert.equal(button.getAttribute("aria-expanded"), "false");
+			assert.equal(document.querySelector("iframe"), null);
+			await click(button);
+			await render(<Session id="other" withPanel={mobile} />);
+			await render(<Session withPanel={mobile} />);
+			assert.equal(document.querySelector("iframe"), null, "inline demos aren't restored on return");
+		} finally { await fixture.close(); }
+	});
+}
 
 for (const prefetch of ["skipped", "missing steer", "HTTP failure"] as const) {
 	it(`an open streamed demo survives reattach (${prefetch}) and canonical settlement`, { timeout: 5000 }, async () => {

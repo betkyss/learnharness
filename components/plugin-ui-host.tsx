@@ -25,7 +25,7 @@ import { anchorContentScope, bindPluginContentScope } from "./plugin-content-sco
 import { registerEditorTabHandler } from "./plugin-editor-tab";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { HostDialog } from "@/components/host-dialog";
-import { findCurrentSurfaceBoundary, requireSurfaceBoundary, type SurfaceBoundary } from "./plugin-surface-targets";
+import { findCurrentSurfaceBoundary, pluginWindowTabMount, requireSurfaceBoundary, usesPluginWindowTab, type SurfaceBoundary } from "./plugin-surface-targets";
 import { PluginSurface } from "./plugin-surface-shell";
 import { PluginFloatingWindow } from "./plugin-floating-window";
 import type { FloatingFrame } from "./floating-window-geometry";
@@ -37,16 +37,18 @@ import { isInteractionElementVisible, useInteractionLayers, useOptionalInteracti
 export { PluginSettingsRows } from "@/components/plugin-settings-rows";
 
 const openRegisteredWidget = Symbol();
-export interface RegisteredWindowPresentation {
+export type RegisteredWindowPresentation = {
 	boundary: SurfaceBoundary;
 	passive: boolean;
+	close(): void;
+	failed(): void;
+} & ({ tab: PanelIntent } | {
+	tab?: never;
 	pinned?: PanelIntent;
 	frame?: FloatingFrame;
 	intent(frame?: FloatingFrame): PanelIntent;
 	commitFrame(frame: FloatingFrame): void;
-	close(): void;
-	failed(): void;
-}
+});
 
 export interface PluginUiFactoryOptions { signal: AbortSignal; pluginId?: string; onError?: (error: unknown) => void }
 interface Runtime {
@@ -61,6 +63,14 @@ interface Runtime {
 	anchor?: HTMLElement;
 	closePageWidget?(): CloseOutcome;
 	onRenderError?(): void;
+}
+interface WidgetPanel<Props> {
+	state: RightPanelState;
+	title(props: Props): string;
+	onClose(props: Props): PluginSidePanelProps["onClose"];
+	signal: AbortSignal;
+	remembered?: { intent: PanelIntent; explicit: boolean };
+	reveal?: boolean;
 }
 interface WidgetEntry {
 	id: number;
@@ -162,7 +172,7 @@ export function createPluginUiStore() {
 			// Identity is this UI owner's exact element, not a plugin id or selector.
 			const menus = new WeakMap<HTMLElement, { close(): boolean }>();
 			const popovers = new WeakMap<HTMLElement, () => CloseOutcome>();
-			function mount<Props>(container: HTMLElement, props: Props, options: PluginWidgetOptions, render: (props: Props, runtime: Runtime) => ReactNode, nativeSignal?: AbortSignal, surface = false, validate?: (props: Props) => void, contentRecords: readonly string[] = [], onMount?: (runtime: Runtime, current: () => Props) => void, admitChange?: (props: Props, value: unknown) => boolean, panel?: { state: RightPanelState; title: (props: Props) => string; onClose: (props: Props) => PluginSidePanelProps["onClose"]; signal: AbortSignal }): PluginWidgetHandle<Props> {
+			function mount<Props>(container: HTMLElement, props: Props, options: PluginWidgetOptions, render: (props: Props, runtime: Runtime) => ReactNode, nativeSignal?: AbortSignal, surface = false, validate?: (props: Props) => void, contentRecords: readonly string[] = [], onMount?: (runtime: Runtime, current: () => Props) => void, admitChange?: (props: Props, value: unknown) => boolean, panel?: WidgetPanel<Props>): PluginWidgetHandle<Props> {
 				const scope = new AbortController();
 				const target = container.ownerDocument.createElement("div");
 				target.dataset.pluginUiWidget = "";
@@ -245,7 +255,11 @@ export function createPluginUiStore() {
 						target.tabIndex = -1;
 						target.dataset.rightPanelEntry = "";
 						const opener = container.ownerDocument.activeElement;
-						panel.state.add({ id: panelId, title: panel.title(current), root: target, opener: opener instanceof HTMLElement ? opener : null, close: runtime.closePanel! });
+						const entry = { id: panelId, title: panel.title(current), root: target,
+							opener: !panel.remembered || panel.remembered.explicit ? (opener instanceof HTMLElement ? opener : null) : null, close: runtime.closePanel! };
+						if (panel.remembered) panel.state.attachRemembered(entry, panel.remembered.intent, panel.remembered.explicit);
+						else panel.state.add(entry);
+						if (panel.reveal && !disposed) panel.state.revealEntry(panelId);
 					}
 					publish();
 				}
@@ -271,6 +285,22 @@ export function createPluginUiStore() {
 				const dockable = options.dockable === true;
 				const props = (explicitOptions ? propsOrOptions : targetOrProps) as Props;
 				const boundary = registered?.boundary ?? requireSurfaceBoundary(explicitOptions ? targetOrProps as PluginSurfaceTarget : findCurrentSurfaceBoundary(document)?.target);
+				const validate = (props: Props) => {
+					if (kind === "floating") validateFloatingWindow(props);
+					else {
+						validateSurfaceBackground(props);
+						if (dockable && (typeof props.title !== "string" || !props.title.trim())) throw new TypeError("Dockable surface title must be nonblank.");
+					}
+				};
+				if (registered?.tab || (!registered && usesPluginWindowTab(boundary, dockable))) {
+					const tab = pluginWindowTabMount(boundary);
+					if (!tab) throw new Error("Right panel target is no longer active");
+					const explicit = !registered?.passive;
+					return mount(tab.slot, props, options, (props, runtime) => <PluginPanelBody {...props} pluginId={pluginId} runtime={runtime} />,
+						boundary.signal, false, validate, [], runtime => { runtime.onRenderError = registered?.failed; }, undefined,
+						{ state: tab.state, title: props => props.title, onClose: props => props.onClose, signal: boundary.signal,
+							remembered: registered?.tab && { intent: registered.tab, explicit }, reveal: explicit });
+				}
 				const original = kind === "cover" ? boundary.stack!.querySelector<HTMLElement>("[data-session-surface-mounts]")! : boundary.body;
 				const focused = original.ownerDocument.activeElement;
 				const opener = !registered?.passive && focused instanceof HTMLElement ? focused : null;
@@ -287,13 +317,7 @@ export function createPluginUiStore() {
 								if (runtime.signal.aborted || runtime.dock?.getSnapshot()) return;
 								frame = next; registered.commitFrame(next);
 							})}>{content}</PluginFloatingWindow>;
-				}, boundary.signal, true, props => {
-					if (kind === "floating") validateFloatingWindow(props);
-					else {
-						validateSurfaceBackground(props);
-						if (dockable && (typeof props.title !== "string" || !props.title.trim())) throw new TypeError("Dockable surface title must be nonblank.");
-					}
-				}, [], (runtime, current) => {
+				}, boundary.signal, true, validate, [], (runtime, current) => {
 					runtime.beforeDispose = beforeDispose;
 					runtime.onRenderError = registered?.failed;
 					let closing = false;
@@ -468,10 +492,8 @@ export function createPluginUiStore() {
 					const panel = boundary.rightPanel;
 					const slot = panel?.region.querySelector<HTMLElement>("[data-right-panel-mounts]");
 					if (!panel || !slot?.isConnected) throw new Error("Right panel target is no longer active");
-					return mount(slot, props, options, (props, runtime) => <div role="region" aria-label={props.title} data-plugin-shortcut-owner={pluginId}
-						className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-						<div className="min-h-0 flex-1 overflow-auto"><PluginContent content={props.content} runtime={runtime} className="h-full w-full" /></div>
-					</div>, boundary.signal, false, props => {
+					return mount(slot, props, options, (props, runtime) => <PluginPanelBody {...props} pluginId={pluginId} runtime={runtime} />,
+						boundary.signal, false, props => {
 						if (typeof props.title !== "string" || !props.title.trim()) throw new TypeError("Side panel title must be nonblank.");
 					}, [], undefined, undefined, { state: panel, title: props => props.title, onClose: props => props.onClose, signal: boundary.signal });
 				},
@@ -528,6 +550,13 @@ function PluginMenu({ anchor, items, label, preferredSide = "down", closeMenu, r
 				try { void Promise.resolve(item.onSelect()).then(() => close()).catch(runtime.report); } catch (error) { runtime.report(error); }
 			}}>{item.label}</button>)}</div>
 	</MenuShell>;
+}
+
+function PluginPanelBody({ title, content, pluginId, runtime }: Pick<PluginSidePanelProps, "title" | "content"> & { pluginId?: string; runtime: Runtime }) {
+	return <div role="region" aria-label={title} data-plugin-shortcut-owner={pluginId}
+		className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+		<div className="min-h-0 flex-1 overflow-auto"><PluginContent content={content} runtime={runtime} className="h-full w-full" /></div>
+	</div>;
 }
 
 function PluginContent({ content, runtime, className }: Pick<PluginDialogProps, "content"> & { runtime: Runtime; className?: string }) {

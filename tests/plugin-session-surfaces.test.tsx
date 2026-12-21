@@ -10,7 +10,7 @@ import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "..
 import { findCurrentSurfaceBoundary, findSurfaceBoundary } from "../components/plugin-surface-targets.ts";
 import { isInteractionScopeEligible } from "../components/plugin-input-focus.ts";
 import { HostDialog } from "../components/host-dialog.tsx";
-import { SideThreadBody, SideThreadPanel, SideThreadPopover, type SideThreadHandlers } from "../components/side-thread.tsx";
+import { SideThreadBody, SideThreadPanel, type SideThreadHandlers } from "../components/side-thread.tsx";
 import { RightPanelRegion, RightPanelRevealButton } from "../components/right-panel.tsx";
 import { panelChromeMinimum, panelMinimumFrame, panelWidth, fitRightPanelTabs } from "../components/right-panel-state.ts";
 import { capturePluginQuestionKey, ownPluginQuestionKeys } from "../components/plugin-question-keys.ts";
@@ -28,7 +28,7 @@ const { PlanPopup } = await import("../components/plan-block.tsx");
 for (const [key, descriptor] of bootstrapGlobals) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
 
 type Handle = PluginWidgetHandle<PluginSurfaceProps>;
-interface ViewOptions { active?: boolean; viewKey?: string; nativeView?: boolean; nativePlan?: boolean; settings?: boolean; retainedHidden?: boolean; helper?: boolean; dockedHelper?: boolean; tooltipContainer?: HTMLElement; dictation?: SideThreadHandlers["dictation"] }
+interface ViewOptions { active?: boolean; viewKey?: string; nativeView?: boolean; nativePlan?: boolean; settings?: boolean; retainedHidden?: boolean; dockedHelper?: boolean; tooltipContainer?: HTMLElement; dictation?: SideThreadHandlers["dictation"] }
 interface Fixture {
 	ui: PluginUi;
 	store: ReturnType<typeof createPluginUiStore>;
@@ -65,7 +65,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 	let token: PluginSurfaceTarget | undefined;
 	let controller!: InteractionLayersController;
 	let helperCloses = 0;
-	let state: Required<Omit<ViewOptions, "tooltipContainer" | "dictation">> & Pick<ViewOptions, "tooltipContainer" | "dictation"> = { active: true, viewKey: "session-a", nativeView: false, nativePlan: false, settings: false, retainedHidden: false, helper: false, dockedHelper: false };
+	let state: Required<Omit<ViewOptions, "tooltipContainer" | "dictation">> & Pick<ViewOptions, "tooltipContainer" | "dictation"> = { active: true, viewKey: "session-a", nativeView: false, nativePlan: false, settings: false, retainedHidden: false, dockedHelper: false };
 	function Boundary() {
 		controller = useInteractionLayers();
 		const body = useRef<HTMLDivElement>(null);
@@ -78,14 +78,11 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 			<main ref={frame} data-page-frame="" data-host-main="" style={{ isolation: "isolate" }}><div><RightPanelRevealButton target={token} /><div ref={body} data-page-main-body="" data-session-body="" className="relative flex min-h-0 flex-1">
 				<div data-native-body=""><h2 tabIndex={-1}>Session</h2><input data-native-input="" /><button>Native Submit</button></div>
 				{onMount && <DirectViewMount ui={ui} mount={onMount} />}
-				{state.helper && <SideThreadPopover state={{ threadId: "helper", segmentId: "segment", messages: [], answering: false, streamText: "", mode: "popover", anchor: { kind: "element", element: document.body } }} chatId="fixture"
-					composer={() => document.querySelector("[data-native-input]")} draft="Retained helper draft"
-					onAsk={async () => true} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => { helperCloses++; }} />}
 				<SurfaceRegion target={token}>{state.nativeView && <NativeFocus />}{state.nativePlan && !planClosed && <PlanPopup messages={[]} onClose={() => setPlanClosed(true)} />}</SurfaceRegion>
 			</div><div data-floating-chrome="" style={chromeStyle}>Floating page chrome</div></div>
-				<RightPanelRegion regionRef={panel} onNativeClose={() => { helperCloses++; }} onNativeFloat={() => {}} native={state.dockedHelper && <SideThreadPanel><SideThreadBody
-					state={{ threadId: "helper", segmentId: "segment", messages: [], answering: false, streamText: "", mode: "panel", anchor: { kind: "element", element: document.body } }}
-					draft="Docked draft" dictation={state.dictation} onAsk={async () => true} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => { helperCloses++; }} /></SideThreadPanel>} />
+				<RightPanelRegion regionRef={panel} onNativeClose={() => { helperCloses++; }} native={state.dockedHelper && <SideThreadPanel><SideThreadBody
+					state={{ threadId: "helper", segmentId: "segment", messages: [], answering: false, streamText: "", anchor: { kind: "element", element: document.body } }}
+					draft="Docked draft" dictation={state.dictation} onAsk={async () => true} onStop={() => {}} onClose={() => { helperCloses++; }} /></SideThreadPanel>} />
 			</main>
 			{state.tooltipContainer && createPortal(<TooltipProvider><Tooltip open><TooltipTrigger>Owned hint trigger</TooltipTrigger><TooltipContent>Owned passive hint</TooltipContent></Tooltip></TooltipProvider>, state.tooltipContainer)}
 			<HostDialog open={state.settings} onClose={() => "blocked"} aria-label="Global Settings"><h2>Settings</h2><input data-settings-input="" /></HostDialog>
@@ -125,29 +122,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 		}
 	}
 }
-it("an already-open floating helper is native session content: covered and inactive, then restored without losing its draft", async () => withFixture(async f => {
-	await f.render({ helper: true });
-	const boundary = findSurfaceBoundary(f.target())!;
-	const helper = document.querySelector<HTMLElement>("[data-testid='side-thread-popover']")!;
-	const input = helper.querySelector<HTMLTextAreaElement>("textarea")!;
-	assert.equal(helper.parentElement === boundary.body, true, "fixed geometry does not escape native-body coverage via a body portal");
-	assert.equal(f.controller.getSnapshot().length, 0, "the companion is not a popup that blocks its main composer");
-	assert.equal(isInteractionScopeEligible(input, f.controller), true);
-	assert.equal(isInteractionScopeEligible(document.querySelector("[data-native-input]"), f.controller), true);
-	const handle = await f.open("Cover the native session", inputContent("Plugin input"));
-	assert.equal(helper.hasAttribute("inert"), true);
-	assert.equal(helper.getAttribute("aria-hidden"), "true");
-	assert.equal(isInteractionScopeEligible(input, f.controller), false);
-	assert.equal(input.value, "Retained helper draft");
-	await f.escape(input);
-	assert.equal(f.helperCloses, 0, "even a queued key targeting the covered field cannot close the helper");
-	assert.equal(helper.hasAttribute("inert"), false);
-	assert.equal(helper.hasAttribute("aria-hidden"), false);
-	assert.equal(isInteractionScopeEligible(input, f.controller), true);
-	assert.equal(document.querySelector("[data-testid='side-thread-popover']") === helper, true);
-	assert.equal(input.value, "Retained helper draft");
-	handle.dispose();
-}));
+
 
 const inputContent = (label: string): PluginUiContent => container => {
 	const input = document.createElement("input"); input.setAttribute("aria-label", label); container.append(input);
@@ -216,32 +191,32 @@ it("a floating window's content replacement and plugin/page expiry clean up with
 	assert.equal(document.querySelector("[data-plugin-floating-window]"), null);
 }));
 
-it("a pinned cover follows title and latest dismissal updates without replacing its content", async () => withFixture(async f => {
+it("a mobile pinned cover follows title and latest dismissal updates without replacing its content", async () => withFixture(async f => {
 	const caller = new AbortController();
 	const input = document.createElement("input");
 	const closed: string[] = [];
 	let signal!: AbortSignal;
 	let cleanups = 0;
 	let handle!: Handle;
-	await act(async () => { handle = f.ui.openSurface(f.target(), { title: "Original", onClose: () => { closed.push("stale"); }, content(root, mounted) {
-		signal = mounted;
-		root.append(input);
-		return () => { cleanups++; };
-	} }, { signal: caller.signal, dockable: true }); });
+	const width = window.innerWidth;
+	try {
+		window.innerWidth = 430;
+		await act(async () => { handle = f.ui.openSurface(f.target(), { title: "Original", onClose: () => { closed.push("stale"); }, content(root, mounted) {
+			signal = mounted;
+			root.append(input);
+			return () => { cleanups++; };
+		} }, { signal: caller.signal, dockable: true }); });
+	} finally { window.innerWidth = width; }
 	const pin = (title: string) => document.querySelector<HTMLElement>(`[aria-label='Pin ${title} to right panel']`)!;
-	const unpin = (title: string) => document.querySelector<HTMLElement>(`[aria-label='Unpin ${title}']`)!;
 	await act(async () => { pin("Original").click(); });
 	assert.ok(input.closest("[data-right-panel-entry]"));
 	assert.equal(document.querySelector("[data-native-body]")?.hasAttribute("inert"), false);
 	await act(async () => { handle.update({ title: "Renamed", onClose: () => { closed.push("latest"); } }); });
 	assert.equal(document.querySelector("[role='tab'][aria-selected='true']")?.textContent, "Renamed");
 	assert.equal(signal.aborted, false);
-	await act(async () => { unpin("Renamed").click(); });
-	assert.ok(input.closest("[data-session-surface-mounts]"));
-	assert.equal(document.querySelector("[data-native-body]")?.hasAttribute("inert"), true);
+	assert.equal(document.querySelector("[aria-label='Unpin Renamed']"), null);
 	assert.equal(cleanups, 0);
 	assert.deepEqual(closed, []);
-	await act(async () => { pin("Renamed").click(); });
 	await act(async () => { document.querySelector<HTMLElement>("[aria-label='Close Renamed']")!.click(); });
 	assert.equal(signal.aborted, true);
 	assert.equal(cleanups, 1);
@@ -895,8 +870,8 @@ it("the shared panel retains inactive native and plugin bodies, reselects them, 
 	assert.equal(boundary.rightPanel!.region.parentElement, boundary.frame);
 	assert.equal(boundary.body.contains(boundary.rightPanel!.region), false);
 	assert.equal(document.querySelectorAll("[role='tab']").length, 1);
-	assert.equal(document.querySelector('[data-right-panel-header] [role="tab"]')?.textContent, "Side question");
-	assert.ok(document.querySelector('[data-right-panel-header] [aria-label="Float side conversation"]'));
+	assert.equal(document.querySelector('[data-right-panel-header] [role="tab"]')?.textContent, "Side Chat");
+	assert.equal(document.querySelector('[data-right-panel-header] [aria-label="Float side conversation"]'), null);
 	assert.equal(native.querySelector('[data-testid="side-thread-header"]'), null);
 	assert.ok(document.querySelector('[data-right-panel-header] [aria-label="Close side conversation"]'));
 	assert.equal(document.querySelectorAll('[aria-label="Close side conversation"]').length, 1);
@@ -917,11 +892,17 @@ it("the shared panel retains inactive native and plugin bodies, reselects them, 
 	assert.equal(isInteractionScopeEligible(document.querySelector("[data-native-input]"), f.controller), true);
 	assert.equal(f.controller.getTopLayer(), null);
 	assert.equal(native.querySelector('[aria-label="Close side conversation"]'), null, "multi-entry tabs supply the only X for native and plugin entries");
-	const tabCloses = document.querySelectorAll('[data-right-panel-tab-close]');
-	assert.equal(tabCloses.length, 2);
-	for (const close of tabCloses) assert.ok(close.querySelector('svg.lucide-x[aria-hidden="true"]'));
 	const tab = (title: string) => [...document.querySelectorAll<HTMLButtonElement>("[role='tab']")].find(button => button.textContent === title)!;
-	await act(async () => tab("Side question").click());
+	const assertActiveClose = (title: string, label: string) => {
+		const closes = document.querySelectorAll('[data-right-panel-tab-close]');
+		assert.equal(closes.length, 1, "inactive slots do not render a close button");
+		assert.equal(closes[0]?.getAttribute("aria-label"), label);
+		assert.ok(closes[0]?.querySelector('svg.lucide-x[aria-hidden="true"]'));
+		assert.equal(closes[0]?.parentElement, tab(title).parentElement);
+	};
+	assertActiveClose("Reader", "Close Reader");
+	await act(async () => tab("Side Chat").click());
+	assertActiveClose("Side Chat", "Close side conversation");
 	assert.equal(isInteractionScopeEligible(helperInput, f.controller), true);
 	assert.equal(isInteractionScopeEligible(reader, f.controller), false);
 	assert.equal(helperInput.value, "Docked draft");
@@ -1028,7 +1009,7 @@ it("a side panel stays eligible beside main-only covers, obeys global modal elig
 	assert.notEqual(f.target(), token); assert.equal(document.querySelector("[data-panel-field]"), null);
 }));
 
-it("hide/show retains live native and plugin entries, retires popup focus, and closes exact inactive tabs", async () => withFixture(async f => {
+it("hide/show retains live native and plugin entries, retires popup focus, and closes the selected tab", async () => withFixture(async f => {
 	await f.render({ dockedHelper: true });
 	const state = findSurfaceBoundary(f.target())!.rightPanel!;
 	const reveal = document.querySelector<HTMLButtonElement>("[data-right-panel-reveal]")!;
@@ -1061,8 +1042,10 @@ it("hide/show retains live native and plugin entries, retires popup focus, and c
 	await act(async () => state.select(native.id));
 	assert.equal(state.region.hidden, false); assert.equal(nativeInput.value, "Docked draft");
 	assert.equal(nativeInput, native.root.querySelector("textarea"));
+	assert.equal(document.querySelector('[aria-label="Close Reader"]'), null, "Reader must be selected before its X is available");
+	await act(async () => state.select(reader.id));
 	await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close Reader"]')!.click());
-	assert.equal(state.getSnapshot().active, native.id, "inactive close does not select it");
+	assert.equal(state.getSnapshot().active, native.id, "closing Reader restores the most recently active tab");
 	assert.equal(closes, 1); assert.equal(cleanups, 1); assert.equal(signal.aborted, true);
 	assert.equal(state.region.hasAttribute('data-right-panel-motion'), false, 'X never animates');
 	await act(async () => state.hide());
@@ -1184,7 +1167,7 @@ it("opening, selecting and closing a companion transfers focus from its retiring
 	let other!: typeof reader;
 	await act(async () => { reader = f.ui.openSidePanel({ title: "Reader", content: anchor }, { signal: f.lifetime.signal }); });
 	const readerEntry = state.getSnapshot().entries.find(entry => entry.title === "Reader")!;
-	const native = state.getSnapshot().entries.find(entry => entry.title === "Side question")!;
+	const native = state.getSnapshot().entries.find(entry => entry.title === "Side Chat")!;
 	const focusMenu = async () => {
 		await act(async () => { f.ui.openMenu(anchor, { items: [{ key: "one", label: "One", onSelect() {} }] }, { signal: f.lifetime.signal }); });
 		const item = document.querySelector<HTMLElement>("[role='menuitem']")!;
@@ -1213,7 +1196,7 @@ it("nested popup ownership follows anchors through portals and deferred restore 
 	const anchor = document.createElement("button"); anchor.textContent = "Anchor";
 	await act(async () => { f.ui.openSidePanel({ title: "Reader", content: anchor }, { signal: f.lifetime.signal }); });
 	const reader = state.getSnapshot().entries.find(entry => entry.title === "Reader")!;
-	const native = state.getSnapshot().entries.find(entry => entry.title === "Side question")!;
+	const native = state.getSnapshot().entries.find(entry => entry.title === "Side Chat")!;
 	const parent = document.createElement("div"), child = document.createElement("div"), nestedAnchor = document.createElement("button"), field = document.createElement("button");
 	parent.append(nestedAnchor); child.append(field); document.body.append(parent, child);
 	let retireParent!: () => void, retireChild!: () => void;
@@ -1300,7 +1283,7 @@ it("shared control focus handles compose with active, hidden and expired compani
 	const open = async () => act(async () => { f.ui.openSidePanel({ title: "Shared controls", content, onClose() { closes++; } }, { signal: f.lifetime.signal }); });
 	await open();
 	const entry = state.getSnapshot().entries.find(entry => entry.title === "Shared controls")!;
-	const native = state.getSnapshot().entries.find(entry => entry.title === "Side question")!;
+	const native = state.getSnapshot().entries.find(entry => entry.title === "Side Chat")!;
 	select.focus(); assert.equal(document.activeElement, entry.root.querySelector("button[data-thin-select]"));
 	toggle.focus(); assert.equal(document.activeElement, entry.root.querySelector('[role="switch"]'));
 	options.focus(); assert.equal(document.activeElement, entry.root.querySelector('[data-plugin-choice="a"]'));
@@ -1356,21 +1339,67 @@ it("right panel width accounts for real overlay clearance even when the ordinary
 	assert.equal(panelWidth(500, 0, 300), 0);
 });
 
-it("right panel tabs fit naturally, shrink without reserving inactive close space, then overflow in stable order with active always visible", () => {
-	const ids = ['a','b','c','d','e'];
-	const natural = [82, 96, 127, 150, 180];
-	const all = fitRightPanelTabs(ids, 'e', 720, 16, natural);
-	assert.deepEqual([...all.visible], ids); assert.ok(all.reserveInactive);
-	const shrink = fitRightPanelTabs(ids, 'e', 336, 16, natural);
-	assert.deepEqual(shrink.hidden, []); assert.equal(shrink.reserveInactive, false);
-	const cramped = fitRightPanelTabs(ids, 'e', 240, 16, natural);
-	assert.deepEqual(ids.filter(id => cramped.visible.has(id)), ['a','b','e']);
-	assert.deepEqual(cramped.hidden, ['c','d']);
-	const tight = fitRightPanelTabs(ids, 'c', 115, 16, natural);
-	assert.deepEqual([...tight.visible], ['c']); assert.deepEqual(tight.hidden, ['a','b','d','e']); assert.equal(tight.minWidth, 64);
-	const impossible = fitRightPanelTabs(ids, 'e', 75, 16, natural);
-	assert.deepEqual([...impossible.visible], ['e']); assert.equal(impossible.minWidth, 35);
+it("right panel tab fit charges only the active tab for its X and reserves compact More chrome", () => {
+	const ids = ['a', 'b', 'c', 'd', 'e'];
+	// 64px active + 4 × 40px inactive + 4 × 2px gaps, without More.
+	const all = fitRightPanelTabs(ids, 'e', 232, 16);
+	assert.deepEqual([...all.visible], ids);
+	assert.deepEqual(all.hidden, []);
+	assert.equal(all.activeMin, 64);
+	assert.equal(all.inactiveMin, 40);
+	// Three slots require 64px active + 2 × 40px inactive + 3 × 2px gaps + 28px More.
+	const cramped = fitRightPanelTabs(ids, 'e', 178, 16);
+	assert.deepEqual([...cramped.visible], ['a', 'b', 'e']);
+	assert.deepEqual(cramped.hidden, ['c', 'd']);
+	const justBelow = fitRightPanelTabs(ids, 'e', 177.99, 16);
+	assert.deepEqual([...justBelow.visible], ['a', 'e']);
+	const tight = fitRightPanelTabs(ids, 'c', 75, 16);
+	assert.deepEqual([...tight.visible], ['c']);
+	assert.deepEqual(tight.hidden, ['a', 'b', 'd', 'e']);
+	assert.equal(tight.activeMin, 45, 'the active tab uses the width left by More and its gap');
 });
+
+it("the right panel tab strip reselects overflowed tabs with arrows, Home, End and More", async () => withFixture(async f => {
+	for (const title of ["Alpha", "Beta", "Gamma", "Delta"]) {
+		await act(async () => { f.ui.openSidePanel({ title, content: inputContent(`${title} draft`) }, { signal: f.lifetime.signal }); });
+	}
+	const strip = document.querySelector<HTMLElement>('[data-right-panel-tab-strip]')!;
+	const visible = () => [...strip.querySelectorAll('[data-right-panel-tab-slot]:not([hidden]) [role="tab"]')].map(tab => tab.textContent);
+	const more = () => strip.querySelector<HTMLButtonElement>('[data-right-panel-more]');
+	const active = () => strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
+	const resize = (width: number) => act(async () => {
+		Object.defineProperty(strip, 'getBoundingClientRect', { configurable: true, value: () => ({ width }) });
+		window.dispatchEvent(new window.Event('resize'));
+	});
+	await resize(136);
+	assert.deepEqual(visible(), ['Alpha', 'Delta']);
+	active().focus();
+	const press = async (key: string, expected: string) => {
+		const event = new window.Event('keydown', { bubbles: true, cancelable: true });
+		Object.defineProperty(event, 'key', { value: key });
+		await act(async () => document.activeElement?.dispatchEvent(event));
+		assert.equal(event.defaultPrevented, true);
+		assert.equal(active().textContent, expected);
+		assert.equal(document.activeElement, active(), 'focus follows the selected tab even if it was hidden');
+		assert.equal(active().getAttribute('tabindex'), '0');
+	};
+	await press('ArrowRight', 'Alpha');
+	await press('ArrowLeft', 'Delta');
+	await press('ArrowLeft', 'Gamma');
+	await press('Home', 'Alpha');
+	await press('End', 'Delta');
+	await act(async () => more()!.click());
+	const items = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="right-panel-more-menu"] [role="menuitem"]')];
+	assert.deepEqual(items.map(item => item.textContent), ['Beta', 'Gamma']);
+	await act(async () => items[0]!.click());
+	assert.deepEqual(visible(), ['Alpha', 'Beta']);
+	assert.equal(document.activeElement, active());
+	assert.equal(active().textContent, 'Beta');
+	assert.equal(more()?.getAttribute('aria-expanded'), 'false');
+	await resize(192);
+	assert.deepEqual(visible(), ['Alpha', 'Beta', 'Gamma', 'Delta']);
+	assert.equal(more(), null);
+}));
 
 it("right panel width clamps to actual body dimensions without negative or covering geometry", () => {
 	assert.equal(panelWidth(352, 1000), 352);

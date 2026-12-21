@@ -2,6 +2,7 @@
  * Run: LH_PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node scripts/smoke-focus-interactions.mjs
  * With Playwright installed locally, omit LH_PLAYWRIGHT_MODULE. Install its Chromium first.
  */
+import { sideChatClose, sideChatOpen } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -94,14 +95,12 @@ try {
 		if (url.origin !== origin || route.request().method() === "POST") return route.abort();
 		return url.pathname === "/api/events" ? route.fulfill({ status: 204 }) : route.continue();
 	});
-	await page.addInitScript(() => localStorage.setItem("lh:side-thread-mode", "panel"));
 	const [response] = await Promise.all([
 		page.waitForResponse(r => r.url().endsWith(`/api/chats/${chat.id}/side-chats`) && r.ok(), { timeout: 90000 }),
 		page.goto(`${origin}/chat/${chat.id}`, { waitUntil: "domcontentloaded", timeout: 90000 }),
 	]);
 	await response.finished();
 	const panel = page.getByTestId("side-thread-panel");
-	const floating = page.getByTestId("side-thread-popover");
 	const sideEditor = page.getByTestId("side-thread-input");
 	const composer = page.getByTestId("composer").locator("[data-file-path-input]");
 	const comment = page.getByRole("textbox", { name: "Comment on selected text" });
@@ -141,31 +140,32 @@ try {
 	await selectWord("Scalars", ask);
 	await passage("Scalars");
 	await focusIs(sideEditor);
-	await page.keyboard.type(" stays docked");
-	assert.equal(await sideEditor.inputValue(), "My draft stays docked");
+	await page.keyboard.type(" stays in Side Chat");
+	assert.equal(await sideEditor.inputValue(), "My draft stays in Side Chat");
 	await history.waitFor();
-	await snap("01-repeat-ask-docked");
+	await snap("01-repeat-ask-in-tab");
 
-	await page.getByRole("button", { name: "Float side conversation" }).click();
-	await floating.waitFor();
-	// Move the newly floated window off the tutor paragraphs with the real drag handle.
-	const header = await floating.getByTestId("side-thread-header").boundingBox();
-	assert.ok(header);
-	await page.mouse.move(header.x + 120, header.y + header.height / 2);
-	await page.mouse.down();
-	await page.mouse.move(1120, 360, { steps: 10 });
-	await page.mouse.up();
+	await page.getByRole("button", { name: "Hide right panel", exact: true }).click();
+	await panel.waitFor({ state: "hidden" });
 	await selectWord("Coordinates", ask);
+	await panel.waitFor();
 	await passage("Coordinates");
 	await focusIs(sideEditor);
-	assert.equal(await sideEditor.inputValue(), "My draft stays docked");
-	await page.keyboard.press("End"); // Float remounts the textarea; the insertion position is not part of Ask.
-	await page.keyboard.type(" and floating");
-	assert.equal(await sideEditor.inputValue(), "My draft stays docked and floating");
+	assert.equal(await sideEditor.inputValue(), "My draft stays in Side Chat");
+	await page.keyboard.press("End");
+	await page.keyboard.type(" after hiding");
+	const retainedDraft = "My draft stays in Side Chat after hiding";
+	assert.equal(await sideEditor.inputValue(), retainedDraft);
 	await history.waitFor();
-	await snap("02-repeat-ask-floating");
-	await page.getByRole("button", { name: "Close side conversation" }).click();
-	await floating.waitFor({ state: "hidden" });
+	await snap("02-repeat-ask-after-hide");
+	await page.locator(sideChatClose).click();
+	await panel.waitFor({ state: "hidden" });
+	await page.locator(sideChatOpen).click();
+	await panel.waitFor();
+	assert.equal(await sideEditor.inputValue(), retainedDraft);
+	await focusIs(sideEditor);
+	await page.locator(sideChatClose).click();
+	await panel.waitFor({ state: "hidden" });
 
 	// Put the caret in the middle; an end-of-field focus would falsely pass an append-only test.
 	await composer.click();

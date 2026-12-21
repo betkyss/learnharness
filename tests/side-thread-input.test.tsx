@@ -11,7 +11,7 @@ import type { SideThreadState } from "../components/use-side-thread.ts";
 let dispose: (() => Promise<void>) | undefined;
 afterEach(async () => { await dispose?.(); dispose = undefined; });
 
-async function fixture(recording: boolean, mode: "popover" | "panel" = "popover", restored = false) {
+async function fixture(recording: boolean, restored = false) {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	// Linkedom has no native oninput property; advertise modern input
 	// support so React does not select its legacy IE value-change polyfill.
@@ -33,7 +33,7 @@ async function fixture(recording: boolean, mode: "popover" | "panel" = "popover"
 	let saved = ""; let toggles = 0; let finishes = 0; let mainSubmits = 0;
 	const levelRef = { current: 0 };
 	let state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", messages: [], answering: false,
-		streamText: "", mode, anchor: { kind: "composer" }, restored };
+		streamText: "", anchor: { kind: "composer" }, restored };
 	let passageFocusReady = true;
 	function Harness() {
 		useEnterSubmits(() => { mainSubmits++; });
@@ -45,7 +45,7 @@ async function fixture(recording: boolean, mode: "popover" | "panel" = "popover"
 				toggle: () => { toggles++; }, finish: async () => {
 					finishes++; saved = "Dictated clarification"; setDraft(saved); setActive(false);
 				} }}
-			onAsk={async (text) => { sent.push(text); saved = ""; setDraft(saved); return true; }} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => {}} />;
+			onAsk={async (text) => { sent.push(text); saved = ""; setDraft(saved); return true; }} onStop={() => {}} onClose={() => {}} />;
 	}
 	dispose = async () => {
 		await act(async () => root.unmount());
@@ -85,8 +85,8 @@ test("the dictate chord in the side composer is consumed locally, not also sent 
 	assert.equal(reachedWindow, 0);
 });
 
-test("docked side-control Enter stays native and cannot submit the main question", async () => {
-	const f = await fixture(false, "panel");
+test("side-control Enter stays native and cannot submit the main question", async () => {
+	const f = await fixture(false);
 	const button = document.querySelector<HTMLButtonElement>('[data-testid="side-dictation-toggle"]')!;
 	const enter = Object.assign(new f.dom.window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" });
 	await act(async () => { button.dispatchEvent(enter); });
@@ -96,24 +96,20 @@ test("docked side-control Enter stays native and cannot submit the main question
 	assert.equal(f.toggles(), 1);
 });
 
-test("restored side dock never autofocuses until an explicit open or presentation change", async () => {
-	const f = await fixture(false, "panel", true);
+test("restored side tab never autofocuses until an explicit open", async () => {
+	const f = await fixture(false, true);
 	assert.deepEqual(f.focused, []);
 	await f.changeThread({ answering: true, streamText: "Live answer" });
 	assert.deepEqual(f.focused, [], "stream updates must not claim focus");
 	await f.changeThread({ restored: undefined });
 	assert.equal(f.focused.at(-1), document.querySelector("textarea"));
-	await f.changeThread({ mode: "popover" });
-	assert.equal(f.focused.length, 2, "explicit floating still requests focus");
-	await f.changeThread({ mode: "panel" });
-	assert.equal(f.focused.length, 3, "explicit docking still requests focus");
 	await f.changeThread({ threadId: "side_next", segmentId: "next" });
-	assert.equal(f.focused.length, 4, "explicit conversation switch still requests focus");
+	assert.equal(f.focused.length, 2, "explicit conversation switch still requests focus");
 	assert.equal(f.focused.at(-1), document.querySelector("textarea"));
 });
 
 test("a repeated selection Ask focuses the editor without reacting to quote clearance or a covered scope", async () => {
-	const f = await fixture(false, "panel");
+	const f = await fixture(false);
 	const input = document.querySelector("textarea")!;
 	const passage = { text: "Selected tutor wording", sourceMessageId: "lesson" };
 	await f.changeThread({ pendingPassage: passage });
@@ -126,8 +122,8 @@ test("a repeated selection Ask focuses the editor without reacting to quote clea
 	assert.equal(f.focused.length, 2, "covered editors cannot take focus");
 });
 
-test("a docked selection Ask waits for reveal and does not refocus on later tab switches", async () => {
-	const f = await fixture(false, "panel", true);
+test("a tabbed selection Ask waits for reveal and does not refocus on later tab switches", async () => {
+	const f = await fixture(false, true);
 	await f.setPassageFocusReady(false);
 	await f.changeThread({ pendingPassage: { text: "Selected tutor wording", sourceMessageId: "lesson" } });
 	assert.deepEqual(f.focused, []);
@@ -173,7 +169,7 @@ test("SideThreadSheet mounts fullscreen HostDialog with header swipe-down dismis
 	let closed = 0;
 	const state: SideThreadState = {
 		threadId: "side_mobile", segmentId: "lesson", messages: [], answering: false,
-		streamText: "", mode: "popover", anchor: { kind: "composer" },
+		streamText: "", anchor: { kind: "composer" },
 	};
 	dispose = async () => {
 		await act(async () => root.unmount());
@@ -191,8 +187,6 @@ test("SideThreadSheet mounts fullscreen HostDialog with header swipe-down dismis
 				chatId="chat_1"
 				onAsk={async () => true}
 				onStop={() => {}}
-				onExpand={() => {}}
-				onFloat={() => {}}
 				onClose={() => { closed++; }}
 			/>
 		</InteractionLayersProvider>,

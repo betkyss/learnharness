@@ -8,9 +8,10 @@ export type PluginUiCallback<T = void> = (value: T) => void | Promise<void>;
 /** Required caller lifetime, combined with plugin activation and any owning host
  * surface lifetime. Pass a per-mount signal for UI inside a view. */
 export interface PluginWidgetOptions { signal: AbortSignal }
-/** Opening-time options for a covering surface or floating window only. */
+/** Opening-time options for a page surface or floating window. */
 export interface PluginDockableWidgetOptions extends PluginWidgetOptions {
-	/** Opt in to the host's Pin control when the owning page can show its right panel. Defaults to false. */
+	/** Open directly as a desktop right-panel tab; on mobile opt in to Pin
+	 * when the owning page can show its right panel. Defaults to false. */
 	dockable?: boolean;
 }
 /** Control one registration/mount; handles do not persist plugin values. */
@@ -257,7 +258,8 @@ export interface PluginSurfaceProps {
 	content: PluginUiContent;
 	onClose?: () => void | Promise<void>;
 }
-/** A page-owned nonmodal window with host drag, resize and close controls. */
+/** A page-owned nonmodal window with host drag, resize and close controls
+ * when presented as a float, not a desktop tab. */
 export interface PluginFloatingWindowProps {
 	/** Accessible name and visible window caption. Also labels the tab when pinned. */
 	title: string;

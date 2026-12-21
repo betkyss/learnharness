@@ -12,6 +12,7 @@
  *     timeoutMs: 30_000,
  *   });
  */
+import { sideChatOpen, sideChatPanel } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { constants } from "node:fs";
 import { access, mkdir, stat, writeFile } from "node:fs/promises";
@@ -101,9 +102,9 @@ export async function assertModalKnowledgePicker(page) {
 /** Permanent real registry → Chat regression, independently callable without
  * the broad model/worker campaign. Caller supplies existing public actions. */
 export async function verifySessionHelperShortcutOwnership({ page, chord, openSurface, closeSurface }) {
-	const helperSelector = '[data-testid="side-thread-popover"]';
+	const helperSelector = sideChatPanel;
 	const inputSelector = '[data-testid="side-thread-input"]';
-	const nativeEntry = '[data-testid="side-conversation-button"]';
+	const nativeEntry = sideChatOpen;
 	const draft = "Registry shortcut retained helper draft";
 	assert.equal(await page.$(helperSelector), null, "Start with the native helper closed");
 	await page.focus(nativeEntry); await chord("j");
@@ -113,7 +114,7 @@ export async function verifySessionHelperShortcutOwnership({ page, chord, openSu
 	try {
 		await openSurface();
 		await page.waitForFunction(() => !!document.activeElement?.closest('[data-plugin-session-surface]'));
-		assert.equal(await helper.evaluate(node => node.isConnected && !!node.closest('[inert], [aria-hidden="true"]')), true, "Same open native helper starts covered");
+		assert.equal(await helper.evaluate(node => node.isConnected && !node.closest('[inert], [aria-hidden="true"]')), true, "The main-only surface leaves the Side Chat tab mounted and interactive");
 		await chord("j");
 		// Let the real command's async finishFor/React close settle on the RED
 		// baseline; checking immediately after dispatch can hide the regression.
@@ -123,8 +124,8 @@ export async function verifySessionHelperShortcutOwnership({ page, chord, openSu
 			covered: !!node.closest('[inert], [aria-hidden="true"]'), draft: node.querySelector(inputSelector)?.value,
 			surfaceOwnsFocus: !!document.activeElement?.closest('[data-plugin-session-surface]'),
 		}), { helperSelector, inputSelector });
-		assert.equal(covered.same, true, "Registry Mod+J must not close/unmount a covered Chat helper");
-		assert.equal(covered.covered && covered.surfaceOwnsFocus, true); assert.equal(covered.draft, draft);
+		assert.equal(covered.same, true, "Registry Mod+J must not close Side Chat while focus belongs to the main cover");
+		assert.equal(covered.covered, false); assert.equal(covered.surfaceOwnsFocus, true); assert.equal(covered.draft, draft);
 		await closeSurface();
 		await page.waitForSelector('[data-plugin-session-surface]', { hidden: true });
 		assert.equal(await helper.evaluate(node => node.isConnected && !node.closest('[inert], [aria-hidden="true"]')), true);

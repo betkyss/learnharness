@@ -21,10 +21,12 @@ fence names. Do not install this build into a Community `plugins/drawing-pad/` f
   accessible name, and label in **More plugin actions** say **Draw (unsent)** when
   visible ink is eligible for the next learner content submission in that session.
   X/Escape closes without sending or discarding.
-- On hosts with registered page windows, **Pin to side** moves the open pad into
-  the right panel. Unpin returns it to the main pane. Hiding the panel keeps the
-  pad open. If you leave a session with its pad pinned, it comes back pinned when
-  you return. Closing the pad forgets the pin, not the session's unsent work.
+- On desktop, **Draw** opens directly in a right-panel tab, without Pin or Undock.
+  Hiding the panel keeps the pad open. An open tab returns when you revisit its
+  session. Closing the tab forgets the opening, not the session's unsent work.
+  Mobile keeps the main-pane pad with the existing **Pin to side** and Unpin controls
+  when the right panel is available. Older hosts without registered window support
+  use the main-pane pad.
 - A revealed, available built-in question shows question/context/options in the host's
   actual order. A native practice problem shows its statement. Public `mountMarkdown`
   preserves the host's Markdown/math rendering. Unrevealed questions, custom question

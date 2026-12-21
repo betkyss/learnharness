@@ -1,3 +1,4 @@
+import { sideChatOpen, sideChatPanel } from "./tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 
 export const inlineMarkdownSample = [
@@ -405,12 +406,11 @@ async function checkMobileSideQuestion(page, screenshot) {
 		});
 	}
 	await page.setViewport({ width: 1440, height: 900 });
-	const dock = '[aria-label="Dock side conversation"]';
-	await page.waitForSelector(dock, { visible: true });
-	await page.click(dock);
-	const pinnedAnswer = '[data-testid="side-thread-panel"] [data-testid="side-helper-message"] p';
-	await page.waitForSelector(pinnedAnswer);
-	assertInlineMarkdown(await page.$eval(pinnedAnswer, measureInlineMarkdown), reference, "pinned Side question");
+	const tabAnswer = `${sideChatPanel} [data-testid="side-helper-message"] p`;
+	// The sheet may have had no desktop layout entry yet. Open explicitly.
+	await page.locator(sideChatOpen).click();
+	await page.waitForSelector(tabAnswer, { visible: true });
+	assertInlineMarkdown(await page.$eval(tabAnswer, measureInlineMarkdown), reference, "Side Chat tab");
 	await screenshot?.("inline-code-desktop-panel");
 	await page.setViewport({ width: 390, height: 900 });
 	return reference;

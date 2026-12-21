@@ -15,6 +15,7 @@ const pref = "lh:right-panel-layout";
 const panelId = ["plugin", "fixture", "shared"] as const;
 const floatingId = ["plugin-window", "fixture", "shared"] as const;
 const coverId = ["plugin-window", "fixture", "cover"] as const;
+const plainId = ["plugin-window", "fixture", "plain"] as const;
 function Page({ view, session }: { view: string; session?: boolean }) {
 	const body = useRef<HTMLDivElement>(null), frame = useRef<HTMLDivElement>(null), region = useRef<HTMLElement>(null);
 	const targetRef = useRef<ReturnType<typeof usePageSurfaceBoundary>>(undefined);
@@ -32,7 +33,7 @@ const boundary = () => { const current = findCurrentSurfaceBoundary(document); a
 const panel = () => { const current = boundary().rightPanel; assert.ok(current); return current; };
 const get = (selector: string) => { const element = document.querySelector<HTMLElement>(selector); assert.ok(element, selector); return element; };
 
-async function fixture(storage: Map<string, string>, fail: (id: string) => boolean = () => false, beforeActivation?: Promise<void>) {
+async function fixture(storage: Map<string, string>, fail: (id: string) => boolean = () => false, beforeActivation?: Promise<void>, viewport: "desktop" | "mobile" = "desktop") {
 	let ctx!: PluginFrontendContext, float!: PluginPageWindowRegistration, cover!: PluginPageWindowRegistration, oldPanel!: PluginSidePanelRegistration;
 	const mounts: { id: string; context: PluginSidePanelContext; input: HTMLInputElement }[] = [];
 	const cleanups: string[] = [], writes: string[] = [];
@@ -47,23 +48,31 @@ async function fixture(storage: Map<string, string>, fail: (id: string) => boole
 		oldPanel = context.registerSidePanel({ id: "shared", title: "Existing companion", mount: mount("old") });
 		float = context.registerPageWindow({ id: "shared", title: "Floating", dockable: true, mount: mount("float") });
 		cover = context.registerPageWindow({ id: "cover", title: "Cover", presentation: "surface", dockable: true, mount: mount("cover") });
+		context.registerPageWindow({ id: "plain", title: "Plain", mount: mount("plain") });
 		assert.throws(() => context.registerPageWindow({ id: "cover", title: "Other", mount: mount("duplicate") }), /Duplicate/);
 		assert.throws(() => context.registerPageWindow({ id: "a/other", title: "Other", mount: mount("invalid") }), /route-safe/);
 		await beforeActivation;
 	} }, tree(), { prepareDom(dom) {
 		const previous = Object.getOwnPropertyDescriptor(dom.window, "localStorage");
+		const previousWidth = Object.getOwnPropertyDescriptor(dom.window, "innerWidth");
+		if (viewport === "mobile") Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 430 });
 		Object.defineProperty(dom.window, "localStorage", { configurable: true, value: {
 			getItem: (key: string) => storage.get(key) ?? null,
 			setItem: (key: string, value: string) => { writes.push(value); storage.set(key, value); },
 		} });
-		return () => { if (previous) Object.defineProperty(dom.window, "localStorage", previous); else Reflect.deleteProperty(dom.window, "localStorage"); };
+		return () => {
+			if (previous) Object.defineProperty(dom.window, "localStorage", previous); else Reflect.deleteProperty(dom.window, "localStorage");
+			if (previousWidth) Object.defineProperty(dom.window, "innerWidth", previousWidth);
+		};
 	} });
 	return { ...f, ctx, float, cover, oldPanel, mounts, cleanups, writes, enter: (view = "first", session = false) => f.render(tree(view, session)) };
 }
 
-it("registered floats use one exact page opening, remember placement and remount fresh without stealing focus", async () => {
+const mobileFixture = (storage: Map<string, string>) => fixture(storage, undefined, undefined, "mobile");
+
+it("mobile registered floats use one exact page opening, remember placement and remount fresh without stealing focus", async () => {
 	const storage = new Map<string, string>();
-	const f = await fixture(storage);
+	const f = await mobileFixture(storage);
 	try {
 		assert.equal(f.mounts.length, 0);
 		const target = boundary().target;
@@ -95,9 +104,9 @@ it("registered floats use one exact page opening, remember placement and remount
 	} finally { await f.close(); }
 });
 
-it("persistent pin commits only after a successful move, coexists with the old panel namespace, and returns pinned or transient as appropriate", async () => {
+it("mobile pin commits only after a successful move, coexists with the old panel namespace, and returns pinned or transient as appropriate", async () => {
 	const storage = new Map<string, string>();
-	let f = await fixture(storage);
+	let f = await mobileFixture(storage);
 	try {
 		await act(async () => { f.oldPanel.open(); f.float.open(); });
 		await act(async () => panel().hide());
@@ -134,7 +143,7 @@ it("persistent pin commits only after a successful move, coexists with the old p
 		await act(async () => { panel().hide(); panel().setPreferredWidth(456); });
 	} finally { await f.close(); }
 
-	f = await fixture(storage);
+	f = await mobileFixture(storage);
 	try {
 		const snapshot = panel().getSnapshot();
 		assert.deepEqual(snapshot.entries.map(entry => entry.identity), [panelId, floatingId, coverId]);
@@ -167,8 +176,8 @@ it("persistent pin commits only after a successful move, coexists with the old p
 	} finally { await f.close(); }
 });
 
-it("registered surfaces preserve the requested cover background across Pin and Unpin; default covers stay dimmed", async () => {
-	const f = await fixture(new Map());
+it("mobile registered surfaces preserve the requested cover background across Pin and Unpin; default covers stay dimmed", async () => {
+	const f = await mobileFixture(new Map());
 	try {
 		const props: PluginRegisteredPageWindow = { id: "paper", title: "Paper", presentation: "surface", background: "opaque", dockable: true, mount() {} };
 		let paper!: PluginPageWindowRegistration, defaultCover!: ReturnType<PluginPageWindowRegistration["open"]>;
@@ -196,7 +205,6 @@ for (const hidden of [false, true]) {
 		try {
 			const departed = boundary().target;
 			await act(async () => { f.oldPanel.open(); f.cover.open(); });
-			await f.click(get("[data-page-surface-corner-pin]"));
 			const first = f.mounts.find(mount => mount.id === "cover")!;
 			const firstPanel = panel();
 			if (hidden) await act(async () => firstPanel.hide());
@@ -231,13 +239,11 @@ for (const hidden of [false, true]) {
 	});
 }
 
-it("omitted close with no current page leaves the hidden pin alone; an explicit expired target still throws", async () => {
+it("omitted close with no current page leaves the hidden tab alone; an explicit expired target still throws", async () => {
 	const f = await fixture(new Map());
 	try {
 		const departed = boundary().target;
-		await act(async () => { f.cover.open(); });
-		await f.click(get("[data-page-surface-corner-pin]"));
-		await act(async () => panel().hide());
+		await act(async () => { f.cover.open(); panel().hide(); });
 		const remembered = layout();
 		await f.render(<PluginWidgets />);
 		assert.equal(findCurrentSurfaceBoundary(document), undefined);
@@ -343,3 +349,127 @@ it("six legacy cover call shapes stay in the page body and live-only", async () 
 		assert(!storage.get(pref)?.includes("plugin-window"));
 	} finally { await f.close(); }
 });
+
+const mainWindowChrome = '[data-plugin-floating-window], [data-plugin-session-surface], [data-page-widget-pin], [data-right-panel-unpin]';
+
+it("desktop registered windows use one exact tab, reveal on reopen, and restore fresh without taking focus", async () => {
+	const storage = new Map<string, string>();
+	const f = await fixture(storage);
+	try {
+		const target = boundary().target, state = panel();
+		let stale!: ReturnType<PluginPageWindowRegistration["open"]>;
+		let expansions = 0;
+		await act(async () => state.setNarrow(true, () => { expansions++; }));
+		await act(async () => { stale = f.float.open(target); });
+		assert.equal(expansions, 1, "desktop Open can request room for its tab");
+		assert.equal(state.getSnapshot().visible, false);
+		assert.equal(document.querySelector(mainWindowChrome), null, "too little room must not produce a cover or float");
+		await act(async () => state.setNarrow(false));
+		const first = f.mounts[0]!;
+		first.input.value = "retained draft";
+		await act(async () => { f.cover.open(); state.hide(); });
+		assert.equal(state.getSnapshot().visible, false);
+		await act(async () => f.float.open());
+		assert.equal(state.getSnapshot().visible, true);
+		assert.deepEqual(state.getSnapshot().entries.map(entry => entry.identity), [floatingId, coverId]);
+		assert.equal(state.getSnapshot().entries.find(entry => entry.id === state.getSnapshot().active)?.identity?.[2], "shared");
+		assert.equal(f.mounts.length, 2);
+		assert.equal(first.input.value, "retained draft");
+		assert.equal(first.context.surfaceTarget, target);
+		assert.equal(first.input.closest("[data-right-panel]"), state.region);
+		assert.equal(document.querySelector(mainWindowChrome), null);
+		assert.equal(layout().floating, undefined);
+		await act(async () => state.hide());
+		const saved = storage.get(pref);
+		await f.enter("second");
+		assert.equal(first.context.signal.aborted, true);
+		assert.throws(() => f.float.open(target), /no longer active/);
+		get("[data-main-focus]").focus();
+		await f.enter();
+		assert.equal(panel().getSnapshot().visible, false);
+		assert.equal(document.activeElement, get("[data-main-focus]"));
+		assert.equal(f.mounts.length, 4);
+		assert.notEqual(f.mounts[2]?.context.signal, first.context.signal);
+		assert.equal(f.mounts[2]?.input.value || "", "");
+		await act(async () => stale.dispose());
+		assert.equal(storage.get(pref), saved, "a stale handle cannot forget the restored tab");
+		await act(async () => f.float.open());
+		assert.equal(panel().getSnapshot().visible, true);
+		assert.equal(f.mounts.length, 4, "selecting a restored tab is not a new mount");
+		await f.click(get('[data-right-panel-tab-close][aria-label="Close Floating"]'));
+		assert.deepEqual(layout().entries.map(entry => entry.id), [coverId]);
+		assert.equal(f.mounts[2]?.context.signal.aborted, true);
+	} finally { await f.close(); }
+});
+
+for (const existingPanel of [false, true]) {
+	it(`desktop promotes saved dockable floats without disturbing ${existingPanel ? "the hidden existing panel" : "non-dockable windows"}`, async () => {
+		const frame = { x: 16, y: 32, width: 400, height: 300 };
+		const storage = new Map([[pref, JSON.stringify({ version: 2, views: [{ key: ["plugin-view", "fixture", "first"], layout: {
+			entries: existingPanel ? [{ id: panelId }] : [], active: existingPanel ? panelId : null, recent: existingPanel ? [panelId] : [], visible: false, width: 456,
+			floating: [{ id: floatingId, frame }, { id: plainId, frame }, { id: coverId, frame }],
+		} }] })]]);
+		let finish!: () => void;
+		const activation = new Promise<void>(resolve => { finish = resolve; });
+		const f = await fixture(storage, undefined, activation);
+		try {
+			assert.equal(layout().floating?.length, 3, "wait for an activated source before converting saved placement");
+			get("[data-main-focus]").focus();
+			await act(async () => finish());
+			assert.equal(document.activeElement, get("[data-main-focus]"));
+			const state = panel(), snapshot = state.getSnapshot();
+			const ids = [...(existingPanel ? [panelId] : []), floatingId, coverId];
+			assert.deepEqual(snapshot.entries.map(entry => entry.identity), ids);
+			assert.deepEqual(snapshot.entries.find(entry => entry.id === snapshot.active)?.identity, existingPanel ? panelId : coverId);
+			assert.equal(snapshot.visible, !existingPanel);
+			assert.equal(snapshot.preferredWidth, 456);
+			assert.deepEqual(layout().entries.map(entry => entry.id), ids);
+			assert.deepEqual(layout().floating, [{ id: plainId, frame }]);
+			assert.equal(boundary().body.querySelectorAll("[data-plugin-floating-window]").length, 1, "only the non-dockable window floats");
+			assert.ok(get('[data-testid="plugin-floating-window"][aria-label="Plain"]').contains(f.mounts.find(mount => mount.id === "plain")!.input));
+			assert.equal(document.querySelector('[data-plugin-session-surface], [data-page-widget-pin], [data-right-panel-unpin]'), null);
+			await act(async () => f.float.open());
+			assert.equal(state.getSnapshot().visible, true);
+			assert.equal(f.mounts.filter(mount => mount.id === "float").length, 1);
+		} finally { finish(); await f.close(); }
+	});
+}
+
+for (const method of ["openSurface", "openFloatingWindow"] as const) {
+	it(`desktop ad hoc ${method} mounts only a temporary tab and retains it across hide/show`, async () => {
+		const f = await fixture(new Map());
+		try {
+			const state = panel(), caller = new AbortController();
+			const field = document.createElement("textarea");
+			let mounts = 0, cleanups = 0, closes = 0;
+			let handle!: PluginWidgetHandle<PluginSurfaceProps>;
+			await act(async () => {
+				handle = f.ctx.ui[method](boundary().target, { title: "Ad hoc", content(root) {
+					mounts++; root.append(field); return () => { cleanups++; };
+				}, onClose() { assert.fail("stale close handler"); } }, { signal: caller.signal, dockable: true });
+			});
+			assert.equal(mounts, 1);
+			assert.equal(state.getSnapshot().visible, true);
+			assert.equal(field.closest("[data-right-panel-entry]"), state.getSnapshot().entries[0]?.root);
+			assert.equal(document.querySelector(mainWindowChrome), null);
+			assert.equal(boundary().body.querySelector("[inert]"), null);
+			field.value = "draft";
+			await act(async () => state.hide());
+			await act(async () => handle.update({ title: "Renamed tab", onClose() { closes++; } }));
+			assert.equal(field.isConnected, true);
+			assert.equal(field.value, "draft");
+			assert.equal(cleanups, 0);
+			await act(async () => state.show());
+			assert.equal(state.getSnapshot().entries[0]?.title, "Renamed tab");
+			await f.click(get('[data-right-panel-tab-close][aria-label="Close Renamed tab"]'));
+			assert.equal(closes, 1);
+			assert.equal(cleanups, 1);
+			assert.equal(field.isConnected, false);
+			assert.deepEqual(layout().entries, []);
+			assert.equal(layout().floating, undefined);
+			await f.enter("second"); await f.enter();
+			assert.equal(state.getSnapshot().entries.length, 0);
+			assert.equal(mounts, 1);
+		} finally { await f.close(); }
+	});
+}

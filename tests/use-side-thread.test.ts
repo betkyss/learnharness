@@ -13,10 +13,8 @@ describe("one durable side companion", () => {
 		const first = open();
 		assert.equal(first.threadId, "side_lesson");
 		assert.equal(first.messages.length, 1);
-		const docked = reduce(first, { type: "mode", mode: "panel" });
-		const quoted = reduce(docked, { type: "open", segmentId: "lesson", anchor, passage: { text: "Selected words", sourceMessageId: "lesson" } })!;
+		const quoted = reduce(first, { type: "open", segmentId: "lesson", anchor, passage: { text: "Selected words", sourceMessageId: "lesson" } })!;
 		assert.equal(quoted.threadId, first.threadId);
-		assert.equal(quoted.mode, "panel");
 		assert.equal(quoted.messages, first.messages);
 		assert.equal(quoted.pendingPassage?.text, "Selected words");
 	});
@@ -30,17 +28,12 @@ describe("one durable side companion", () => {
 		state = reduce(state, { type: "accepted", threadId: thread.id });
 		assert.equal(state?.pendingPassage, passage, "retry does not consume a new question’s quote");
 	});
-	it("keeps docking when switching to the current step, with separate histories", () => {
-		const docked = reduce(open(), { type: "mode", mode: "panel" });
-		const next = reduce(docked, { type: "open", segmentId: "next", anchor })!;
-		assert.equal(next.mode, "panel"); assert.equal(next.threadId, "side_next"); assert.deepEqual(next.messages, []);
-		assert.equal(docked?.messages, thread.messages);
-	});
-	it("reopens a closed companion in the last chosen mode", () => {
-		const closed = reduce(reduce(open(), { type: "mode", mode: "panel" }), { type: "close" });
-		assert.equal(closed, null);
-		assert.equal(reduce(closed, { type: "open", segmentId: "lesson", anchor, mode: "panel" })?.mode, "panel");
-		assert.equal(reduce(null, { type: "open", segmentId: "lesson", anchor })?.mode, "popover");
+	it("keeps separate histories when switching to the current step", () => {
+		const earlier = open();
+		const next = reduce(earlier, { type: "open", segmentId: "next", anchor })!;
+		assert.equal(next.threadId, "side_next");
+		assert.deepEqual(next.messages, []);
+		assert.equal(earlier.messages, thread.messages);
 	});
 	it("uses replacement text snapshots, not appended duplicate deltas", () => {
 		let state = reduce(open(), { type: "start", threadId: thread.id });
@@ -59,11 +52,6 @@ describe("one durable side companion", () => {
 		assert.equal(reduce(open(), { type: "close" }), null);
 		assert.deepEqual(open().messages, thread.messages);
 	});
-	it("can float again after docking, without discarding the conversation", () => {
-		const state = reduce(reduce(open(), { type: "mode", mode: "panel" }), { type: "mode", mode: "popover" });
-		assert.deepEqual(state?.messages, thread.messages);
-		assert.equal(state?.mode, "popover");
-	});
 	it("does not let an obsolete cutoff hide new answers in an older thread", () => {
 		const updated = { ...thread, contextSnapshot: thread.messages, messages: [...thread.messages, {
 			id: "reply", role: "assistant" as const, text: "A late answer.", at: "2026-11-05T00:00:02Z",
@@ -73,16 +61,15 @@ describe("one durable side companion", () => {
 		assert.equal(state.answering, false);
 		assert.equal(Object.hasOwn(state, "contextFrozen"), false);
 	});
-	it("restores exact identity as a fresh dock without a pending selection or previous error", () => {
+	it("restores exact identity as a fresh tab without a pending selection or previous error", () => {
 		let selected = reduce(open(), { type: "open", segmentId: "lesson", anchor, passage: { text: "Unsent", sourceMessageId: "lesson" } });
 		selected = reduce(selected, { type: "error", threadId: thread.id, error: "Old error" });
 		const restored = reduce(selected, { type: "restore", identity: { threadId: thread.id, segmentId: "lesson" }, thread, streamText: "" })!;
 		assert.deepEqual(restored, {
-			threadId: thread.id, segmentId: "lesson", mode: "panel", anchor, restored: true,
+			threadId: thread.id, segmentId: "lesson", anchor, restored: true,
 			messages: thread.messages, answering: true, streamText: "",
 		});
 		assert.equal(reduce(restored, { type: "open", segmentId: "lesson", anchor, thread })?.restored, undefined);
-		assert.equal(reduce(restored, { type: "mode", mode: "popover" })?.restored, undefined);
 		assert.equal(reduce(restored, { type: "snapshot", thread })?.restored, true, "answer updates do not turn passive restoration into a focus request");
 		const mismatched = { ...thread, anchor: { ...thread.anchor, messageId: "next" } };
 		assert.equal(reduce(restored, { type: "snapshot", thread: mismatched }), restored);

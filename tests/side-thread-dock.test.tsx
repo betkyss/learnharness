@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { fauxAssistantMessage, type JsonObject } from "@earendil-works/pi-ai";
 import { Chat } from "../components/chat.tsx";
 import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
+import { NATIVE_SIDE_PANEL } from "../components/right-panel-state.ts";
 import type { LhMessage } from "../src/core/index.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
@@ -19,53 +20,27 @@ for (const [mode, selector, messages] of [
 	["composer", '[data-testid="composer"]', [explanation]],
 	["quiz", '[data-testid="question-dock"]', [explanation, quiz]],
 	["practice", '[data-testid="practice-dock"]', [explanation, problem, ack]],
-] as const) test(`Mod+J positions, focuses and reopens the side question when ${mode} owns the dock`, async () => {
-	const modeKey = "lh:side-thread-mode:v2";
-	const storage = new Map<string, string>();
-	const shellSelector = "[data-attachment-composer]";
-	const rect = (left: number, top: number, width: number, height: number) => ({
-		x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {},
-	});
-	const shellTop = mode === "quiz" ? 55 : 470;
-	let shell = rect(160, shellTop, 560, 600 - shellTop);
-	let entryRect = rect(500, 220, 26, 26);
-	const reports = new Map<(entries: ResizeObserverEntry[]) => void, Set<Element>>();
-	const history = [...messages];
-	const view = (title: string) => <><KeyboardShortcuts /><Chat chatId="one" title={title} kind={mode === "practice" ? "practice" : "teach"}
-		initialMessages={history} initialConfigured={false} /></>;
-	const f = await mountPluginChrome({ activate() {} }, view("Synthetic lesson"), {
+] as const) test(`Mod+J opens, focuses and reopens the Side Chat tab when ${mode} owns the dock`, async () => {
+	const storage = new Map<string, string>([["lh:side-thread-mode:v2", "popover"]]);
+	const f = await mountPluginChrome({ activate() {} }, <><KeyboardShortcuts /><Chat chatId="one" title="Synthetic lesson"
+		kind={mode === "practice" ? "practice" : "teach"} initialMessages={[...messages]} initialConfigured={false} /></>, {
 		pathname: "/chat/one",
 		prepareDom(dom) {
 			const proto = dom.window.HTMLElement.prototype;
-			const original = proto.getBoundingClientRect;
 			const descriptors = new Map<string, PropertyDescriptor | undefined>();
 			for (const [key, value] of Object.entries({ React, location: new URL("http://fixture/chat/one"),
+				ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
 				localStorage: { getItem: (key: string) => storage.get(key) ?? null,
 					setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) },
-				DOMRect: function (x: number, y: number, width: number, height: number) { return rect(x, y, width, height); },
-				ResizeObserver: class {
-					private targets = new Set<Element>();
-					constructor(private report: (entries: ResizeObserverEntry[]) => void) {}
-					observe(node: Element) { this.targets.add(node); reports.set(this.report, this.targets); }
-					unobserve(node: Element) { this.targets.delete(node); }
-					disconnect() { reports.delete(this.report); }
-				},
 			})) {
 				descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
 				Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 			}
-			proto.getBoundingClientRect = function () {
-				if (this.matches(shellSelector)) return shell;
-				if (this.matches('[data-testid="side-conversation-button"]')) return entryRect;
-				if (this.firstElementChild?.matches('[data-testid="composer"]')) return rect(161, 500, 558, 100);
-				return original.call(this);
-			};
 			const dimensions = Object.getOwnPropertyDescriptor(proto, "offsetWidth");
 			const animations = Object.getOwnPropertyDescriptor(proto, "getAnimations");
 			Object.defineProperty(proto, "offsetWidth", { configurable: true, get(this: HTMLElement) { return this.clientWidth; } });
 			Object.defineProperty(proto, "getAnimations", { configurable: true, value: () => [] });
 			return () => {
-				proto.getBoundingClientRect = original;
 				if (dimensions) Object.defineProperty(proto, "offsetWidth", dimensions);
 				else Reflect.deleteProperty(proto, "offsetWidth");
 				if (animations) Object.defineProperty(proto, "getAnimations", animations);
@@ -91,75 +66,51 @@ for (const [mode, selector, messages] of [
 		const field = f.document.querySelector<HTMLElement>(`${selector} [data-file-path-input]`);
 		assert.ok(field, `${mode} field mounted`);
 		assert.equal(!!f.document.querySelector('[data-testid="composer"]'), mode === "composer");
-		const reopen = async () => {
+		const tab = () => f.document.querySelector(`[role="tab"][data-right-panel-tab="${NATIVE_SIDE_PANEL}"]`);
+		const panel = () => f.document.querySelector('[data-testid="side-thread-panel"]');
+		const shortcut = async () => {
 			field.focus();
 			const event = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "j", code: "KeyJ", metaKey: true });
 			await act(async () => { field.dispatchEvent(event); });
 			assert.equal(event.defaultPrevented, true);
 		};
-		await reopen();
-		const popover = f.document.querySelector<HTMLElement>('[data-testid="side-thread-popover"]');
-		const input = popover?.querySelector('[data-testid="side-thread-input"]');
-		assert.ok(popover && input);
-		assert.equal(f.document.activeElement, input);
-		assert.equal(popover.style.left, mode === "composer" ? "161px" : "160px");
-		assert.equal(popover.style.width, mode === "composer" ? "558px" : "560px");
-		assert.ok(Number.parseFloat(popover.style.maxHeight) >= 150, "enough room above or overlapping the dock to use the editor");
-		if (mode === "quiz") {
-			const inset = window.innerHeight - Number.parseFloat(popover.style.bottom) - Number.parseFloat(popover.style.maxHeight);
-			assert.ok(inset >= 8, "the tall dock's editor has room without starting offscreen");
-			// Simulate a fold/reflow of the shell while the window and main column stay put.
-			field.focus();
-			const dock = f.document.querySelector(shellSelector)!;
-			shell = rect(190, 515, 520, 85);
-			await act(async () => {
-				for (const [report, targets] of reports) if (targets.has(dock)) report([{ target: dock } as ResizeObserverEntry]);
-				await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-			});
-			assert.equal(popover.style.bottom, `${window.innerHeight - shell.top + 8}px`);
-			assert.equal(popover.style.left, "190px");
-			assert.equal(f.document.activeElement, field, "placement updates must not steal focus");
-		} else if (mode === "composer") {
-			const close = popover.querySelector<HTMLElement>('[aria-label="Close side conversation"]')!;
-			await f.click(close);
-			const entry = f.document.querySelector<HTMLElement>('[data-testid="side-conversation-button"]')!;
-			await f.click(entry);
-			const fromTranscript = f.document.querySelector<HTMLElement>('[data-testid="side-thread-popover"]')!;
-			const left = Number.parseFloat(fromTranscript.style.left);
-			// A Chat commit can move a visible transcript anchor without scrolling
-			// or resizing the main column. No synthetic browser event is sent.
-			entryRect = rect(560, 240, 26, 26);
-			await f.render(view("Updated lesson"));
-			assert.equal(f.document.querySelector('[data-testid="side-conversation-button"]'), entry);
-			assert.equal(Number.parseFloat(fromTranscript.style.left), left + 60);
-		}
-
-		const click = async (label: string) => {
-			const buttons = f.document.querySelectorAll<HTMLElement>(`[aria-label="${label}"]`);
-			assert.equal(buttons.length, 1, `one control for ${label}`);
-			await f.click(buttons[0]!);
+		const assertOpen = () => {
+			const input = panel()?.querySelector('[data-testid="side-thread-input"]');
+			assert.ok(input, "opens directly in the side panel");
+			assert.equal(tab()?.getAttribute("aria-selected"), "true");
+			assert.equal(tab()?.textContent, "Side Chat");
+			assert.equal(f.document.activeElement, input);
+			assert.equal(f.document.querySelector('[data-testid="side-thread-popover"]'), null);
+			assert.equal(f.document.querySelector('[aria-label="Dock side conversation"], [aria-label="Float side conversation"]'), null);
 		};
-		const docked = () => f.document.querySelector('[data-testid="side-thread-panel"]');
-		const floating = () => f.document.querySelector('[data-testid="side-thread-popover"]');
 		const close = async () => {
-			await click("Close side conversation");
-			assert.equal(docked(), null);
-			assert.equal(floating(), null);
+			const buttons = f.document.querySelectorAll<HTMLElement>('[aria-label="Close side conversation"]');
+			assert.equal(buttons.length, 1, "the tab strip owns the only desktop close control");
+			assert.ok(buttons[0]!.closest('[data-right-panel-tab-strip]'));
+			await f.click(buttons[0]!);
+			assert.equal(tab(), null);
+			assert.equal(panel(), null);
 		};
-		await click("Dock side conversation");
-		assert.ok(docked());
+		await shortcut();
+		assertOpen();
 		await close();
-		assert.equal(storage.get(modeKey), "panel");
-		await reopen();
-		assert.ok(docked(), "remembered Pin opens as a panel after closing");
-		assert.equal(floating(), null);
+		await shortcut();
+		assertOpen();
+		if (mode === "composer") {
+			const hide = f.document.querySelector<HTMLElement>('[aria-label="Hide right panel"]');
+			assert.ok(hide);
+			await f.click(hide);
+			const retainedInput = panel()?.querySelector('[data-testid="side-thread-input"]');
+			assert.ok(retainedInput, "hiding the panel retains the mounted editor");
+			await shortcut();
+			assertOpen();
+			assert.equal(f.document.activeElement, retainedInput, "the shortcut reveals the same editor");
 
-		await click("Float side conversation");
-		assert.ok(floating());
-		await close();
-		assert.equal(storage.get(modeKey), "popover");
-		await reopen();
-		assert.ok(floating(), "remembered Unpin opens as a popover after closing");
-		assert.equal(docked(), null);
+			await close();
+			const entry = f.document.querySelector<HTMLElement>('[data-testid="side-conversation-button"]');
+			assert.ok(entry);
+			await f.click(entry);
+			assertOpen();
+		}
 	} finally { await f.close(); }
 });

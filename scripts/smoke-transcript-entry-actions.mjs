@@ -245,7 +245,7 @@ test("public transcript entry actions in real Chrome", { timeout: 150_000 }, asy
 				await clickHit(sharedTrigger);
 				await page.waitForSelector(menu, { visible: true });
 				await clickHit(`${menu} [role="menuitem"]:first-child`);
-				await page.waitForSelector('[data-testid="side-thread-popover"] [data-testid="side-thread-input"]', { visible: true });
+				await page.waitForSelector('[data-testid="side-thread-sheet-backdrop"] [data-testid="side-thread-input"]', { visible: true });
 				await page.waitForSelector(menu, { hidden: true });
 			}
 		}
