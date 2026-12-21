@@ -141,7 +141,8 @@ test("single manual run, untrusted input, authentic quotes, limited tools, isola
   write("old", oldWarnings);
   write("one", [...sample, { role: "system", content: "SYSTEM-CANARY" },
     { role: "custom", customType: "compaction", content: "COMPACTION-CANARY", timestamp: t }], { title: "TITLE-CANARY" });
-  const f = await boot(undefined, setup);
+  // Explicit data dir: start without the live factory schedule.
+  const f = await boot(tempDir(), setup);
   try {
     assert.ok(!f.factory.cron.list().some(c => c.job === JOB && c.enabled));
     const { r, result, html } = await run(f);
@@ -676,7 +677,8 @@ test("budget continuation reuses the saved lesson and paid decisions, rejects st
 
 test("disabled Moscow schedule, explicit activation, fixed end, idempotent tick and quiet days", async () => {
   reset();
-  const f = await boot(undefined, setup);
+  // Explicit data dir: start without the live factory schedule.
+  const f = await boot(tempDir(), setup);
   try {
     const answer = await send(f.api, "Проверь, как работает расписание");
     assert.match(answer.answer?.text ?? "", /Запрос к человеку/);

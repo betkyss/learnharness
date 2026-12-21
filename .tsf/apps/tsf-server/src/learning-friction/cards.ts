@@ -12,6 +12,9 @@ export type EpisodeDetail = {
   tutor?: string;
   learner?: string;
   helped?: string;
+  difficulty?: string;
+  improvement?: string;
+  repeatsCount?: number;
   outcome: Finding["outcome"];
   lesson: string;
   quotes: Pick<Event, "author" | "kind" | "text" | "at" | "partial">[];
@@ -30,7 +33,7 @@ export function details(data: ReportData) {
     const project = ({ author, kind, text, at, partial }: Event) => ({ author, kind, text, at, partial });
     const detail: EpisodeDetail = {
       source: data.window!.source, title: f.title, facts: f.facts, ending: f.ending, outcome: f.outcome,
-      lesson: lesson.title.trim() || "Урок без названия", tutor: f.tutor, learner: f.learner, helped: f.helped, quotes: f.evidence.map(project),
+      lesson: lesson.title.trim() || "Урок без названия", tutor: f.tutor, learner: f.learner, helped: f.helped, difficulty: f.difficulty, improvement: f.improvement, repeatsCount: f.repeats.length, quotes: f.evidence.map(project),
       nearby: lesson.events.filter((e,i) => near.has(i) && !refs.has(e.ref)).map(project),
     };
     return { id: f.id, detail };

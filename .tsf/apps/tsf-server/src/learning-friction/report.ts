@@ -27,7 +27,14 @@ export function renderEpisode(root: number, id: string, detail: EpisodeDetail, g
   return `<style>${css}</style><div class="friction">
     ${group ? link(groupLink(root,group.id), "К проблеме") : link("learning-friction-" + root, "К отчёту")}
     <h1>${prose(detail.title)}</h1><p class="muted">${esc(detail.lesson)}</p>
-    <p>${prose(detail.facts)}</p><p>${prose(detail.ending)}</p>
+    <p>${prose(detail.facts)}</p>
+    ${detail.difficulty ? `<p><b>Что было непонятно:</b> ${prose(detail.difficulty)}</p>` : ""}
+    ${detail.tutor ? `<p><b>Как объяснял LearnHarness:</b> ${prose(detail.tutor)}</p>` : ""}
+    ${detail.repeatsCount !== undefined ? `<p>Повторных объяснений: ${detail.repeatsCount}</p>` : ""}
+    ${detail.helped ? `<p><b>Что помогло:</b> ${prose(detail.helped)}</p>` : ""}
+    <p>${prose(detail.ending)}</p>
+    ${detail.improvement ? `<p><b>Что изменить:</b> ${prose(detail.improvement)}</p>` : ""}
+    ${group?.proof ? `<details><summary>Что подтверждено в текущей версии</summary><p>${prose(group.proof.reason)}</p><code>${esc(group.proof.path)}:${group.proof.line}</code></details>` : ""}
     <h2>Цитаты</h2>${detail.quotes.map(quote).join("")}
     <details><summary>Соседние реплики</summary>${detail.nearby.map(quote).join("")}</details></div>`;
 }
