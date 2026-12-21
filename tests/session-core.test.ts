@@ -1015,6 +1015,36 @@ describe("answer submission recovery", () => {
 	} as LhMessage;
 	const answer = buildAnswer({ id: "q1", kind: "quiz", question: "Q?", mode: "single-select", options: [], createdAt: "fixture" }, { dontKnow: true, thinking: "keep my reasoning" });
 
+	for (const accepted of [true, false]) it(`keeps a submitted answer through foreground sync while compaction delays the POST (${accepted ? "accepted" : "refused"})`, async () => {
+		let release!: () => void;
+		const gate = new Promise<void>(resolve => { release = resolve; });
+		let posts = 0, saved = false;
+		const result = newAnswerResult("q1", "quiz", answer);
+		const m = model({ initialMessages: [question], fetch: async url => {
+			if (String(url) === "/api/chat") {
+				posts++;
+				await gate;
+				saved = accepted;
+				return accepted ? Response.json({ ok: true }) : new Response("refused", { status: 400 });
+			}
+			if (String(url).endsWith("/stream")) return sseResponse("[DONE]");
+			return Response.json({ messages: saved ? [question, result] : [question], turnInFlight: false });
+		} });
+		const submission = m.submitAnswer("quiz", "q1", answer);
+		const meta = { turnInFlight: false, compacting: true, messageCount: 1, lastMessageId: "question" };
+		assert.equal(await m.recoverFromForeground(meta, { reason: "focus" }), "noop");
+		const afterSummary = { ...meta, compacting: false };
+		assert.equal(await m.recoverFromForeground(afterSummary, { reason: "reconnect" }), "noop");
+		assert.equal(m.status, "submitted");
+		assert.equal(m.getState().nativeMessages.at(-1)?.role, "toolResult");
+		await m.submitAnswer("quiz", "q1", answer);
+		assert.equal(posts, 1);
+		release();
+		await submission;
+		assert.equal(m.getState().nativeMessages.filter(x => x.role === "toolResult").length, accepted ? 1 : 0);
+		assert.equal(m.status, accepted ? "ready" : "error");
+	});
+
 	it("restores the question after a failed POST and checks the record before another POST", async () => {
 		const calls: string[] = [];
 		let posts = 0;
