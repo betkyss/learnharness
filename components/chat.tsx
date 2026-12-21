@@ -1073,7 +1073,7 @@ export function Chat({
 				sideThread: !!side && isInteractionScopeEligible(sideRoot, controller) &&
 					(!side.restored || !!sideRoot?.contains(document.activeElement)),
 				mermaidFocus: mermaidFocusRef.current !== null || figureFocusRef.current !== null,
-				planOpen: planOpenRef.current && !planDocked.current,
+				planOpen: planOpenRef.current,
 				setupOpen: setupOpenRef.current,
 				pending: pendingRef.current !== null || pluginQuestion !== null,
 				problem: activeProblemRef.current !== null,
@@ -2221,8 +2221,7 @@ export function Chat({
 
 	const planTree = useMemo(() => latestTree(messages) ?? serverPlanTree, [messages, serverPlanTree]);
 	const hasPlan = useMemo(() => Boolean(planTree && planTree.nodes.length > 0) || planExists(messages), [messages, planTree]);
-	const { isOpen: planOpen, isRestored: planRestored, open: openPlan, close: closePlan, docked: planDocked, onDockChange: onPlanDockChange } =
-		useSessionPlanOpening(surfaceTarget, hasPlan, !hasEarlierMessages && !busy && reconciliation === "ready");
+	const { isOpen: planOpen, open: openPlan, close: closePlan } = useSessionPlanOpening(surfaceTarget, hasPlan);
 	// A tail can contain a later check for the same node. Expand both
 	// the rendered window and the canonical record before offering links.
 	useEffect(() => { if (planOpen) showAllMessages(); }, [planOpen, showAllMessages]);
@@ -2239,8 +2238,8 @@ export function Chat({
 		const step = planTeachingSteps?.get(nodeId);
 		if (step) return { href: `#${encodeURIComponent(messageAnchorId(step))}`, label: "Go to teaching step" };
 	};
-	const followPlanNode = (href: string, docked: boolean) => {
-		if (!docked) closePlan();
+	const followPlanNode = (href: string) => {
+		closePlan();
 		// Release bottom-follow before the browser scrolls the fragment, and let
 		// the cover restore focus before positioning the transcript.
 		const scroller = scrollContextRef.current;
@@ -3122,7 +3121,7 @@ export function Chat({
 					/>
 				)}
 				{planOpen && (surfaceTarget
-					? <SessionPlanPopup pageTarget={surfaceTarget} restored={planRestored} messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} onClose={closePlan} nodeLink={planTeachingSteps ? planNodeLink : undefined} onFollowNode={followPlanNode} onDockChange={onPlanDockChange} />
+					? <SessionPlanPopup pageTarget={surfaceTarget} messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} onClose={closePlan} nodeLink={planTeachingSteps ? planNodeLink : undefined} onFollowNode={followPlanNode} />
 					: <PlanPopup messages={messages} tree={planTree} baseStatuses={serverPlanStatuses} onClose={closePlan} nodeLink={planTeachingSteps ? planNodeLink : undefined} onFollowNode={followPlanNode} />)}
 				<SelectionToolbar viewport={transcriptElement} pageTarget={surfaceTarget} actions={selectionActions} />
 				{citationEdit && (

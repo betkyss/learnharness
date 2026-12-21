@@ -1,7 +1,7 @@
 /** Real-font, keyless Chromium smoke against a fresh loopback dev server.
  * First run npm run plugins:setup && npm run plugins:build-core.
  * Set LH_DOCK_SMOKE_PORT to use a specific loopback port. */
-import { planTabClose, sideChatClose, sideChatOpen, sideChatPanel, sideChatTab } from "./lib/tool-tab-selectors.mjs";
+import { planCover, planCoverClose, sideChatClose, sideChatOpen, sideChatPanel, sideChatTab } from "./lib/tool-tab-selectors.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -155,7 +155,7 @@ try {
 	const noPlacementControls = async () => {
 		assert.equal(await page.$('[data-page-widget-pin], [data-right-panel-unpin], [data-right-panel-native-pin]'), null);
 	};
-	const plan = '[data-right-panel] [data-testid="plan-popup"]';
+	const plan = planCover;
 	const planChip = '[data-testid="plan-chip"]';
 	const region = title => `[data-right-panel] [role="region"][aria-label="${title}"]`;
 	const counts = title => page.evaluate(title => Object.fromEntries(['mount', 'cleanup', 'close'].map(kind => [kind, window.__dockSmoke.logs.filter(row => row[0] === kind && row[1] === title).length])), title);
@@ -209,19 +209,18 @@ try {
 	await absent(region('Cover proof')); await absent('[role="menu"][aria-label="Widget menu"]');
 	assert.deepEqual(await counts('Cover proof'), { ...beforeAbort, cleanup: beforeAbort.cleanup + 1 });
 
-	await click(planChip); await visible(plan); await visible(planTabClose); await noPlacementControls();
+	await click(planChip); await visible(plan); await visible(planCoverClose); await noPlacementControls();
 	const link = `${plan} a[href="#message-teaching"]`;
-	await visible(link); await click(link); await visible(plan);
+	await visible(link); await absent(panel); await click(link); await absent(plan);
 	await page.waitForFunction(() => location.hash === '#message-teaching');
+	await click(planChip); await visible(link);
 	const graph = `${plan} [data-plan-viewport] > div:first-child`;
 	const fitted = await page.$eval(graph, el => el.style.transform);
 	await page.focus(`${plan} [aria-label="Zoom in"]`); await page.keyboard.press('Enter');
 	await page.waitForFunction((graph, fitted) => document.querySelector(graph).style.transform !== fitted, {}, graph, fitted);
-	const zoomed = await page.$eval(graph, el => el.style.transform);
-	await action('Hide right panel'); await absent(panel);
-	await action('Show right panel'); await visible(link);
-	assert.equal(await page.$eval(graph, el => el.style.transform), zoomed, 'revealing a hidden Plan retains the live zoom');
-	await page.focus(link); await page.keyboard.press('Enter'); await visible(plan);
+	await page.keyboard.press('Escape'); await absent(plan);
+	await click(planChip); await visible(link);
+	await page.focus(link); await page.keyboard.press('Enter'); await absent(plan);
 	await action('Open dockable cover'); await visible(region('Cover proof'));
 	const beforeLeave = await counts('Cover proof');
 	await click('[aria-label="Home"]');
@@ -230,9 +229,8 @@ try {
 	assert.match(await page.evaluate(() => window.__dockSmoke.stale ?? ''), /Surface target is no longer active/);
 	assert.equal((await counts('Cover proof')).cleanup, beforeLeave.cleanup + 1);
 	assert.equal((await counts('Cover proof')).close, beforeLeave.close);
-	await click(`button[data-session-id="${chat}"]`); await visible(plan); await absent(region('Cover proof'));
-	assert.ok(await page.$eval(plan, el => !el.contains(document.activeElement)), 'restored Plan does not take focus');
-	await click(planTabClose); await absent(plan);
+	await click(`button[data-session-id="${chat}"]`); await visible(planChip); await absent(plan); await absent(region('Cover proof'));
+	await click(planChip); await visible(plan); await click(planCoverClose); await absent(plan);
 
 	// Registered dockable windows remember tab order/visibility, not content.
 	await action('Open remembered float'); await visible(region('Remembered float'));
@@ -438,7 +436,7 @@ try {
 	await page.waitForFunction(() => window.__dockSmoke.entries[1].signal.aborted);
 	await expectLiveDemos();
 	assert.deepEqual(errors, []); assert.deepEqual(writes, []);
-	console.log(`Desktop widget, Plan, Side Chat and demo tabs; ordinary window geometry; mobile inline demos; and replay passed on ${await browser.version()} (real fonts).`);
+	console.log(`Desktop Plan cover, widget, Side Chat and demo tabs; ordinary window geometry; mobile inline demos; and replay passed on ${await browser.version()} (real fonts).`);
 } catch (error) {
 	console.error(logs); throw error;
 } finally {

@@ -277,29 +277,24 @@ const planLayout: PanelLayout = { entries: [{ id: NATIVE_PLAN_IDENTITY }, { id: 
 	recent: [NATIVE_PLAN_IDENTITY, pluginIdentity], active: pluginIdentity, visible: true };
 const planPopup = () => document.querySelector<HTMLElement>('[data-testid="plan-popup"]');
 
-test("actual Chat restores Plan straight into its tab from saved session content; closing removes the tab without opening a cover", async () => {
+test("actual Chat retires a saved Plan tab and opens a cover without disturbing the other tabs", async () => {
 	const f = await fixture(stored(planLayout, 2), { recordMessages: planMessages });
 	try {
-		const panel = f.panel();
-		const snapshot = panel.getSnapshot();
-		const plan = snapshot.entries.find(entry => entry.identity?.[0] === NATIVE_PLAN_IDENTITY[0]);
-		const popup = planPopup();
-		assert.ok(plan);
-		assert.ok(popup && plan.root.contains(popup));
-		assert.match(popup.textContent!, /Synthetic plan node/);
-		assert.equal(plan.root.hidden, true, "restoration must not select Plan over the saved active plugin tab");
-		assert.equal(findCurrentSurfaceBoundary(document)?.controller.getTopLayer(), null, "pinned restoration does not register a cover");
-		assert.deepEqual(f.layout(), planLayout);
-		await act(async () => panel.select(plan.id));
-		assert.equal(document.querySelector('[aria-label="Unpin Plan"]'), null);
-		await f.clickSelector('[aria-label="Close Plan"]');
+		const remaining = { entries: [{ id: pluginIdentity }], recent: [pluginIdentity], active: pluginIdentity, visible: true };
 		assert.equal(planPopup(), null);
-		assert.equal(findCurrentSurfaceBoundary(document)?.controller.getTopLayer(), null);
-		assert.equal(f.layout().entries.some(entry => entry.id[0] === NATIVE_PLAN_IDENTITY[0]), false);
-		assert.equal(f.layout().floating?.some(entry => entry.id[0] === NATIVE_PLAN_IDENTITY[0]) ?? false, false);
+		assert.deepEqual(f.layout(), remaining);
+		await f.clickSelector('[data-testid="plan-chip"]');
+		const popup = planPopup();
+		assert.ok(popup?.closest("[data-session-surface-mounts]"));
+		assert.match(popup!.textContent!, /Synthetic plan node/);
+		assert.deepEqual(f.panel().getSnapshot().entries.map(entry => entry.identity), [pluginIdentity]);
+		assert.deepEqual(f.layout(), remaining);
+		await f.clickSelector('[data-testid="plan-popup-close"]');
+		assert.equal(planPopup(), null);
+		assert.deepEqual(f.layout(), remaining);
 		await f.enter(true);
 		await f.enter();
-		assert.equal(planPopup(), null, "a closed Plan tab does not reopen on re-entry");
+		assert.equal(planPopup(), null, "the cover never reopens on re-entry");
 		f.assertReadOnly();
 	} finally { await f.close(); }
 });

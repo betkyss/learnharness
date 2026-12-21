@@ -82,11 +82,11 @@ for (const trigger of ["plan", "hash"] as const) test(`${trigger} expands the se
 		assert.ok(target?.closest("[data-transcript-row]"));
 		if (trigger === "plan") {
 			assert.equal(link()?.getAttribute("href"), href);
-			// Clicking with a matching hash still jumps without closing the tab.
+			// Clicking with a matching hash closes the cover and jumps again.
 			window.location.hash = href;
 			const click = Object.assign(new window.Event("click", { bubbles: true, cancelable: true }), { button: 0 });
 			await act(async () => { link()!.dispatchEvent(click); });
-			assert.ok(document.querySelector('[role="tabpanel"] [data-testid="plan-popup"]'), "the Plan tab stays open after jumping");
+			assert.equal(document.querySelector('[data-testid="plan-popup"]'), null, "following a step closes the Plan cover");
 		} else {
 			await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
 		}

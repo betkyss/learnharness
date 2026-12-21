@@ -11,7 +11,7 @@ export function nativeToolPanel(boundary: SurfaceBoundary | undefined) {
 	return { panel, slot };
 }
 
-/** Plan and Demo open straight into a tab. Unlike a pinned page widget,
+/** Demos open straight into a tab. Unlike a pinned page widget,
  * these entries never have an unpin action or an alternate live mount. */
 export function attachNativeToolTab(boundary: SurfaceBoundary, options: {
 	title: string;
