@@ -5,10 +5,12 @@ import { parseHTML } from "linkedom";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { collectCitations, type LhMessage, type SideChatThread } from "../src/core/index.ts";
 import { ServerEventsProvider, type NotifySource } from "../components/server-events.tsx";
+import { SideThreadBody } from "../components/side-thread.tsx";
 import { useSideThread, type SideThreadIdentity, type SideThreadRestoreHistory, type SideThreadRestoreResult } from "../components/use-side-thread.ts";
 
 test("a delayed GET cannot rewind newer streamed text; selected quote retains its actual native source", async () => {
 	const { document, window } = parseHTML("<html><body><div id='root'></div></body></html>");
+	Object.defineProperty(document, "oninput", { configurable: true, value: null });
 	const callbacks = new Map<string, (raw: string) => void>();
 	const source: NotifySource = { close() {}, onOpen() {}, onEvent(name, cb) { callbacks.set(name, cb); } };
 	let writer!: ReadableStreamDefaultController<Uint8Array>;
@@ -50,6 +52,7 @@ test("a delayed GET cannot rewind newer streamed text; selected quote retains it
 			else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
 		}
 		assert.match(String(requestBody!.requestId), /^ask_[0-9a-f]{32}$/);
+		thread.messages[0]!.id = String(requestBody!.requestId);
 		const citation = collectCitations((requestBody!.quoteCitations as string[])[0]!)[0]!.citation;
 		assert.equal(citation.messageId, "lesson"); assert.equal(citation.start, 0); assert.equal(citation.end, 20);
 		await act(async () => { frame({ type: "thread", thread }); frame({ type: "text", text: "Older partial" }); });
@@ -91,7 +94,7 @@ const deferred = <T,>() => {
 };
 const ndjson = (...events: unknown[]) => new Response(events.map((event) => JSON.stringify(event)).join("\n") + "\n");
 
-async function restoreFixture(t: TestContext, initialList: Response | Promise<Response> = listed(), restoreOnMount?: SideThreadIdentity) {
+async function restoreFixture(t: TestContext, initialList: Response | Promise<Response> = listed(), restoreOnMount?: SideThreadIdentity, renderSide = false) {
 	const { document, window } = parseHTML("<html><body><div id='root'></div></body></html>");
 	const callbacks = new Map<string, (raw: string) => void>();
 	const source: NotifySource = { close() {}, onOpen() {}, onEvent(name, cb) { callbacks.set(name, cb); } };
@@ -99,10 +102,14 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 	let nextList: () => Response | Promise<Response> = () => initialList;
 	let readComplete = () => Promise.resolve(Response.json({ messages: recordMessages }));
 	let nextAttach: () => Response | Promise<Response> = () => ndjson({ type: "done", thread: savedThread });
+	let nextPost: (() => Response | Promise<Response>) | undefined;
 	const requests: { url: string; options?: RequestInit }[] = [];
 	const fakeFetch: typeof fetch = async (url, options) => {
 		requests.push({ url: String(url), options });
-		assert.notEqual(options?.method, "POST", "a restore or detach must not write the record");
+		if (options?.method === "POST") {
+			assert.ok(nextPost, "a restore or detach must not write the record");
+			return nextPost();
+		}
 		return String(url).endsWith("/side-chats") ? nextList() : String(url) === `/api/chats/${chatId}` ? readComplete() : nextAttach();
 	};
 	const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -121,7 +128,12 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 		useLayoutEffect(() => {
 			if (restoreOnMount) mountRestore = restorePanel(restoreOnMount, new AbortController().signal);
 		}, [restorePanel]);
-		return null;
+		const state = side.state;
+		if (!renderSide || !state) return null;
+		const id = state.threadId;
+		return <SideThreadBody key={id} state={state} chatId={chatId} draft={side.draftFor(id)} readDraft={() => side.draftFor(id)}
+			onDraftChange={(text) => side.saveDraft(id, text)} onAsk={(text, retry) => side.ask(text, retry, id)}
+			onStop={side.stop} onExpand={side.expand} onFloat={side.float} onClose={side.close} />;
 	}
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(document.getElementById("root")!);
@@ -136,6 +148,7 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 	// Each following list is explicitly provided, never a stale mount response.
 	nextList = () => listed();
 	return { get side() { return side; }, mountRestore, requests,
+		post: (send: NonNullable<typeof nextPost>) => { nextPost = send; },
 		list: (read: typeof nextList) => { nextList = read; }, attach: (read: typeof nextAttach) => { nextAttach = read; },
 		complete: (read: typeof readComplete) => { readComplete = read; },
 		notify: () => act(async () => callbacks.get("side-chats-changed")!(JSON.stringify({ chatId }))),
@@ -331,4 +344,122 @@ test("page cleanup detaches a successfully admitted dock even before React commi
 	await act(async () => lateAttach.resolve(ndjson({ type: "done", thread: newer })));
 	assert.equal(f.side.state, null);
 	assert.deepEqual(f.side.threads, [savedThread]);
+});
+
+const passage = { text: "Old explanation", sourceMessageId: "lesson" };
+const input = () => document.querySelector("textarea")!;
+const send = () => document.querySelector<HTMLButtonElement>('[aria-label="Send side question"]')!;
+const learner = () => [...document.querySelectorAll('[data-testid="side-learner-message"]')];
+const typeDraft = (text: string) => act(async () => {
+	Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(input(), text);
+	input().dispatchEvent(new window.Event("input", { bubbles: true }));
+});
+const enter = () => input().dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" }));
+
+// Real composer + hook, with the POST paused both before headers and before
+// its first NDJSON frame. In particular typing doesn't rerender the parent.
+test("shows and clears the side question before headers or Thinking; reconciles by request ID", async (t) => {
+	const f = await restoreFixture(t, listed(), undefined, true);
+	const headers = deferred<Response>();
+	f.post(() => headers.promise);
+	await act(async () => f.side.open({ anchor: { kind: "composer" }, passage }));
+	await typeDraft("First question");
+	assert.equal(f.side.draftFor(blankIdentity.threadId), "First question");
+	await act(async () => { enter(); send().click(); enter(); });
+	const posts = f.requests.filter((request) => request.options?.method === "POST");
+	assert.equal(posts.length, 1);
+	const body = JSON.parse(String(posts[0]!.options?.body));
+	assert.equal(input().value, "");
+	assert.equal(learner().length, 1);
+	assert.match(learner()[0]!.textContent!, /First question/);
+	assert.equal(learner()[0]!.querySelector("blockquote")?.textContent, passage.text);
+	assert.equal(document.querySelectorAll("blockquote").length, 1, "quote moved to its question, not duplicated");
+	assert.equal(document.querySelector('[aria-label="Thinking"]'), null);
+	assert.equal(send().disabled, true);
+	await typeDraft("First question"); // even identical new text is a new draft
+	const newer = { text: "New selection", sourceMessageId: "lesson" };
+	await act(async () => f.side.open({ anchor: { kind: "composer" }, passage: newer }));
+	const emptyThread = { ...savedThread, id: blankIdentity.threadId, messages: [] };
+	f.list(() => listed([emptyThread]));
+	await f.notify();
+	assert.equal(learner().length, 1, "an older snapshot must not erase the optimistic row");
+	let writer!: ReadableStreamDefaultController<Uint8Array>;
+	const stream = new ReadableStream<Uint8Array>({ start(controller) { writer = controller; } });
+	await act(async () => headers.resolve(new Response(stream)));
+	assert.ok(document.querySelector('[aria-label="Thinking"]'));
+	assert.equal(input().value, "First question");
+	assert.equal(f.side.state?.pendingPassage, newer);
+	const row = learner()[0]!;
+	const thread = { ...emptyThread, messages: [{ id: body.requestId, role: "user" as const, text: body.text, quotes: body.quotes, quoteCitations: body.quoteCitations, at: "" }] };
+	await act(async () => {
+		writer.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "done", thread })}\n`));
+		writer.close();
+	});
+	assert.deepEqual(learner(), [row], "one row, with the same DOM identity after canonical arrival");
+	assert.equal(f.side.state?.optimisticQuestion, undefined);
+	assert.equal(input().value, "First question");
+});
+
+for (const replacement of [undefined, "Next draft", ""] as const) {
+	test(`refusal removes the optimistic row and ${replacement === undefined ? "restores the original draft" : `preserves the newer draft ${JSON.stringify(replacement)}`}`, async (t) => {
+		const f = await restoreFixture(t, listed(), undefined, true);
+		const headers = deferred<Response>();
+		f.post(() => headers.promise);
+		await act(async () => f.side.open({ anchor: { kind: "composer" }, passage }));
+		await typeDraft("  Keep this exact text  ");
+		await act(async () => send().click());
+		assert.equal(input().value, "");
+		assert.equal(learner().length, 1);
+		if (replacement !== undefined) {
+			await typeDraft("Next draft");
+			if (!replacement) await typeDraft("");
+		}
+		await act(async () => headers.resolve(Response.json({ error: "Not admitted" }, { status: 503 })));
+		assert.equal(input().value, "  Keep this exact text  " + (replacement ? `\n\n${replacement}` : ""));
+		assert.equal(learner().length, 0);
+		assert.equal(document.querySelector("blockquote")?.textContent, passage.text);
+		assert.equal(document.querySelector('[role="alert"]')?.textContent, "Not admitted");
+	});
+}
+
+test("detaching an unconfirmed POST keeps its draft, quote and request identity for another attempt", async (t) => {
+	const f = await restoreFixture(t);
+	const headers = deferred<Response>();
+	f.post(() => headers.promise);
+	await act(async () => f.side.open({ anchor: { kind: "composer" }, passage }));
+	let first!: Promise<boolean>;
+	await act(async () => { first = f.side.ask("Will retry"); });
+	const post = f.requests.at(-1)!;
+	await act(async () => f.side.close());
+	assert.equal(post.options?.signal?.aborted, true);
+	await act(async () => f.side.open({ anchor: { kind: "composer" }, sourceMessageId: passage.sourceMessageId }));
+	assert.equal(f.side.draftFor(blankIdentity.threadId), "Will retry");
+	assert.equal(f.side.state?.pendingPassage, passage);
+	await act(async () => { headers.resolve(Response.json({ error: "late failure" }, { status: 503 })); await first; });
+	assert.equal(f.side.state?.error, undefined);
+	f.post(() => Response.json({ error: "Refused" }, { status: 503 }));
+	await act(async () => { await f.side.ask("Will retry"); });
+	assert.deepEqual(JSON.parse(String(f.requests.at(-1)!.options?.body)), JSON.parse(String(post.options?.body)));
+});
+
+test("an ambiguous transport failure can resend with the same ID without duplicating a durably saved question", async (t) => {
+	const f = await restoreFixture(t, listed(), undefined, true);
+	await act(async () => f.side.open({ sourceMessageId: "lesson", anchor: { kind: "composer" } }));
+	await typeDraft("Possibly saved");
+	f.post(() => Promise.reject(new Error("Offline")));
+	await act(async () => send().click());
+	assert.equal(input().value, "Possibly saved");
+	const body = JSON.parse(String(f.requests.at(-1)!.options?.body));
+	const thread = { ...savedThread, id: blankIdentity.threadId,
+		messages: [{ id: body.requestId, role: "user" as const, text: body.text, at: "" }] };
+	f.list(() => listed([thread]));
+	await f.notify();
+	const headers = deferred<Response>();
+	f.post(() => headers.promise);
+	await act(async () => send().click());
+	assert.equal(JSON.parse(String(f.requests.at(-1)!.options?.body)).requestId, body.requestId);
+	assert.equal(learner().length, 1);
+	assert.equal(input().value, "");
+	await act(async () => headers.resolve(ndjson({ type: "done", thread })));
+	assert.equal(learner().length, 1);
 });

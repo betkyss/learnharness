@@ -14,6 +14,7 @@
  * | streaming | error.
  */
 
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useSyncExternalStore } from "react";
 import { retainQuestionDraft } from "./question-draft-storage";
 import { pendingQuestionOf } from "@/src/core";
@@ -142,7 +143,15 @@ export function useChatSession({
 		[model],
 	);
 
-	const send = useCallback((...args: Parameters<SessionModel["send"]>) => model.send(...args), [model]);
+	const send = useCallback<SessionModel["send"]>((input, accepted, key, settled, preview) => {
+		// Preparation resumes outside the input event. Commit the new model
+		// snapshot and the editor reset together before the POST can race them.
+		if (input.type !== "text" || !preview) return model.send(input, accepted, key, settled, preview);
+		return model.send(input, accepted, key, settled, () => flushSync(() => {
+			preview();
+			bump();
+		}));
+	}, [model]);
 	const continueIfOwed = useCallback((record: readonly LhMessage[]) => void model.continueIfOwed(record), [model]);
 	const steer = useCallback((...args: Parameters<SessionModel["steer"]>) => model.steer(...args), [model]);
 	const submitAnswer = useCallback(

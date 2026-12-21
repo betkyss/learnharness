@@ -45,7 +45,7 @@ async function fixture(recording: boolean, mode: "popover" | "panel" = "popover"
 				toggle: () => { toggles++; }, finish: async () => {
 					finishes++; saved = "Dictated clarification"; setDraft(saved); setActive(false);
 				} }}
-			onAsk={async (text) => { sent.push(text); return true; }} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => {}} />;
+			onAsk={async (text) => { sent.push(text); saved = ""; setDraft(saved); return true; }} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => {}} />;
 	}
 	dispose = async () => {
 		await act(async () => root.unmount());

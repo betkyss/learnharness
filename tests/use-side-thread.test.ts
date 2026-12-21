@@ -26,8 +26,9 @@ describe("one durable side companion", () => {
 		state = reduce(state, { type: "snapshot", thread, answering: true, text: "An earlier answer" });
 		state = reduce(state, { type: "text", threadId: thread.id, text: "An earlier answer continues" });
 		assert.deepEqual(state?.pendingPassage, passage);
+		state = reduce(state, { type: "start", threadId: thread.id });
 		state = reduce(state, { type: "accepted", threadId: thread.id });
-		assert.equal(state?.pendingPassage, undefined);
+		assert.equal(state?.pendingPassage, passage, "retry does not consume a new question’s quote");
 	});
 	it("keeps docking when switching to the current step, with separate histories", () => {
 		const docked = reduce(open(), { type: "mode", mode: "panel" });
@@ -74,7 +75,7 @@ describe("one durable side companion", () => {
 	});
 	it("restores exact identity as a fresh dock without a pending selection or previous error", () => {
 		let selected = reduce(open(), { type: "open", segmentId: "lesson", anchor, passage: { text: "Unsent", sourceMessageId: "lesson" } });
-		selected = reduce(selected, { type: "error", threadId: thread.id, error: "Old error", question: "Old draft" });
+		selected = reduce(selected, { type: "error", threadId: thread.id, error: "Old error" });
 		const restored = reduce(selected, { type: "restore", identity: { threadId: thread.id, segmentId: "lesson" }, thread, streamText: "" })!;
 		assert.deepEqual(restored, {
 			threadId: thread.id, segmentId: "lesson", mode: "panel", anchor, restored: true,
@@ -86,10 +87,16 @@ describe("one durable side companion", () => {
 		const mismatched = { ...thread, anchor: { ...thread.anchor, messageId: "next" } };
 		assert.equal(reduce(restored, { type: "snapshot", thread: mismatched }), restored);
 	});
-	it("keeps a failed manually submitted question available rather than silently losing it", () => {
-		const failed = reduce(open(), { type: "error", threadId: thread.id, error: "No model", question: "Why?" });
-		assert.equal(failed?.failedQuestion, "Why?");
-		assert.equal(failed?.answering, false);
+	it("rolls back only the optimistic message on refusal", () => {
+		const passage = { text: "Selected words", sourceMessageId: "lesson" };
+		const selected = reduce(open(), { type: "open", segmentId: "lesson", anchor, passage });
+		const question = { message: { ...thread.messages[0]!, id: "local" }, passage };
+		const pending = reduce(selected, { type: "start", threadId: thread.id, question });
+		const failed = reduce(pending, { type: "error", threadId: thread.id, error: "No model" });
+		assert.equal(failed?.optimisticQuestion, undefined);
+		assert.equal(failed?.pendingPassage, passage);
+		assert.equal(failed?.messages, thread.messages);
+		assert.equal(failed?.sending, false);
 		assert.equal(reduce(failed, { type: "start", threadId: thread.id })?.error, undefined);
 	});
 });
