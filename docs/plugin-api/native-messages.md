@@ -101,6 +101,7 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
     cliContextWindow?: number;
     cliContextUsed?: number;
     lhQuestions?: PluginQuestionOccurrenceMap;
+    lhQuizRequired?: true;
     lhQuestionOccurrence?: PluginQuestionOccurrence;
 };
 ```
@@ -113,6 +114,7 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
 - [cliContextWindow](#lhmessage-clicontextwindow)
 - [cliContextUsed](#lhmessage-clicontextused)
 - [lhQuestions](#lhmessage-lhquestions)
+- [lhQuizRequired](#lhmessage-lhquizrequired)
 - [lhQuestionOccurrence](#lhmessage-lhquestionoccurrence)
 
 ### LhMessage id
@@ -145,6 +147,14 @@ Host-owned occurrence annotations, never model input.
 
 ```ts
 lhQuestions?: PluginQuestionOccurrenceMap;
+```
+
+### LhMessage lhQuizRequired
+
+Host-only: one automatic card repair failed for this explanation.
+
+```ts
+lhQuizRequired?: true;
 ```
 
 ### LhMessage lhQuestionOccurrence

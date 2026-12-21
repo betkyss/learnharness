@@ -1,3 +1,5 @@
+import { missingStepExplanation } from "../agent/quiz-step.ts";
+import { repairQuiz } from "../agent/repair-quiz.ts";
 import { clearTeacherCheckpoint, readTeacherCheckpoint, startTeacherCheckpoint, type TeacherCheckpoint } from "./teacher-recovery-journal.ts";
 import { matchesTeacherBase, recoveredPrefix, TeacherTurnProgress, uncertainPrefix } from "./teacher-turn-progress.ts";
 import type { Usage } from "@earendil-works/pi-ai";
@@ -62,10 +64,10 @@ import { savedSessionMemory } from "./session-query/evidence.ts";
 import { ANTIGRAVITY_SIDE_CONTEXT_BUDGET_ERROR, SIDE_CONTEXT_BUDGET_ERROR, nativeSideBudget, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { clearForegroundTurnRequirement, rememberTurnFailure, requireForegroundTurn, settledTurnResponse, turnFailure, turnRequiresForeground } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
-import { hasProbeDone, hasUnresolvedQuestion, isNeutralTailMarker, pendingPluginQuestionOf, pluginQuestionCallsOf, pluginQuestionResultMatches, questionCallsOf } from "../core/native-messages.ts";
+import { pendingQuizRepair, hasProbeDone, hasUnresolvedQuestion, isNeutralTailMarker, pendingPluginQuestionOf, pluginQuestionCallsOf, pluginQuestionResultMatches, questionCallsOf } from "../core/native-messages.ts";
 import { readPluginQuestionMessageAnnotation, samePluginQuestionOccurrence, type PluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
-import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
+import { awaitCompaction, ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
 import { contextReserveTokens } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
@@ -377,6 +379,7 @@ async function runChatInput(
 		assertPluginQuestionInputAllowed(record.messages, input);
 		if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input);
 		if (input.type === "plugin-problem-submission") requirePluginProblemTarget(record, input);
+		if (input.type === "retry-quiz") inputAppends(record, input);
 		if (input.type === "plugin-question-answer") {
 			const pending = pendingPluginQuestionOf(record.messages);
 			if (!pending || pending.questionId !== input.questionId || !samePluginQuestionOccurrence(pending.occurrence, input.occurrence))
@@ -550,7 +553,8 @@ async function runChatInput(
 	};
 	const sideBudgetError = () => new Error(nativeConversation ? ANTIGRAVITY_SIDE_CONTEXT_BUDGET_ERROR : SIDE_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
-	await ensureCompacted(
+	if (input.type === "retry-quiz") await awaitCompaction(chatId);
+	else await ensureCompacted(
 		{
 			chatStore: stores.chatStore,
 			engine: compactionEngine,
@@ -595,7 +599,7 @@ async function runChatInput(
 		chatId,
 	);
 	let pluginContributions: AgentBuildOptions["pluginContributions"];
-	if (!buildAgent && !recovery?.noTools) {
+	if (input.type !== "retry-quiz" && !buildAgent && !recovery?.noTools) {
 		try { pluginContributions = await getPluginAgentContributions(); }
 		catch (error) {
 			// Plugin startup failures must not make the native lesson unusable.
@@ -748,6 +752,48 @@ async function runChatInput(
 
 	turnClaimed = true;
 
+	// MONEY CHANNEL (wave 4): one collector per request, fed by the agent's
+	// message_end events. Every model call's usage lands in the chat record's
+	// append-only turns log at onFinish — idempotent per turn id.
+	const turnUsageId = crypto.randomUUID();
+	const steps: CallUsage[] = [];
+	const collectUsage = (usage: Usage) => {
+		steps.push({
+			inputTokens: usage.input,
+			outputTokens: usage.output,
+			cacheReadTokens: usage.cacheRead,
+			cacheWriteTokens: usage.cacheWrite,
+			cacheWrite1hTokens: usage.cacheWrite1h ?? 0,
+			// Optional in pi's Usage — persisted as 0, never dropped.
+			reasoningTokens: usage.reasoning ?? 0,
+		});
+	};
+
+	// Card generation is independent of the teacher conversation. Never inject
+	// a second learner turn, replay previous tools or reuse the main ACP session.
+	const generateCard = async (explanation: string, signal: AbortSignal) => {
+		try {
+			const engine = piEngineForSpec(conversation, callPurpose.background, undefined, retentionForSlot("strong"));
+			return await repairQuiz({ chatId, chatStore: stores.chatStore, engine, explanation, signal, onUsage: collectUsage });
+		} catch { return undefined; }
+	};
+	if (input.type === "retry-quiz") {
+		const target = pendingQuizRepair(record.messages);
+		const explanation = target && missingStepExplanation(record.messages.slice(0, record.messages.indexOf(target) + 1));
+		if (!target || target.id !== input.messageId || !explanation || effective.agent.tools.explain === true)
+			throw new ChatInputError("This quiz request is no longer available.");
+		const card = await generateCard(explanation, preparation.signal);
+		const current = stores.chatStore.getChat(chatId);
+		if (!current || !preparation.isCurrent() || preparation.signal.aborted || pendingQuizRepair(current.messages)?.id !== target.id)
+			throw new ChatInputError("This explanation is no longer current.");
+		if (card) stores.chatStore.saveMessages(chatId, [...current.messages, card]);
+		if (steps.length) stores.chatStore.appendTurnUsage(chatId, { id: turnUsageId, messageId: card?.id ?? target.id,
+			at: new Date().toISOString(), model: modelIdForCompaction, steps });
+		if (!card) throw new ChatInputError("The quiz could not be created. Try again.");
+		emit("record-changed", { chatId });
+		return Response.json({ ok: true });
+	}
+
 	// Write-ahead persistence: the input's native appends go on disk BEFORE
 	// the turn starts - the learner's answer is durable the instant the
 	// request arrives, and any remount, second tab, or server crash reads
@@ -816,23 +862,6 @@ async function runChatInput(
 		console.error(`[chat ${chatId}] input visibility bookkeeping failed:`, err);
 	}
 
-	// MONEY CHANNEL (wave 4): one collector per request, fed by the agent's
-	// message_end events. Every model call's usage lands in the chat record's
-	// append-only turns log at onFinish — idempotent per turn id.
-	const turnUsageId = crypto.randomUUID();
-	const steps: CallUsage[] = [];
-	const collectUsage = (usage: Usage) => {
-		steps.push({
-			inputTokens: usage.input,
-			outputTokens: usage.output,
-			cacheReadTokens: usage.cacheRead,
-			cacheWriteTokens: usage.cacheWrite,
-			cacheWrite1hTokens: usage.cacheWrite1h ?? 0,
-			// Optional in pi's Usage — persisted as 0, never dropped.
-			reasoningTokens: usage.reasoning ?? 0,
-		});
-	};
-
 	// AGENT CONSTRUCTION BRANCH (docs/archive/probe-teach-split.md §2): the transcript
 	// is the seam — a probe_done call in the record means the probe is
 	// concluded: build the TEACHER (planning + the full toolset). Otherwise
@@ -886,7 +915,12 @@ async function runChatInput(
 		return agentMessages.slice(0, boundary).filter(message => (message as { role: string }).role !== "system").length;
 	};
 	const requiredBatch = nativeAcp ? nativeAnswerBatch(record.messages, input, appends) : undefined;
+	// Presenting the first plan is not teaching. From the following
+	// learner turn on, a choice-mode teacher must explicitly end the step.
+	const requireQuiz = teaching && record.kind !== "practice" && !!record.tree?.nodes.length &&
+		effective.agent.tools.explain !== true && input.type !== "steers" && !recovery?.noTools;
 	const agentOpts: AgentBuildOptions = {
+		requireQuiz,
 		pluginContributions,
 		engine,
 		callPurpose,
@@ -1061,7 +1095,19 @@ async function runChatInput(
 		// LH_PROVIDER_EVENTS=1.
 		providerEventNote(chatId, "turn", `run start (base: ${agentMessages.length} messages)`);
 		let stampedThisTurn: readonly LhMessage[] = [];
+		let replacement: Awaited<ReturnType<typeof repairQuiz>>;
+		let missingCard = false;
 		const handle = runPiTurn({
+			beforeFinish: (messages, signal) => {
+				if (!requireQuiz || buildAgent || !preparation?.isCurrent() || (requestCycle && !requestCycle.dispatched)) return;
+				const explanation = missingStepExplanation(messages.slice(persistBaseCount) as LhMessage[]);
+				if (!explanation) return;
+				return generateCard(explanation, signal).then(card => {
+					if (signal.aborted) return;
+					replacement = card;
+					missingCard = !card;
+				});
+			},
 			onProgress: event => {
 				if (event.type === "tool_execution_start") assertCurrentJournal();
 				progress.event(event);
@@ -1138,6 +1184,11 @@ async function runChatInput(
 					if (!current || current.messages.length !== merged.length || current.messages.some((m, i) => m.id !== merged[i]?.id))
 						throw new TurnPersistenceError(new Error("Interrupted turn record changed"));
 				}
+				if (missingCard && !isAborted) {
+					const last = admittedMessages.length - 1;
+					admittedMessages[last] = { ...admittedMessages[last], lhQuizRequired: true } as LhMessage;
+				}
+				if (replacement && !nativeAcp && !isAborted) admittedMessages.push(replacement);
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted, writeOptions);
 				progress.clear();
 				stampedThisTurn = stamped;
@@ -1178,6 +1229,11 @@ async function runChatInput(
 				// and before relinquishing turn ownership.
 				if (nativeAcp) {
 					settleNativeResume(stores.chatStore, chatId, { modelId: engine.model.id, thinkingLevel: engine.level ?? "off" }, isAborted, stamped);
+					// The isolated quiz is not part of ACP's synchronized prefix.
+					if (replacement && !isAborted) {
+						const current = stores.chatStore.getChat(chatId);
+						if (current) stores.chatStore.saveMessages(chatId, [...current.messages, replacement]);
+					}
 				}
 				// Any helper activity after the last model call stays pending;
 				// settlement never injects it behind the agent's context.
