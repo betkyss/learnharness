@@ -35,6 +35,7 @@ import {
 	QUESTION_TOOLS,
 	sanitizeMessagesForClient,
 	sendToUserText,
+	writeAheadDismissalConcludeIndex,
 	type LiveTurnState,
 	type ChatInput,
 	type LhMarkerMessage,
@@ -59,7 +60,7 @@ import type { PluginProblemSnapshot, PluginProblemSubmissionState } from "../src
 import { ClipboardImageDraft } from "./clipboard-images";
 import { assertNativeImageSubmissionFits } from "./plugin-submission-adapters";
 import { bindStoredReadContents } from "./stored-read-images";
-import { isPlayableDemoSteer } from "./transcript-entry-identity";
+import { hasUnchangedTranscriptPrefix, isPlayableDemoSteer, keepAssistantTranscriptMounts } from "./transcript-entry-identity";
 
 export interface PluginProblemAvailability { problemId: string; status: "available" | "unavailable" }
 export interface PluginProblemDraft { submission: PluginProblemSubmissionState; thinking: string }
@@ -409,6 +410,8 @@ export class SessionModel {
 	private base: LhMessage[];
 	private tail: LhMessage[] = [];
 	private totalMessageCountValue: number;
+	// Missing earlier history is separate from durable output deferred to settlement.
+	private omittedMessageCountValue: number;
 	private omittedViewGroupsValue: number;
 	private tailLimit: number | null;
 	private loadingEarlierValue = false;
@@ -474,6 +477,7 @@ export class SessionModel {
 		this.base = copyImmutableData(opts.initialMessages);
 		this.tail = copyImmutableData(this.tail);
 		this.totalMessageCountValue = Math.max(this.base.length, opts.initialTotalMessages ?? this.base.length);
+		this.omittedMessageCountValue = this.totalMessageCountValue - this.base.length;
 		this.omittedViewGroupsValue = Math.max(0, opts.initialOmittedViewGroups ?? 0);
 		this.tailLimit = opts.initialTailLimit ?? null;
 		if (pluginQuestionCallsOf(this.base).some(call => call.status === "answerable" || call.status === "unreadable")) { this.reconciliationValue = "syncing"; this.readyRef = false; }
@@ -597,7 +601,7 @@ export class SessionModel {
 			!this.incompleteUsageIds.has(latest.id) && (!live || latest.id === this.liveFailureId)
 				? { message: latest.errorMessage ?? "An error occurred." }
 				: null;
-		const hasEarlierMessages = this.totalMessageCountValue > this.base.length;
+		const hasEarlierMessages = this.omittedMessageCountValue > 0;
 		const view = this.projectViewCached(messages, live);
 		const activeMessage = live && this.streamingMessageId !== null
 			? this.tail.findLast(m => m.id === this.streamingMessageId) : undefined;
@@ -699,7 +703,7 @@ export class SessionModel {
 		let text: string;
 		try { text = await response.text(); }
 		catch (error) { if (options.recoveringDrop && !options.signal?.aborted) throw new StreamReadError(error); throw error; }
-		const record = JSON.parse(text) as SessionRecordSnapshot;
+		let record = JSON.parse(text) as SessionRecordSnapshot;
 		if (!Array.isArray(record.messages)) throw new Error("Could not sync the saved session.");
 		if (epoch !== this.canonicalEpoch || ticket < this.canonicalAcknowledged || options.signal?.aborted || options.isCurrent?.() === false) return undefined;
 		// Returning undefined also prevents callers from certifying a deferred
@@ -707,7 +711,9 @@ export class SessionModel {
 		if (mode !== "none" && this.imagePostOwner) return undefined;
 		if ((mode === "replace" || mode === "replay") && !options.allowInFlight && (this.statusValue === "submitted" || this.statusValue === "streaming")) return undefined;
 		if (mode === "append") {
-			if (!this.appendMessages(record.messages, record.pluginQuestionAvailability, true, record.pluginProblemAvailability, record.totalMessages, record.truncated, record.omittedViewGroups)) return undefined;
+			const adopted = this.appendMessages(record, true);
+			if (!adopted || adopted === "prefix") return undefined;
+			record = adopted;
 			this.canonicalAcknowledged = Math.max(this.canonicalAcknowledged, ticket);
 			this.onRecordAdopted?.(record);
 		} else if (mode === "replace" || mode === "replay") {
@@ -778,7 +784,7 @@ export class SessionModel {
 
 	/** Expand the server tail window by `step` view groups and adopt the larger history. */
 	async loadEarlierMessages(step = 50): Promise<boolean> {
-		if (this.loadingEarlierValue || this.totalMessageCountValue <= this.base.length) return false;
+		if (this.loadingEarlierValue || this.omittedMessageCountValue === 0) return false;
 		if (this.statusValue === "submitted" || this.statusValue === "streaming") return false;
 		this.loadingEarlierValue = true;
 		this.onChange?.();
@@ -1700,10 +1706,19 @@ export class SessionModel {
 	): void {
 		if (this.imagePostOwner) return;
 		record = copyImmutableData(record);
+		const liveAssistants = preparingReplay ? [] : this.tail.filter(message => message.role === "assistant");
+		// Use the whole assistant suffix or none; an incomplete occurrence
+		// cannot be removed to make a remainder look like a verified match.
+		const complete = liveAssistants.every(message => !this.incompleteUsageIds.has(message.id));
+		// A terminal tail GET may slide too. Restore the head for the mount
+		// proof only; a replacement still adopts the server's actual window.
+		const mountRecord = truncated ? this.restoreTailHead(record, true, totalMessages) ?? record : record;
+		keepAssistantTranscriptMounts(this.base, mountRecord, complete ? liveAssistants : []);
 		this.mutate(() => {
 			this.handoffQuestionImageDraft(record);
 			this.base = record;
 			this.totalMessageCountValue = Math.max(record.length, totalMessages ?? record.length);
+			this.omittedMessageCountValue = this.totalMessageCountValue - record.length;
 			this.omittedViewGroupsValue = truncated ? Math.max(0, omittedViewGroups ?? this.omittedViewGroupsValue) : 0;
 			if (truncated === false) this.tailLimit = null;
 			this.pluginQuestionAvailability = availability;
@@ -1731,59 +1746,72 @@ export class SessionModel {
 		});
 	}
 
-	/**
-	 * Append-only adoption (the mid-turn steer/artifact ground rule): swap
-	 * in the record — every current base message must still be present
-	 * (the server appends only) — keeping the live tail, minus entries the
-	 * record already carries by id and optimistic entries it has absorbed
-	 * (their server-stamped copies just landed; without this messages double).
-	 */
-	adoptRecord(record: LhMessage[]): void {
-		this.invalidateCanonicalReads();
-		this.appendMessages(record);
+	/** Align a truncated GET to the loaded window. The common ID locates
+	 * the overlap; during a live turn it does not prove its contents. */
+	private restoreTailHead(record: LhMessage[], requireExact: boolean, totalMessages?: number): LhMessage[] | undefined {
+		if (!this.base.length) return record;
+		const baseIds = new Set(this.base.map(message => message.id));
+		const recordCut = record.findIndex(message => message.id && baseIds.has(message.id));
+		if (recordCut < 0) return undefined;
+		const id = record[recordCut]!.id;
+		const baseCut = this.base.findIndex(message => message.id === id);
+		if (requireExact) {
+			if ((recordCut > 0 && baseCut > 0) ||
+				this.base.findLastIndex(message => message.id === id) !== baseCut ||
+				record.findLastIndex(message => message.id === id) !== recordCut) return undefined;
+			// If the GET supplies its absolute offset, the overlap must line up.
+			if (totalMessages !== undefined && totalMessages - record.length + recordCut - baseCut !== this.omittedMessageCountValue) return undefined;
+			// A reordered old entry cannot pass as a new append after a short overlap.
+			if (record.slice(recordCut + this.base.length - baseCut).some(message => baseIds.has(message.id))) return undefined;
+		}
+		return baseCut === 0 && recordCut === 0 ? record : [...this.base.slice(0, baseCut), ...record.slice(recordCut)];
 	}
 
-	private appendMessages(
-		record: LhMessage[],
-		availability?: PluginQuestionAvailability,
-		updateAvailability = false,
-		problemAvailability?: PluginProblemAvailability,
-		totalMessages?: number,
-		truncated?: boolean,
-		omittedViewGroups?: number,
-	): boolean {
-		if (this.imagePostOwner) return false;
-		record = copyImmutableData(record);
-		const recordIds = new Set(record.map((m) => (m as { id?: string }).id));
-		let nextBase: LhMessage[] = record;
-		let preservedHead = false;
-		if (truncated) {
-			// Sliding tail window: older head messages in `this.base` may have
-			// shifted off the front of the server's tail slice. Preserve them and
-			// merge the new tail cleanly without treating window slide as a rewrite.
-			const baseIds = new Set(this.base.map((m) => (m as { id?: string }).id));
-			const firstOverlapIdx = record.findIndex((m) => baseIds.has((m as { id?: string }).id));
-			if (firstOverlapIdx === -1 && this.base.length > 0) return false;
-			if (firstOverlapIdx >= 0) {
-				const overlapId = (record[firstOverlapIdx]! as { id?: string }).id;
-				const baseCut = this.base.findIndex((m) => (m as { id?: string }).id === overlapId);
-				if (baseCut >= 0) {
-					preservedHead = baseCut > 0;
-					nextBase = [...this.base.slice(0, baseCut), ...record.slice(firstOverlapIdx)];
-				}
+	/** Append saved input without clearing the live tail. */
+	adoptRecord(record: LhMessage[]): void {
+		const adopted = this.appendMessages({ messages: record });
+		if (adopted && adopted !== "prefix") this.invalidateCanonicalReads();
+	}
+
+	private appendMessages(snapshot: SessionRecordSnapshot, updateAvailability = false): SessionRecordSnapshot | "prefix" | undefined {
+		if (this.imagePostOwner) return undefined;
+		const { messages: record, totalMessages, truncated, omittedViewGroups } = snapshot;
+		const unsettled = this.statusValue === "submitted" || this.statusValue === "streaming" || this.tail.some(m => m.role === "assistant");
+		const restored = truncated ? this.restoreTailHead(record, unsettled, totalMessages) : record;
+		if (!restored) return undefined;
+		const total = Math.max(restored.length, totalMessages ?? record.length);
+		const omitted = total - restored.length;
+		const keptWindowStart = restored !== record;
+		const omittedGroups = omitted === 0 ? 0 : keptWindowStart
+			? this.omittedViewGroupsValue : Math.max(0, omittedViewGroups ?? this.omittedViewGroupsValue);
+		let nextBase = restored;
+		if (unsettled) {
+			if (!hasUnchangedTranscriptPrefix(this.base, restored)) return undefined;
+			// Adopt write-ahead input (including a proven dismissal conclude + ack)
+			// and leading steers, but leave generated steps for terminal reconcile.
+			const from = this.base.length;
+			const writeAheadConclude = writeAheadDismissalConcludeIndex(restored, from);
+			const firstSavedStep = restored.findIndex((message, index) => index >= from && index !== writeAheadConclude && message.role === "assistant");
+			if (firstSavedStep >= 0) {
+				nextBase = restored.slice(0, firstSavedStep);
+				updateAvailability = false; // describes the full record, not the adopted prefix
 			}
-		} else {
-			const baseAbsorbed = this.base.some((m) => !recordIds.has((m as { id?: string }).id));
-			if (baseAbsorbed) return false; // not a pure append — the idle full sync is the net
 		}
-		const mergedIds = new Set(nextBase.map((m) => (m as { id?: string }).id));
+		const mergedIds = new Set(nextBase.map(m => m.id));
+		if (!truncated && this.base.some(m => !mergedIds.has(m.id))) return undefined; // idle full sync handles rewrites
+		nextBase = copyImmutableData(nextBase);
+		keepAssistantTranscriptMounts(this.base, nextBase);
 		this.mutate(() => {
 			this.handoffQuestionImageDraft(nextBase);
 			this.base = nextBase;
-			this.totalMessageCountValue = Math.max(nextBase.length, totalMessages ?? nextBase.length);
-			if (!truncated) this.omittedViewGroupsValue = 0;
-			else if (!preservedHead && omittedViewGroups !== undefined) this.omittedViewGroupsValue = Math.max(0, omittedViewGroups);
-			if (updateAvailability) { this.pluginQuestionAvailability = availability; this.pluginProblemAvailability = problemAvailability; }
+			this.totalMessageCountValue = total;
+			this.omittedMessageCountValue = omitted;
+			this.omittedViewGroupsValue = omittedGroups;
+			if (truncated === false && !unsettled) this.tailLimit = null;
+			if (updateAvailability) {
+				this.pluginQuestionAvailability = snapshot.pluginQuestionAvailability;
+				this.pluginProblemAvailability = snapshot.pluginProblemAvailability;
+			}
 			// Retire a finished replay once its saved copy is present. Otherwise
 			// the tail shadows the saved occurrence in both native scans and view.
 			this.tail = this.tail.filter(m => !mergedIds.has(m.id) && !absorbed(m, nextBase) &&
@@ -1791,7 +1819,16 @@ export class SessionModel {
 			// Append-only refreshes can precede a live question’s durable pose.
 			this.forgetResolvedDrafts(nextBase, this.nativeHistory());
 		});
-		return true;
+		// A mid-turn GET, even unclipped, must not supersede a terminal read.
+		if (unsettled) return "prefix";
+		return keptWindowStart ? {
+			...snapshot,
+			messages: nextBase,
+			totalMessages: total,
+			omittedViewGroups: omittedGroups,
+			truncated: omitted > 0,
+			initialPhase: undefined, // the server phase belongs to its slice, not our retained head
+		} : snapshot;
 	}
 
 	/** Automatic mount/sync continuation is never permission to retry a
