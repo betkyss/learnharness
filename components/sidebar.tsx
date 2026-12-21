@@ -659,13 +659,10 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 	const prefetchedRoutesRef = useRef(new Set<string>());
 	const prefetchChat = useCallback((chat: Pick<ChatListItem, "id" | "title" | "kind">) => {
 		if (!canSpeculativelyPrefetch()) return;
-		const href = `/chat/${chat.id}`;
-		if (!prefetchedRoutesRef.current.has(href)) {
-			prefetchedRoutesRef.current.add(href);
-			try { router.prefetch(href); } catch {}
-		}
+		// Dynamic session routes share the current chunk. Prefetching just
+		// loading.tsx can trigger an additional Suspense fallback on click.
 		prefetchChatTail(chat.id, chat);
-	}, [router]);
+	}, []);
 
 	useEffect(() => {
 		if (!open || !canSpeculativelyPrefetch()) return;

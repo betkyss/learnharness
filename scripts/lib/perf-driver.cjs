@@ -83,7 +83,7 @@ class Driver {
 		throw new Failure(label);
 	}
 	check(spec) { return this.call('check', spec); }
-	async load(id) {
+	async load(id, immediate = false) {
 		// Fresh document/app state for each cold history scenario; one fresh
 		// Electron profile per invocation, ordinary caches within that run.
 		await this.win.loadURL(`${this.config.url}/chat/${id}`);
@@ -100,7 +100,7 @@ class Driver {
 			const uncertainty = (after - before) / 2;
 			if (uncertainty < this.clock.uncertainty) this.clock = { offset: (before + after) / 2 - renderer, uncertainty };
 		}
-		await sleep(200);
+		if (!immediate) await sleep(200);
 	}
 	async target(selector, scroll = false) { return this.wait('hits', [selector, scroll], 'control is missing, disabled or occluded'); }
 	clickAt(point) {
@@ -218,8 +218,8 @@ class Driver {
 			return this.measure(name, type('findResult', { query, count, visible: true }), () => this.wc.insertText(query), context);
 		} catch (error) { return this.record(name, { ok: false, error: reason(error) }, context); }
 	}
-	async search(warm = false) {
-		await this.load(LONG);
+	async search(warm = false, immediate = false) {
+		await this.load(LONG, immediate);
 		if (warm) await this.wait('check', [type('indexed')], 'index not ready', 6500);
 		if (!await this.findOpen()) return;
 		await this.query('find.unique.first_match', S.marker, 1, false);
@@ -450,7 +450,7 @@ function worker(config, root, prefix) {
 				const driver = new Driver(win, Menu, config, emit);
 				const scenarios = {
 					plan: () => driver.plan(), 'plan-short': () => driver.plan(SHORT), 'plan-mid': () => driver.plan(MID),
-					search: () => driver.search(), 'search-warm': () => driver.search(true), zoom: () => driver.zoom(), entry: () => driver.entry(),
+					search: () => driver.search(), 'search-now': () => driver.search(false, true), 'search-warm': () => driver.search(true), zoom: () => driver.zoom(), entry: () => driver.entry(),
 					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, true),
 					themes: () => driver.settings(true), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel(true),
 					sidebar: () => driver.sidebar(), 'sidebar-search': () => driver.sidebarSearch(),

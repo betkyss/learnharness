@@ -32,8 +32,10 @@ export function useTranscriptWindow(messages: readonly LhViewMessage[], scroll: 
 	const [center, setCenter] = useState<{ id: string; passage: boolean; last?: string } | null>(null);
 	const heights = useRef(new Map<string, number>());
 	const anchor = useRef<Anchor | null>(null);
+	const seeking = useRef(false);
 	const seek = useCallback((id: string) => {
 		anchor.current = null;
+		seeking.current = true;
 		setCenter({ id, passage: true });
 	}, []);
 	const active = !!scroll && enabled && messages.length > 18 && typeof ResizeObserver !== "undefined";
@@ -41,7 +43,12 @@ export function useTranscriptWindow(messages: readonly LhViewMessage[], scroll: 
 	const pivot = index < 0 ? messages.length - 1 : index;
 	const sizes = active ? messages.map(m => heights.current.get(m.id) ?? rowEstimate(m)) : [];
 	const lastIndex = center?.last ? messages.findIndex(m => m.id === center.last) : -1;
-	const { start, end } = active ? renderBounds(sizes, pivot, Math.max(pivot, lastIndex), scroll.clientHeight || 900) : { start: 0, end: 0 };
+	// Do not mount another multi-step chapter just to overscan a tall
+	// chapter on arrival. scan() restores ordinary overscan near either edge.
+	const viewportHeight = scroll?.clientHeight || 900;
+	const compact = active && (!center || center.passage) && sizes[pivot]! > viewportHeight * 1.6;
+	const { start, end } = compact ? { start: Math.max(0, pivot - 1), end: pivot }
+		: active ? renderBounds(sizes, pivot, Math.max(pivot, lastIndex), viewportHeight) : { start: 0, end: 0 };
 	const scan = useCallback((force: boolean) => {
 		if (!scroll || !scroll.clientHeight) return;
 		const viewport = scroll.getBoundingClientRect();
@@ -65,10 +72,10 @@ export function useTranscriptWindow(messages: readonly LhViewMessage[], scroll: 
 		const hi = messages.findIndex(m => m.id === last);
 		if (lo < 0 || hi < lo) return;
 		if (!force && !nearGap && lo >= start && hi <= end) return;
-		if (!force && lo === pivot && hi === Math.max(pivot, lastIndex)) return;
+		if (!compact && !force && lo === pivot && hi === Math.max(pivot, lastIndex)) return;
 		anchor.current = first;
 		setCenter({ id: first.id, passage: false, last });
-	}, [scroll, messages, pivot, lastIndex, start, end]);
+	}, [scroll, messages, pivot, lastIndex, start, end, compact]);
 	useLayoutEffect(() => {
 		if (!active || !scroll) return;
 		const saved = anchor.current;
@@ -83,11 +90,18 @@ export function useTranscriptWindow(messages: readonly LhViewMessage[], scroll: 
 				scroll.scrollTop += rect.top - top - offset;
 			}
 		}
-		const track = () => scan(false);
+		// Mounting the destination can resize the old viewport before the
+		// hash/Find controller positions the exact paragraph. Never let a
+		// stale scroll event unmount that destination in the same frame.
+		let frame = 0;
+		if (seeking.current) frame = requestAnimationFrame(() => {
+			frame = requestAnimationFrame(() => { seeking.current = false; scan(false); });
+		});
+		const track = () => { if (!seeking.current) scan(false); };
 		scroll.addEventListener("scroll", track, { passive: true });
 		const resize = new ResizeObserver(track);
 		resize.observe(scroll);
-		return () => { resize.disconnect(); scroll.removeEventListener("scroll", track); };
+		return () => { if (frame) cancelAnimationFrame(frame); resize.disconnect(); scroll.removeEventListener("scroll", track); };
 	}, [scroll, active, scan, center]);
 	return {
 		seek, savePosition: () => scan(true),

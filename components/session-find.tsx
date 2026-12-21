@@ -80,6 +80,12 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 	const previousFocus = useRef<HTMLElement | null>(null);
 	const rangesRef = useRef<FindHit[]>([]);
 	const pendingScroll = useRef(false);
+	const cancelLock = useRef<(() => void) | null>(null);
+	const cancelReveal = useCallback(() => {
+		cancelLock.current?.();
+		cancelLock.current = null;
+	}, []);
+	useEffect(() => cancelReveal, [cancelReveal]);
 	const select = useCallback((ranges: FindHit[], index: number, reveal: boolean) => {
 		const hit = ranges[index];
 		rangesRef.current = ranges;
@@ -88,12 +94,38 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 		setResult(old => old.index === index && old.count === ranges.length ? old : { index, count: ranges.length });
 		publishHighlights(ranges, index);
 		if (!reveal) return;
+		cancelReveal();
 		pendingScroll.current = typeof hit === "string";
 		if (typeof hit === "string") {
 			scrollContextRef.current?.stopScroll();
 			seek?.(hit);
-		} else if (hit && scopeRef.current) scrollSessionTarget(hit, scopeRef.current, scrollContextRef.current, { revealMathX: true });
-	}, [scopeRef, scrollContextRef, seek]);
+		} else if (hit && scopeRef.current) {
+			const revealHit = () => {
+				if (scopeRef.current?.contains(hit.startContainer)) scrollSessionTarget(hit, scopeRef.current, scrollContextRef.current, { revealMathX: true });
+			};
+			revealHit();
+			// The initial bottom lock and the resized transcript can still
+			// adjust scrollTop in the next layout cycle. Release on user input.
+			const log = scrollContextRef.current?.scrollRef.current;
+			if (history && log?.contains(hit.startContainer)) {
+				const release = () => {
+					log.removeEventListener("scroll", hold, true);
+					for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) window.removeEventListener(event, release, true);
+					window.clearTimeout(timer);
+					cancelLock.current = null;
+				};
+				const hold = () => {
+					if (!log.contains(hit.startContainer)) return release();
+					const view = log.getBoundingClientRect(), box = hit.getBoundingClientRect();
+					if (box.bottom < view.top || box.top > view.bottom) revealHit();
+				};
+				const timer = window.setTimeout(release, 180);
+				log.addEventListener("scroll", hold, { passive: true, capture: true });
+				for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) window.addEventListener(event, release, { passive: true, capture: true });
+				cancelLock.current = release;
+			}
+		}
+	}, [scopeRef, scrollContextRef, seek, history, cancelReveal]);
 	const indexRef = useRef(-1);
 	const identityRef = useRef<SessionRangeIdentity | null>(null);
 	const refreshRef = useRef<((query: string) => void) | null>(null);
@@ -101,11 +133,12 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 
 	const close = useCallback(() => {
 		clearSessionFindHighlights();
+		cancelReveal();
 		pendingScroll.current = false;
 		onCloseRef.current?.();
 		setOpen(false);
 		if (isInteractionScopeEligible(previousFocus.current, controller)) previousFocus.current!.focus({ preventScroll: true });
-	}, [controller]);
+	}, [controller, cancelReveal]);
 
 	useEffect(() => {
 		const onFind = () => {
@@ -155,6 +188,10 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 		const schedule = () => {
 			search = null;
 			if (frame !== null || !lastQueryRef.current) return;
+			if (pendingScroll.current && history) {
+				refresh(lastQueryRef.current);
+				return;
+			}
 			frame = window.requestAnimationFrame(() => { frame = null; refresh(lastQueryRef.current ?? ""); });
 		};
 		const observer = new MutationObserver(schedule);
