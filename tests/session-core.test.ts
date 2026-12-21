@@ -21,10 +21,11 @@
  */
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { absorbed, pendingCallTool, SessionModel } from "../components/session-core.ts";
+import { absorbed, pendingCallTool, SessionModel, type SessionRecordSnapshot } from "../components/session-core.ts";
+import { transcriptEntryIdentity } from "../components/transcript-entry-identity.ts";
 import { assertNativeSubmissionTarget, type ChatInput } from "../src/core/input-events.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
-import { newUserMessage, newAnswerResult, newThinkingMessage, needsContinuation, endsInDismissal, pendingQuestionOf } from "../src/core/native-messages.ts";
+import { concludedByDismissalPair, newProblemDismissedMarker, newUserMessage, newAnswerResult, newThinkingMessage, needsContinuation, endsInDismissal, pendingQuestionOf } from "../src/core/native-messages.ts";
 import { endsInFailedTurn, findPendingToolCall, newCompactionMarker, newPlanBlockMessage, projectView, sanitizeMessagesForClient, sliceChatTailForClient } from "../src/core/index.ts";
 import { buildProbeHandoffSteer, buildSubagentSteer } from "../src/core/contracts/jobs.ts";
 import { dismissedAnswer } from "../src/core/question-core.ts";
@@ -1308,13 +1309,14 @@ describe("exact builtin answer submission targets", () => {
 		return { m, posted, urls };
 	}
 
-	it("projects the canonical source after append adoption, not the streamed duplicate", async () => {
+	it("projects the canonical source after reconcile, not the streamed duplicate", async () => {
 		const { m, posted } = setup();
 		for (const event of wireEvents) m.applyWireEvent(event);
 		const live = capture(m);
 		assert.match(live.input.occurrence!.messageId, /^c_/);
-		await m.readRecord({ adoption: "append" });
-		await m.readRecord({ adoption: "append" });
+		assert.equal(await m.readRecord({ adoption: "append" }), undefined);
+		assert.deepEqual(capture(m), live, "a generated question stays live until settlement");
+		assert.equal(await m.reconcile(), true);
 		assert.equal(m.status, "ready");
 		const canonical = capture(m);
 		assert.equal(canonical.input.occurrence!.messageId, question.id);
@@ -1325,11 +1327,13 @@ describe("exact builtin answer submission targets", () => {
 		assert.deepEqual(posted, [canonical.input]);
 	});
 
-	it("does not revive a question when append adopts the copy and its answer together", async () => {
+	it("does not revive a question when reconcile adopts the copy and its answer together", async () => {
 		const { m, posted } = setup([question, newAnswerResult("multi", "quiz", answer)]);
 		for (const event of wireEvents) m.applyWireEvent(event);
 		const live = capture(m);
-		await m.readRecord({ adoption: "append" });
+		assert.equal(await m.readRecord({ adoption: "append" }), undefined);
+		assert.deepEqual(capture(m), live, "the answer after the saved assistant is also deferred");
+		assert.equal(await m.reconcile(), true);
 		const state = m.getState();
 		assert.equal(pendingQuestionOf(state.nativeMessages), null);
 		const parts = state.messages.flatMap(msg => msg.parts).filter(p => p.toolCallId === "multi");
@@ -1722,12 +1726,127 @@ function userText(id: string, text: string): LhMessage {
 	return { ...newUserMessage(text), id };
 }
 
+describe("append refreshes with a sliding server tail", () => {
+	it("adopts write-ahead input, but leaves generated output and mount handoff to terminal reconcile", async () => {
+		const head = userText("head", "Already loaded");
+		const dismissal = newProblemDismissedMarker("p1");
+		const pair = concludedByDismissalPair("p1");
+		const input = userText("input", "Next problem please");
+		const steer = buildProbeHandoffSteer("chat_x");
+		const saved = assistantMsg("saved", "Next problem");
+		const { id: _savedId, ...wire } = saved;
+		const late = userText("late", "Arrived after the generated step");
+		const oldQuestion = { questionId: "before", status: "available" } as const;
+		const oldProblem = { problemId: "before", status: "available" } as const;
+		const newQuestion = { questionId: "after", status: "unavailable" } as const;
+		const newProblem = { problemId: "after", status: "unavailable" } as const;
+		const full = [dismissal, ...pair, input, steer, saved, late];
+		const response = (messages: LhMessage[], additional: Partial<SessionRecordSnapshot> = {}) => Response.json({
+			messages, totalMessages: messages.length + 1, truncated: true, omittedViewGroups: 1, ...additional,
+		});
+		const terminal = Promise.withResolvers<Response>();
+		const published: SessionRecordSnapshot[] = [];
+		let reads = 0;
+		const m = model({ initialMessages: [head, dismissal], initialTailLimit: 4, onRecordAdopted: record => published.push(record), fetch: async url => {
+			assert.equal(url, "/api/chats/chat_x?tail=4");
+			if (++reads === 1) return terminal.promise;
+			if (reads === 2) return response(full, { pluginQuestionAvailability: newQuestion, pluginProblemAvailability: newProblem });
+			return response(full.slice(0, -2), { pluginQuestionAvailability: oldQuestion, pluginProblemAvailability: oldProblem });
+		} });
+		m.setMessages([head, dismissal], undefined, oldQuestion, oldProblem);
+		m.applyWireEvent({ type: "message_start", message: { ...wire, content: [] } });
+		m.applyWireEvent({ type: "message_end", message: wire });
+		const liveId = m.getState().nativeMessages.at(-1)!.id;
+		assert.match(liveId, /^c_/);
+		const reconcile = m.reconcile(); // deliberately older than both append GETs
+		assert.equal(await m.readRecord({ adoption: "append" }), undefined);
+		const prefix = m.getState();
+		assert.deepEqual(prefix.canonicalMessages, [head, dismissal, ...pair, input, steer]);
+		assert.deepEqual(prefix.nativeMessages.map(message => message.id), [...prefix.canonicalMessages.map(message => message.id), liveId]);
+		assert.equal(prefix.totalMessageCount, full.length + 1, "deferred output still counts as stored");
+		assert.equal(prefix.hasEarlierMessages, false, "deferred output is not earlier history");
+		assert.equal(prefix.omittedViewGroups, 0, "the server omitted a head we already have");
+		assert.deepEqual(prefix.pluginQuestionAvailability, oldQuestion);
+		assert.deepEqual(prefix.pluginProblemAvailability, oldProblem);
+		const liveText = prefix.messages.flatMap(message => message.parts).find(part => part.text === "Next problem")!;
+		assert.ok(liveText);
+		const liveMount = transcriptEntryIdentity(prefix.canonicalMessages).part(liveText);
+		assert.match(liveMount ?? "", /assistant-part/);
+
+		assert.equal(await m.readRecord({ adoption: "append" }), undefined, "even an unclipped mid-turn GET is prefix-only");
+		assert.deepEqual(published, [], "neither prefix GET publishes full metadata");
+		terminal.resolve(response(full.slice(1), { totalMessages: full.length + 1, omittedViewGroups: 2, pluginQuestionAvailability: newQuestion, pluginProblemAvailability: newProblem }));
+		assert.equal(await reconcile, true);
+		const settled = m.getState();
+		assert.deepEqual(settled.canonicalMessages, full.slice(1), "terminal reconcile adopts the authoritative slice");
+		assert.deepEqual(settled.nativeMessages, settled.canonicalMessages);
+		assert.equal(settled.totalMessageCount, full.length + 1);
+		assert.equal(settled.hasEarlierMessages, true);
+		assert.equal(settled.omittedViewGroups, 2);
+		assert.deepEqual(settled.pluginQuestionAvailability, newQuestion);
+		assert.deepEqual(settled.pluginProblemAvailability, newProblem);
+		assert.equal(published.length, 1);
+		const savedText = settled.messages.flatMap(message => message.parts).find(part => part.text === "Next problem")!;
+		assert.ok(savedText);
+		assert.equal(savedText.sourceMessageId, saved.id);
+		assert.equal(transcriptEntryIdentity(settled.canonicalMessages).part(savedText), liveMount, "verified saved step keeps the live mount despite window slide");
+	});
+
+	it("defers a truncated refresh when its overlap is rewritten, reordered, too short, or missing", async () => {
+		const head = userText("head", "Loaded head");
+		const a = userText("a", "First overlap");
+		const b = userText("b", "Second overlap");
+		const input = userText("input", "Fresh input");
+		const initial = [head, a, b];
+		for (const [label, overlap, omitted] of [
+			["rewritten", [{ ...a, timestamp: a.timestamp + 1 }, b], 1],
+			["reordered", [b, a], 2],
+			["too short", [a], 1],
+			["missing", [], 3],
+		] as const) {
+			const messages = [...overlap, input];
+			const m = model({ initialMessages: initial, fetch: async () => Response.json({
+				messages, truncated: true, totalMessages: messages.length + omitted, omittedViewGroups: omitted,
+			}) });
+			m.applyWireEvent({ type: "message_start", message: { role: "assistant", content: [] } });
+			const before = m.getState();
+			assert.equal(await m.readRecord({ adoption: "append" }), undefined, label);
+			assert.equal(m.getState().canonicalMessages, before.canonicalMessages, `${label} overlap leaves the loaded window alone`);
+			assert.equal(m.getState().nativeMessages, before.nativeMessages, `${label} overlap leaves the live tail alone`);
+			assert.equal(m.getState().totalMessageCount, 3, label);
+		}
+	});
+
+	it("publishes metadata for the retained window on an idle append", async () => {
+		const head = userText("head", "Loaded head");
+		const overlap = userText("overlap", "Overlap");
+		const newest = userText("new", "Fresh input");
+		const published: SessionRecordSnapshot[] = [];
+		const m = model({ initialMessages: [head, overlap], initialTotalMessages: 4, initialOmittedViewGroups: 1,
+			onRecordAdopted: record => published.push(record), fetch: async () => Response.json({
+				messages: [overlap, newest], totalMessages: 5, truncated: true, omittedViewGroups: 2, initialPhase: "teach",
+			}),
+		});
+		const adopted = await m.readRecord({ adoption: "append" });
+		assert.ok(adopted);
+		assert.deepEqual(published, [adopted]);
+		assert.deepEqual(adopted.messages, [head, overlap, newest]);
+		assert.equal(adopted.initialPhase, undefined, "keep the current phase at the retained head");
+		assert.equal(adopted.totalMessages, 5);
+		assert.equal(adopted.truncated, true);
+		assert.equal(adopted.omittedViewGroups, 1);
+		assert.equal(m.getState().hasEarlierMessages, true);
+		assert.equal(m.getState().omittedViewGroups, 1);
+	});
+});
+
 describe("adoptRecord — append-only adoption", () => {
 	it("splices a server-added steer between the record and the live tail", () => {
-		const m = model({ initialMessages: [userText("u1", "topic")] });
+		const u1 = userText("u1", "topic");
+		const m = model({ initialMessages: [u1] });
 		m.applyWireEvent({ type: "message_start", message: { role: "assistant", content: [{ type: "text", text: "streaming" }] } });
 		const steer = { ...newUserMessage("steered content"), id: "steer_1" } as LhMessage & { role: "user" };
-		const record = [userText("u1", "topic"), steer];
+		const record = [u1, steer];
 		m.adoptRecord(record);
 		const ids = m.getState().nativeMessages.map((x) => x.id);
 		assert.deepEqual(ids.slice(0, 2), ["u1", "steer_1"], "the steer shows NOW");
@@ -1735,15 +1854,18 @@ describe("adoptRecord — append-only adoption", () => {
 	});
 
 	it("drops a staged steer from the live tail when adoption returns the same server id", () => {
-		const m = model({ initialMessages: [userText("u1", "topic")] });
+		const u1 = userText("u1", "topic");
+		const m = model({ initialMessages: [u1] });
 		const steer = userText("steer_probe_chat_1", "plan the next step");
 		m.applyWireEvent({ type: "message_start", message: steer });
 		m.applyWireEvent({ type: "message_end", message: steer });
 		m.applyWireEvent({ type: "message_start", message: { role: "assistant", content: [{ type: "text", text: "planning" }] } });
 
-		m.adoptRecord([userText("u1", "topic"), steer]);
+		m.adoptRecord([u1, steer]);
 
-		const ids = m.getState().nativeMessages.map((x) => x.id);
+		const state = m.getState();
+		assert.deepEqual(state.canonicalMessages, [u1, steer], "the steer was adopted, not just left in the live tail");
+		const ids = state.nativeMessages.map((x) => x.id);
 		assert.deepEqual(ids.slice(0, 2), ["u1", "steer_probe_chat_1"], "the server-stamped steer appears exactly once");
 		assert.match(ids[2] ?? "", /^c_/, "the unrelated live assistant tail stays last");
 		assert.equal(ids.length, 3);
