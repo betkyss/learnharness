@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useOptimistic, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useOptimistic, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { preloadCachedTranscript, SessionPending } from "./session-pending";
@@ -283,7 +283,7 @@ export function SidebarProvider({ children, initialOrganization }: { children: R
 	);
 }
 
-const sidebarToggleFootprint = (open: boolean) => cn("sidebar-motion h-9 shrink-0 duration-200",
+const sidebarToggleFootprint = (open: boolean) => cn("sidebar-motion h-9 shrink-0 duration-[55ms]",
 	open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle");
 
 /** Reserve the toggle's animated width and native traffic-light gutter
@@ -297,7 +297,7 @@ export function SidebarToggleSpacer() {
  *
  *  Owner, round 6c: the toggle is ALWAYS MOUNTED, owning a slot whose
  *  width+margin animate in LOCKSTEP with the sidebar's own width
- *  transition (same duration-200, same easing, both gated on mount) —
+ *  transition (same duration-[55ms], same easing, both gated on mount) —
  *  before, it mounted/unmounted in one frame, so its 48px footprint
  *  (button + gap) popped and dragged the title and chips sideways while
  *  the sidebar was still mid-slide. When open the slot is exactly zero
@@ -317,7 +317,7 @@ export function SidebarToggle() {
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
-				className={cn("sidebar-motion duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
+				className={cn("sidebar-motion duration-[55ms]", open ? "pointer-events-none opacity-0" : "opacity-100")}
 			>
 				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle
 				    must not grow when the sidebar is closed (it did: size-5 here).
@@ -564,7 +564,8 @@ export function canRenderSessionTree(opts: {
 	return Boolean(opts.organization) || opts.foldersSettled;
 }
 
-function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem) => void }) {
+// Preview/reveal commits belong to the content column, not the sidebar tree.
+const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem) => void }) {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
 	const { open, toggle, overlay, close, initialOrganization } = useSidebar();
@@ -1007,6 +1008,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 	const renderTree = (nodes: SessionTreeNode<ChatListItem>[], depth: number): React.ReactNode => nodes.map((node, index) => {
 		if (node.type === "session") {
 			const c = node.session;
+			const active = pathname === `/chat/${c.id}`;
 			const placedIn = organization ? placementOf(organization, c.id)?.folderId ?? null : null;
 			return (
 				<SourceDragRow key={c.id} kind="source" id={c.id} name={c.title} enabled={Boolean(organization) && renamingId !== c.id}
@@ -1024,9 +1026,9 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 							chat={c}
 							depth={depth}
 							compact={compactSessionList}
-							active={pathname === `/chat/${c.id}`}
+							active={active}
 							kbdSelected={kbdId === c.id}
-							onPrefetch={() => prefetchChat(c)}
+							onPrefetch={active ? undefined : () => prefetchChat(c)}
 							onOpen={() => {
 								setKbdIndex(null);
 								if (overlay) close();
@@ -1084,7 +1086,7 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 			inert={!open}
 			onClickCapture={(event) => { if (overlay && (event.target as Element).closest('a[href], [data-testid="new-session"], [data-testid="new-session-practice"]')) close(); }}
 			className={cn(
-				"sidebar-motion shrink-0 overflow-hidden duration-200",
+				"sidebar-motion shrink-0 overflow-hidden duration-[55ms]",
 				overlay
 					? cn(
 						"fixed inset-0 z-40 w-full",
@@ -1466,7 +1468,10 @@ function SessionsSidebar({ onOpenSession }: { onOpenSession: (chat: ChatListItem
 				/>
 			</aside>
 	);
-}
+});
+
+/** The overlay already rendering the destination's pending chat, if any. */
+export const SidebarChatPreviewIdContext = createContext<string | null>(null);
 
 /** The app frame: sidebar inline + content. Rendered once in the root layout. */
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -1639,7 +1644,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 			observer.disconnect();
 		};
 	}, [arrival, destination, preview]);
-	const openSession = (chat: ChatListItem) => {
+	const openSession = useCallback((chat: ChatListItem) => {
 		preloadCachedTranscript();
 		const href = `/chat/${encodeURIComponent(chat.id)}`;
 		startTransition(() => {
@@ -1648,7 +1653,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 			setArrival(next);
 			router.push(href);
 		});
-	};
+	}, [pathname, router, setDestination]);
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
@@ -1657,7 +1662,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 				<SessionsSidebar onOpenSession={openSession} />
 				<div inert={overlay && open} className="relative isolate h-full min-w-0 flex-1"><FilePathDropZone className="h-full" onContentRoot={setContentRoot}>
 					{preview && <div className="absolute inset-0 z-10 bg-background"><SessionPending key={preview.id} id={preview.id} selection={preview} /></div>}
-					<div ref={routeContent} inert={Boolean(preview)} className="h-full">{destination ? null : children}</div>
+					<div ref={routeContent} inert={Boolean(preview)} className="h-full">
+						<SidebarChatPreviewIdContext.Provider value={preview?.id ?? null}>
+							{destination ? null : children}
+						</SidebarChatPreviewIdContext.Provider>
+					</div>
 				</FilePathDropZone></div>
 				{/* The single document-level keydown listener (keyboard wave A) —
 				    after the content in the tree, but it's window-level so order only

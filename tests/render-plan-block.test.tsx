@@ -350,12 +350,9 @@ describe("plan popup (live derivation)", () => {
 		// Arrows into not-yet-visited nodes are grayed out (owner, round 6).
 		assert.match(html, /marker-end="url\(#.*-dim\)"/);
 		assert.doesNotMatch(html, /Current: yellow halo · Visited: white outline · Upcoming: gray outline/);
-		// No top-left flash: at static render settled=false, so the diagram
-		// wrapper paints at opacity 0 — the fit runs in an effect AFTER the
-		// first paint and the chart would otherwise flash at the initial
-		// top-left zoom:1 state for a frame (owner report, 2026-09-19;
-		// transition-gating alone didn't hide it).
-		assert.match(html, /opacity: ?0[;,}]/, "diagram hidden until the first fit applies");
+		// Server markup contains the diagram, but it cannot be visible or
+		// clickable until the browser has a measured layout and viewport.
+		assert.match(html, /visibility:hidden;transition:none/, "no unfitted diagram or entrance transition");
 	});
 
 	it("links nodes to teaching steps without treating dependency edges as navigation", () => {

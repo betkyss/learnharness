@@ -9,9 +9,13 @@ const EXCLUDED = [
 	"[data-session-find-exclude]", "[data-lh-menu]", '[role="menu"]', '[role="dialog"]', '[role="tooltip"]',
 ].join(",");
 
-interface TextPoint { node: Text; offset: number }
-interface DisplayCharacter { start: TextPoint; end: TextPoint; collapsedSpace: boolean }
-interface DisplayRun { text: string; characters: DisplayCharacter[] }
+// A span maps a whole run of literal text to its DOM node. Only collapsed
+// whitespace needs a non-linear end point (possibly in another inline node).
+interface DisplaySpan {
+	start: number; node: Text; offset: number;
+	spaceEnd?: { node: Text; offset: number };
+}
+interface DisplayRun { text: string; spans: DisplaySpan[] }
 
 const BLOCK_DISPLAYS = new Set(["block", "flex", "grid", "list-item", "table", "table-row", "table-cell", "table-caption", "flow-root"]);
 
@@ -41,30 +45,41 @@ function displayedRoot(root: Element): boolean {
 function displayRuns(root: Element): DisplayRun[] {
 	const runs: DisplayRun[] = [];
 	let text = "";
-	let characters: DisplayCharacter[] = [];
+	let spans: DisplaySpan[] = [];
 	const flush = () => {
-		if (characters.at(-1)?.collapsedSpace) {
+		if (spans.at(-1)?.spaceEnd) {
 			text = text.slice(0, -1);
-			characters.pop();
+			spans.pop();
 		}
-		if (text) runs.push({ text, characters });
+		if (text) runs.push({ text, spans });
 		text = "";
-		characters = [];
+		spans = [];
 	};
 	const append = (node: Text, whiteSpace: string) => {
-		const collapse = !["pre", "pre-wrap", "break-spaces"].includes(whiteSpace);
-		for (let i = 0; i < node.data.length; i++) {
-			const char = node.data[i]!;
-			if (whiteSpace === "pre-line" && /[\r\n]/.test(char)) { flush(); continue; }
-			const space = collapse && /[\t\n\r\f ]/.test(char);
-			if (space && !text) continue;
-			if (space && characters.at(-1)?.collapsedSpace) {
-				characters.at(-1)!.end = { node, offset: i + 1 };
-				continue;
+		const data = node.data;
+		const literal = (offset: number, end: number) => {
+			if (offset === end) return;
+			spans.push({ start: text.length, node, offset });
+			text += data.slice(offset, end);
+		};
+		if (["pre", "pre-wrap", "break-spaces"].includes(whiteSpace)) return literal(0, data.length);
+		let offset = 0;
+		// Single spaces within a node already map linearly. Keep only the
+		// leading/trailing ones separate so they can coalesce across tags.
+		const whitespace = whiteSpace === "pre-line" ? /[\r\n]|[\t\f ]+/g : /^[\t\n\r\f ]+|[\t\n\r\f ]{2,}|[\t\n\r\f ]$|[\t\n\r\f]/g;
+		for (let match; (match = whitespace.exec(data));) {
+			literal(offset, match.index);
+			offset = whitespace.lastIndex;
+			if (whiteSpace === "pre-line" && /[\r\n]/.test(match[0])) { flush(); continue; }
+			if (!text) continue;
+			const last = spans.at(-1);
+			if (last?.spaceEnd) last.spaceEnd = { node, offset };
+			else {
+				spans.push({ start: text.length, node, offset: match.index, spaceEnd: { node, offset } });
+				text += " ";
 			}
-			text += space ? " " : char;
-			characters.push({ start: { node, offset: i }, end: { node, offset: i + 1 }, collapsedSpace: space });
 		}
+		literal(offset, data.length);
 	};
 	const visit = (element: Element) => {
 		const style = styleOf(element);
@@ -116,29 +131,43 @@ class StaticRangeLike {
 	}
 }
 
-export function sessionFindRanges(scope: HTMLElement, query: string): Range[] {
-	if (!query) return [];
+export function indexSessionDisplay(scope: HTMLElement) {
 	const roots = [
 		...(scope.matches("[data-session-find-root]") ? [scope] : []),
 		...scope.querySelectorAll<HTMLElement>("[data-session-find-root]"),
 	];
-	const ranges: Range[] = [];
+	const runs: DisplayRun[] = [];
 	for (const root of roots) {
 		// A nested marker must not double-count its text.
 		if (roots.some((other) => other !== root && other.contains(root)) || !displayedRoot(root)) continue;
-		for (const run of displayRuns(root)) {
-			for (const match of findSessionTextMatches(run.text, query)) {
-				const start = run.characters[match.start]!.start;
-				const end = run.characters[match.end - 1]!.end;
+		for (const run of displayRuns(root)) runs.push(run);
+	}
+	return (query: string): Range[] => {
+		const ranges: Range[] = [];
+		if (!query) return ranges;
+		for (const { text, spans } of runs) {
+			let cursor = 0;
+			const spanAt = (offset: number) => {
+				while (cursor + 1 < spans.length && spans[cursor + 1]!.start <= offset) cursor++;
+				return spans[cursor]!;
+			};
+			for (const match of findSessionTextMatches(text, query)) {
+				const start = spanAt(match.start);
+				const end = spanAt(match.end - 1);
 				const native = scope.ownerDocument.createRange?.();
 				const range = typeof native?.setStart === "function" ? native : (new StaticRangeLike() as unknown as Range);
-				range.setStart(start.node, start.offset);
-				range.setEnd(end.node, end.offset);
+				range.setStart(start.node, start.offset + match.start - start.start);
+				if (end.spaceEnd) range.setEnd(end.spaceEnd.node, end.spaceEnd.offset);
+				else range.setEnd(end.node, end.offset + match.end - end.start);
 				ranges.push(range);
 			}
 		}
-	}
-	return ranges;
+		return ranges;
+	};
+}
+
+export function sessionFindRanges(scope: HTMLElement, query: string): Range[] {
+	return query ? indexSessionDisplay(scope)(query) : [];
 }
 
 /** Frozen boundary identity, rather than a mutable live Range, survives text

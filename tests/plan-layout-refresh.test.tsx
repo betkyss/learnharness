@@ -11,9 +11,10 @@ const plan = {
 
 test("real-font plan measurement follows geometry, font and visibility changes, not fresh record identities", async () => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
-	const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() });
+	let finishFonts!: () => void;
+	const fonts = Object.assign(new EventTarget(), { status: "loaded", ready: Promise.resolve() });
 	Object.defineProperty(dom.document, "fonts", { value: fonts });
-	Object.defineProperty(dom.document, "createRange", { value: () => ({ setStart() {}, setEnd() {}, getClientRects: () => [] }) });
+	Object.defineProperty(dom.document, "createRange", { value: () => ({ selectNodeContents() {}, setStart() {}, setEnd() {}, getClientRects: () => [] }) });
 	const frames = new Map<number, FrameRequestCallback>();
 	let nextFrame = 0;
 	let notifyResize: (() => void) | undefined;
@@ -83,14 +84,21 @@ test("real-font plan measurement follows geometry, font and visibility changes, 
 		await flushFrames();
 		assert.equal(measures, initial, "neither fresh arrays nor changed status invalidate label layout");
 		restamped.nodes[0]!.title = "A considerably wider first label";
+		fonts.status = "loading";
+		fonts.ready = new Promise<void>(resolve => { finishFonts = resolve; });
 		await render(restamped);
 		await flushFrames();
-		assert.ok(measures > initial);
+		assert.equal(measures, initial + 1, "visible geometry is measured immediately, not again on a frame");
 		const width = Number(rootEl.firstElementChild!.getAttribute("data-width"));
 		const beforeFont = measures;
 		paintWidth = 8;
-		await act(async () => { fonts.dispatchEvent(new Event("loadingdone")); });
-		assert.equal(measures, beforeFont + 1);
+		await act(async () => {
+			fonts.status = "loaded";
+			finishFonts();
+			fonts.dispatchEvent(new Event("loadingdone"));
+			fonts.dispatchEvent(new Event("loadingerror"));
+		});
+		assert.equal(measures, beforeFont + 1, "ready and completion events remeasure once even with unchanged sentinel bounds");
 		assert.ok(Number(rootEl.firstElementChild!.getAttribute("data-width")) > width);
 		const beforeEdge = measures;
 		await render({ ...restamped, edges: [{ from: "b", to: "a" }] });

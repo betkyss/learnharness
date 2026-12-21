@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { kbdEventForAction, stepSessionMatch } from "@/src/core";
 import {
-	sameSessionRange, sessionFindRanges, sessionRangeIdentity, type SessionRangeIdentity,
+	sameSessionRange, indexSessionDisplay, sessionRangeIdentity, type SessionRangeIdentity,
 } from "@/components/session-find-dom";
 import { scrollSessionTarget, type SessionScrollContext } from "@/components/session-navigation";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -74,6 +74,7 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen }: {
 	const rangesRef = useRef<Range[]>([]);
 	const indexRef = useRef(-1);
 	const identityRef = useRef<SessionRangeIdentity | null>(null);
+	const refreshRef = useRef<((query: string) => void) | null>(null);
 	const lastQueryRef = useRef<string | null>(null);
 
 	const close = useCallback(() => {
@@ -114,8 +115,11 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen }: {
 		if (!open || !scopeRef.current) return;
 		const scope = scopeRef.current;
 		let frame: number | null = null;
-		const refresh = (selectFirst: boolean) => {
-			const ranges = sessionFindRanges(scope, query);
+		let search: ReturnType<typeof indexSessionDisplay> | null = null;
+		const refresh = (query: string) => {
+			const selectFirst = lastQueryRef.current !== query;
+			lastQueryRef.current = query;
+			const ranges = query ? (search ??= indexSessionDisplay(scope))(query) : [];
 			let index = selectFirst ? 0 : ranges.findIndex((range) => sameSessionRange(range, identityRef.current));
 			if (index < 0) index = Math.max(0, Math.min(indexRef.current, ranges.length - 1));
 			if (!ranges.length) index = -1;
@@ -128,11 +132,11 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen }: {
 		};
 		// New queries start at the session's first match. Reopening the retained
 		// query or receiving streamed content only refreshes; neither yanks scroll.
-		refresh(lastQueryRef.current !== query);
-		lastQueryRef.current = query;
+		refreshRef.current = refresh;
 		const schedule = () => {
-			if (frame !== null) return;
-			frame = window.requestAnimationFrame(() => { frame = null; refresh(false); });
+			search = null;
+			if (frame !== null || !lastQueryRef.current) return;
+			frame = window.requestAnimationFrame(() => { frame = null; refresh(lastQueryRef.current ?? ""); });
 		};
 		const observer = new MutationObserver(schedule);
 		observer.observe(scope, { subtree: true, childList: true, characterData: true, attributes: true,
@@ -140,11 +144,17 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen }: {
 		window.addEventListener("resize", schedule);
 		return () => {
 			observer.disconnect();
+			refreshRef.current = null;
+			rangesRef.current = [];
 			window.removeEventListener("resize", schedule);
 			if (frame !== null) window.cancelAnimationFrame(frame);
 			clearSessionFindHighlights();
 		};
-	}, [open, query, scopeRef, scrollContextRef]);
+	}, [open, scopeRef, scrollContextRef]);
+
+	useEffect(() => {
+		if (open) refreshRef.current?.(query);
+	}, [open, query]);
 
 	// Also clear on a session switch when Find was already closed.
 	useEffect(() => clearSessionFindHighlights, []);

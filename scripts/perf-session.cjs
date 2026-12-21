@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+"use strict";
+
+// Run directly with Node, not npm or a shell wrapper. The same file is the
+// isolated Electron entrypoint (like the launcher in the preferences smoke).
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
+const { parseArgs } = require('node:util');
+
+const ROOT = path.resolve(__dirname, '..');
+const GROUPS = ['plan', 'search', 'zoom', 'settings', 'themes', 'panel', 'sidebar'];
+const PREFIX = 'LH_PERF ';
+const USAGE = `Usage: node scripts/perf-session.cjs [--url http://127.0.0.1:3193] [--repetitions 1]
+  [--only ${GROUPS.join(',')}] [--timeout-ms 12000] [--out node_modules/.perf/results.jsonl]
+Read-only external server with chat_long, chat_short and chat_mid seeded. No Electron/server is reused or stopped.
+Output: JSONL on stdout (or a new file under node_modules/.perf); exit 1 if any sample fails.`;
+
+function options() {
+	const { values: v } = parseArgs({ options: {
+		help: { type: 'boolean', short: 'h' }, url: { type: 'string' }, repetitions: { type: 'string' },
+		only: { type: 'string' }, 'timeout-ms': { type: 'string' }, out: { type: 'string' },
+	} });
+	if (v.help) return null;
+	let url;
+	try { url = new URL(v.url ?? process.env.LH_DEV_URL ?? 'http://127.0.0.1:3193'); }
+	catch { throw Error('Expected a loopback HTTP(S) URL.'); }
+	if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+		url.username || url.password || url.search || url.hash || url.pathname !== '/') throw Error('Expected a bare loopback HTTP(S) origin.');
+	const groups = [...new Set(v.only?.split(',').map(g => g.trim()) ?? GROUPS)];
+	if (groups.some(g => !GROUPS.includes(g))) throw Error('Unknown group in --only.');
+	const integer = (raw, fallback, min, max) => {
+		const n = Number(raw ?? fallback);
+		if (!Number.isSafeInteger(n) || n < min || n > max) throw Error(`Expected an integer in ${min}..${max}.`);
+		return n;
+	};
+	return { url: url.origin, groups, repetitions: integer(v.repetitions, 1, 1, 100),
+		timeout: integer(v['timeout-ms'], 12000, 1000, 60000), out: v.out };
+}
+
+async function run() {
+	let opts;
+	try { opts = options(); } catch (error) { console.error(`${error.message}\n${USAGE}`); process.exitCode = 2; return; }
+	if (!opts) { console.log(USAGE); return; }
+	const perfDir = path.join(ROOT, 'node_modules', '.perf');
+	fs.mkdirSync(perfDir, { recursive: true, mode: 0o700 });
+	if (fs.realpathSync(perfDir) !== fs.realpathSync(ROOT) + '/node_modules/.perf') throw Error('Scratch directory is redirected.');
+	let fd;
+	if (opts.out) {
+		const out = path.resolve(ROOT, opts.out), parent = fs.realpathSync(path.dirname(out));
+		if (parent !== perfDir && !parent.startsWith(perfDir + path.sep)) throw Error('Output must be under node_modules/.perf.');
+		fd = fs.openSync(path.join(parent, path.basename(out)), 'wx', 0o600);
+	}
+	const write = record => {
+		const line = JSON.stringify(record) + '\n';
+		if (fd === undefined) process.stdout.write(line);
+		else fs.writeFileSync(fd, line);
+	};
+	let scratch, child, deadline, hardKill;
+	function stop(signal) {
+		if (!child || child.exitCode !== null || child.signalCode !== null) return;
+		child.kill(signal);
+		hardKill ??= setTimeout(() => child.kill('SIGKILL'), 2500);
+	}
+	const interrupt = () => stop('SIGTERM');
+	try {
+		scratch = fs.mkdtempSync(path.join(perfDir, 'session-'));
+		for (const name of ['home', 'profile', 'profile-dev', 'session', 'temp', 'data', 'crashes', 'cache']) fs.mkdirSync(path.join(scratch, name));
+		const dir = name => path.join(scratch, name);
+		fs.writeFileSync(dir('auth.json'), '{}', { mode: 0o600 });
+		const pass = ['PATH', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XAUTHORITY', 'LANG', 'LC_ALL'];
+		const env = Object.fromEntries(pass.filter(key => process.env[key]).map(key => [key, process.env[key]]));
+		const { out, ...config } = opts;
+		const electron = require('electron'); // resolve the bundled binary, not a command on PATH
+		child = spawn(electron, [__filename], { cwd: ROOT, shell: false, windowsHide: true,
+			stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, LH_PERF_WORKER: JSON.stringify({ ...config, scratch }),
+				LH_DEV_URL: opts.url, HOME: dir('home'), USERPROFILE: dir('home'), APPDATA: dir('home'), LOCALAPPDATA: dir('home'),
+				XDG_CONFIG_HOME: dir('home'), XDG_CACHE_HOME: dir('cache'), XDG_DATA_HOME: dir('data'),
+				TMPDIR: dir('temp'), TMP: dir('temp'), TEMP: dir('temp'), LH_DATA_DIR: dir('data'), LH_AUTH_FILE: dir('auth.json') }, });
+		process.once('SIGINT', interrupt);
+		process.once('SIGTERM', interrupt);
+		const closed = once(child, 'close');
+		// Hard upper bound in case of a stuck renderer or failed app startup.
+		deadline = setTimeout(() => stop('SIGTERM'), 40000 + opts.repetitions * (120 + 100 * opts.timeout));
+		child.stderr.resume(); // app logs may contain paths or user data; discard
+		const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+		let summary = false;
+		for await (const line of lines) {
+			if (!line.startsWith(PREFIX)) continue;
+			const record = JSON.parse(line.slice(PREFIX.length));
+			write(record);
+			if (record.type === 'summary') summary = true;
+		}
+		const [code, signal] = await closed;
+		if (!summary) write({ type: 'fatal', error: 'Electron stopped before the benchmark summary', code, signal });
+		if (code !== 0 || !summary) process.exitCode = 1;
+	} finally {
+		stop('SIGTERM');
+		if (child?.pid && child.exitCode === null && child.signalCode === null) await once(child, 'close').catch(() => {});
+		clearTimeout(deadline);
+		clearTimeout(hardKill);
+		process.removeListener('SIGINT', interrupt);
+		process.removeListener('SIGTERM', interrupt);
+		if (scratch) fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+		if (fd !== undefined) fs.closeSync(fd);
+	}
+}
+
+if (process.versions.electron && process.env.LH_PERF_WORKER) {
+	require('./lib/perf-driver.cjs').worker(JSON.parse(process.env.LH_PERF_WORKER), ROOT, PREFIX);
+} else {
+	run().catch(error => { console.error(`perf-session: ${error.code ?? error.message}`); process.exitCode = 1; });
+}

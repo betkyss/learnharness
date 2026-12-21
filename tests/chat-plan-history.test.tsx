@@ -18,11 +18,11 @@ function check(id: string): LhMessage[] {
 	})];
 }
 
-async function mountHistory(tail: LhMessage[], messages: LhMessage[]) {
+async function mountHistory(tail: LhMessage[], messages: LhMessage[], initialPlanSteps?: [string, string][]) {
 	const full = Promise.withResolvers<Response>();
 	let reads = 0;
 	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="lesson" title="Synthetic lesson" initialMessages={tail}
-		initialTruncated initialTotalMessages={messages.length} initialPlanTree={{ nodes: [{ id: "orbit", title: "Orbit" }], edges: [], version: 1 }} />, {
+		initialTruncated initialPlanSteps={initialPlanSteps} initialTotalMessages={messages.length} initialPlanTree={{ nodes: [{ id: "orbit", title: "Orbit" }], edges: [], version: 1 }} />, {
 		pathname: "/chat/lesson",
 		prepareDom({ window }) {
 			const proto = window.HTMLElement.prototype;
@@ -42,6 +42,11 @@ async function mountHistory(tail: LhMessage[], messages: LhMessage[]) {
 				return box;
 			});
 			shim(proto, "offsetWidth", 900);
+			shim(proto, "clientWidth", 900);
+			shim(proto, "clientHeight", 600);
+			shim(window.SVGElement.prototype, "getComputedTextLength", () => 80);
+			shim(window.SVGElement.prototype, "getBBox", () => ({width: 80, height: 12}));
+			shim(window.document, "createRange", () => ({ selectNodeContents() {}, getClientRects: () => [{ width: 80, top: 0 }] }));
 			shim(proto, "getAnimations", () => []);
 			shim(proto, "scrollTo", () => {});
 			return () => saved.forEach(restore => restore());
@@ -58,10 +63,10 @@ async function mountHistory(tail: LhMessage[], messages: LhMessage[]) {
 	return { ...fixture, reads: () => reads, finish: () => act(async () => { full.resolve(Response.json({ messages, truncated: false })); }) };
 }
 
-for (const trigger of ["plan", "hash"] as const) test(`${trigger} expands the server tail and rendered window before a teaching jump`, async () => {
+for (const trigger of ["plan", "hash"] as const) test(`${trigger} reveals the first passage on navigation, not a later check from the tail`, async () => {
 	const tail: LhMessage[] = [...check("later"), { role: "user", id: "last", content: "Done.", timestamp: 2 }];
 	const messages: LhMessage[] = [...check("first"), ...Array.from({ length: 14 }, (_, i) => ({ role: "user" as const, id: `u${i}`, content: `Entry ${i}`, timestamp: 1 })), ...tail];
-	const fixture = await mountHistory(tail, messages);
+	const fixture = await mountHistory(tail, messages, [["orbit", "plan:first-t1"]]);
 	const href = "#message-plan%3Afirst-t1";
 	try {
 		const { document } = fixture;
@@ -70,7 +75,13 @@ for (const trigger of ["plan", "hash"] as const) test(`${trigger} expands the se
 		if (trigger === "plan") {
 			await fixture.click(document.querySelector<HTMLElement>('[data-testid="plan-chip"]')!);
 			assert.ok(document.querySelector('[data-testid="plan-popup"] [data-testid="plan-node-orbit"]'));
-			assert.equal(link(), null, "the later check is not authoritative");
+			assert.equal(link()?.getAttribute("href"), href);
+			assert.equal(fixture.reads(), 0, "opening the plan does not fetch full history");
+			assert.equal(document.getElementById("message-plan:first-t1"), null);
+			window.location.hash = href;
+			const click = Object.assign(new window.Event("click", { bubbles: true, cancelable: true }), { button: 0 });
+			await act(async () => { link()!.dispatchEvent(click); });
+			assert.equal(document.querySelector('[data-testid="plan-popup"]'), null, "following a step closes the Plan cover");
 		} else {
 			window.location.hash = href;
 			await act(async () => { window.dispatchEvent(new window.Event("hashchange")); });
@@ -80,16 +91,7 @@ for (const trigger of ["plan", "hash"] as const) test(`${trigger} expands the se
 		const target = document.getElementById("message-plan:first-t1");
 		assert.equal(target?.textContent, "first passage.");
 		assert.ok(target?.closest("[data-transcript-row]"));
-		if (trigger === "plan") {
-			assert.equal(link()?.getAttribute("href"), href);
-			// Clicking with a matching hash closes the cover and jumps again.
-			window.location.hash = href;
-			const click = Object.assign(new window.Event("click", { bubbles: true, cancelable: true }), { button: 0 });
-			await act(async () => { link()!.dispatchEvent(click); });
-			assert.equal(document.querySelector('[data-testid="plan-popup"]'), null, "following a step closes the Plan cover");
-		} else {
-			await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
-		}
+		await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
 		assert.ok(target?.classList.contains("lh-source-highlight"));
 	} finally {
 		// Clear the navigation highlight timer before removing the DOM.

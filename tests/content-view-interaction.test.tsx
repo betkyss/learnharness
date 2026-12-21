@@ -6,7 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { ChainTableOverlay } from "../components/chain-table.tsx";
 import { MermaidOverlay } from "../components/session-overlay.tsx";
-import { PlanPopup } from "../components/plan-block.tsx";
+import { PlanPopup, SessionPlanPopup } from "../components/plan-block.tsx";
+import { registerSurfaceBoundary } from "../components/plugin-surface-targets.ts";
 import { HostDialog } from "../components/host-dialog.tsx";
 import { InteractionLayersProvider, useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
 import { ServerEventsProvider } from "../components/server-events.tsx";
@@ -98,16 +99,50 @@ for (const kind of ["chains", "diagram", "plan"] as const) {
 	});
 }
 
-it("pans from a linked Plan node without following the click at the end of the drag", async () => {
+// Linkedom supplies DOM events but not layout. Let tests control the real
+// probe/viewport path without waiting for a frame or running an app.
+function mockPlanGeometry({ width = 300, height = 200, visible = true } = {}) {
+	const observers = new Map<Element, () => void>();
+	const restore: (() => void)[] = [];
+	const install = (object: object, key: string, descriptor: PropertyDescriptor) => {
+		const original = Object.getOwnPropertyDescriptor(object, key);
+		restore.push(() => original ? Object.defineProperty(object, key, original) : Reflect.deleteProperty(object, key));
+		Object.defineProperty(object, key, { configurable: true, ...descriptor });
+	};
+	install(dom.window.HTMLElement.prototype, "clientWidth", { get(this: HTMLElement) { return this.hasAttribute("data-plan-viewport") ? width : 0; } });
+	install(dom.window.HTMLElement.prototype, "clientHeight", { get(this: HTMLElement) { return this.hasAttribute("data-plan-viewport") ? height : 0; } });
+	install(dom.window.SVGElement.prototype, "getComputedTextLength", { value(this: SVGElement) { return visible ? (this.textContent ?? "").length * 22 : 0; } });
+	install(dom.window.SVGElement.prototype, "getBBox", { value() { return { width: visible ? 100 : 0, height: visible ? 12 : 0 }; } });
+	install(dom.document, "createRange", { value: () => ({ selectNodeContents() {}, getClientRects: () => [{ width: 100, top: 0 }] }) });
+	const computedStyle = getComputedStyle;
+	install(globalThis, "getComputedStyle", { value: (el: Element) => ({ ...computedStyle(el), fontSize: "12px" }) });
+	install(globalThis, "ResizeObserver", { value: class {
+		private target?: Element;
+		constructor(private readonly callback: () => void) {}
+		observe(target: Element) { this.target = target; observers.set(target, this.callback); }
+		disconnect() { if (this.target) observers.delete(this.target); }
+	} });
+	return {
+		observers,
+		resize: (w: number, h: number) => { width = w; height = h; observers.get(document.querySelector("[data-plan-viewport]")!)?.(); },
+		show: () => { visible = true; observers.get(document.querySelector("[data-plan-probe] text")!)?.(); },
+		restore: () => { for (const reset of restore.reverse()) reset(); },
+	};
+}
+
+it("pans from a linked Plan node without following the click at the end of the drag", async t => {
+	const geometry = mockPlanGeometry();
+	t.after(geometry.restore);
 	const messages = [{ parts: [{ type: "tool-plan_init", state: "output-available",
 		output: { ok: true, tree: { nodes: [{ id: "a", title: "Alpha" }], edges: [], version: 1 } },
 	}] }];
 	const href = "#message-teaching";
 	let followed: string | undefined;
+	let linkLookups = 0;
 	function LinkedPlan() {
 		const [open, setOpen] = useState(true);
 		return open && <PlanPopup messages={messages} onClose={() => setOpen(false)}
-			nodeLink={() => ({ href, label: "Go to teaching step" })}
+			nodeLink={() => { linkLookups++; return { href, label: "Go to teaching step" }; }}
 			onFollowNode={target => { followed = target; setOpen(false); }} />;
 	}
 	await mount(<LinkedPlan />);
@@ -126,14 +161,32 @@ it("pans from a linked Plan node without following the click at the end of the d
 	};
 
 	const fit = graph.style.transform;
+	assert.equal(linkLookups, 1, "one real graph, not an estimated chart followed by another render");
+	assert.equal(graph.style.transition, "none", "first fit has no entrance animation");
+	assert.equal(graph.style.visibility || "visible", "visible");
+	const vb = graph.querySelector("svg")!.getAttribute("viewBox")!.split(" ").map(Number);
+	assert.equal(vb[2], 188, "width comes from the real probe, including fit padding");
+	assert.equal(fit, `translate(${(300 - vb[2]! * 1.5) / 2}px, ${(200 - vb[3]! * 1.5) / 2}px) scale(1.5)`);
 	await act(async () => { popup()!.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]')!.click(); });
 	const zoomed = graph.style.transform;
 	assert.notEqual(zoomed, fit, "zooming above fit enables panning");
+	assert.equal(graph.style.transition, "transform 180ms ease-out");
+	await act(async () => { geometry.resize(340, 220); });
+	const readTransform = (transform: string) => transform.match(/-?[\d.]+/g)!.map(Number);
+	const [x, y, zoom] = readTransform(zoomed);
+	assert.deepEqual(readTransform(graph.style.transform), [x! + 20, y! + 10, zoom], "resize retains the user's graph center");
+	const wheel = new dom.window.Event("wheel", { bubbles: true, cancelable: true });
+	Object.assign(wheel, { deltaMode: 0, deltaY: -120, clientX: 100, clientY: 100 });
+	await act(async () => { popup()!.querySelector('[data-testid="plan-popup-close"]')!.dispatchEvent(wheel); });
+	assert.ok(wheel.defaultPrevented);
+	assert.equal(readTransform(graph.style.transform)[2], zoom! * Math.exp(120 * 0.0015), "one live wheel listener even over the corner close and after resize");
+	const beforeDrag = graph.style.transform;
+	assert.equal(linkLookups, 1, "zoom and resize do not rebuild the link SVG");
 	await fire("pointerdown", 10);
 	await fire("pointermove", 32);
 	await fire("pointerup", 32);
 	await fire("click", 32, 1);
-	assert.notEqual(graph.style.transform, zoomed, "dragging the linked node pans the canvas");
+	assert.notEqual(graph.style.transform, beforeDrag, "dragging the linked node pans the canvas");
 	assert.ok(popup(), "the synthesized click after a drag does not close Plan");
 	assert.equal(followed, undefined);
 
@@ -142,6 +195,55 @@ it("pans from a linked Plan node without following the click at the end of the d
 	await fire("click", 32, 1);
 	assert.equal(followed, href, "a stationary click still follows the link");
 	assert.equal(popup(), null);
+});
+
+it("waits for real labels if the probe has no layout, and reopens directly at fit", async t => {
+	const geometry = mockPlanGeometry({ visible: false });
+	t.after(geometry.restore);
+	const tree = { nodes: [{ id: "a", title: "Alpha" }], edges: [], version: 1 };
+	function ReopenPlan() {
+		const [open, setOpen] = useState(true);
+		return open ? <PlanPopup messages={[]} tree={tree} onClose={() => setOpen(false)} />
+			: <button data-testid="reopen-plan" onClick={() => setOpen(true)}>Plan</button>;
+	}
+	await mount(<ReopenPlan />);
+	const graph = () => document.querySelector<HTMLElement>('[aria-label="Plan diagram"]')?.parentElement;
+	assert.equal(graph(), undefined, "no estimated or clickable graph with a hidden probe");
+	await act(async () => geometry.show());
+	assert.ok(graph());
+	const fitted = graph()!.style.transform;
+	await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]')!.click());
+	assert.notEqual(graph()!.style.transform, fitted);
+	await escape();
+	assert.equal(graph(), undefined);
+	assert.equal(geometry.observers.size, 0, "close removes both observers immediately");
+	await click("reopen-plan");
+	assert.equal(graph()!.style.transform, fitted);
+	assert.equal(graph()!.style.transition, "none");
+});
+
+it("Session Plan portals to the committed page and retires with its exact target", async () => {
+	await mount(null);
+	const body = document.createElement("section");
+	body.innerHTML = '<div data-session-surface-region><div data-session-surface-mounts></div></div>';
+	document.body.append(body);
+	const lifetime = new AbortController();
+	const page = registerSurfaceBoundary(body, lifetime.signal, controller);
+	let closed = 0;
+	try {
+		await act(async () => root!.render(<InteractionLayersProvider><Probe /><React.StrictMode>
+			<SessionPlanPopup pageTarget={page.target} messages={[]} onClose={() => { closed++; }} />
+		</React.StrictMode></InteractionLayersProvider>));
+		const popup = body.querySelector('[data-testid="plan-popup"]');
+		assert.ok(popup?.parentElement?.hasAttribute("data-session-surface-mounts"));
+		assert.equal(controller.getSnapshot().length, 1);
+		await act(async () => lifetime.abort());
+		assert.equal(popup!.isConnected, false);
+		assert.equal(controller.getSnapshot().length, 0);
+		assert.equal(closed, 0, "page retirement is not an explicit dismissal");
+	} finally {
+		body.remove();
+	}
 });
 
 it("a child popup owns one Escape; a refusing child consumes it without closing the content view", async () => {

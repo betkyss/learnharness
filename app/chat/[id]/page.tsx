@@ -5,6 +5,8 @@ import {
 	CLAUDE_CODE_PROVIDER,
 	CLIENT_DEFAULT_TAIL_GROUPS,
 	derivePlanStatusesLh,
+	firstTeachingStepByNode,
+	projectView,
 	sanitizeMessagesForClient,
 	serializePlanStatuses,
 	sessionCacheHitRate,
@@ -56,6 +58,7 @@ export default async function ChatPage({
 			initialOmittedViewGroups={tail.omittedViewGroups}
 			initialTruncated={tail.truncated}
 			initialPhase={tail.startPhase}
+			initialPlanSteps={tail.truncated && chat.tree ? [...firstTeachingStepByNode(projectView(projected))] : null}
 			initialPlanTree={chat.tree ?? null}
 			initialPlanStatuses={tail.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null}
 			initialPricing={initialPricing}

@@ -73,6 +73,7 @@ export interface SessionRecordSnapshot {
 	truncated?: boolean;
 	initialPhase?: Phase3;
 	tree?: PlanTree;
+	planSteps?: [string, string][] | null;
 	planStatuses?: SerializedPlanStatuses | null;
 	turnError?: string;
 	pluginQuestionAvailability?: PluginQuestionAvailability;

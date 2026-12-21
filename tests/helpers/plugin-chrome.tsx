@@ -28,7 +28,7 @@ export async function mountPluginChrome(frontend: PluginFrontendModule, children
 			const padding = element.classList.contains("lh-chat-dock") ? (width <= 736 ? "28" : "16") : "12";
 			return {
 				columnGap: element.tagName === "HEADER" ? "12" : "4", paddingLeft: padding, paddingRight: padding,
-				flexGrow: element.className.includes("flex-1") ? "1" : "0", minWidth: "16", marginLeft: "0", marginRight: "0",
+				fontSize: element.namespaceURI === "http://www.w3.org/2000/svg" ? "12px" : undefined, flexGrow: element.classList.contains("flex-1") ? "1" : "0", minWidth: "16", marginLeft: "0", marginRight: "0",
 				getPropertyValue: () => "", display: "block", visibility: "visible",
 			};
 		},

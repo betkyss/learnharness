@@ -69,6 +69,14 @@ async function fixture(storage = new Map<string, string>(), { list = () => liste
 				setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) } });
 			define(dom.window.HTMLElement.prototype, "getAnimations", { value: () => [] });
 			define(dom.window.HTMLElement.prototype, "animate", { value: () => ({ cancel() {}, finished: Promise.resolve() }) });
+			define(dom.window.SVGElement.prototype, "getComputedTextLength", { value: () => 80 });
+			define(dom.window.SVGElement.prototype, "getBBox", { value: () => ({width: 80, height: 12}) });
+			define(dom.document, "createRange", { value: () => ({ selectNodeContents() {}, getClientRects: () => [{ width: 80, top: 0 }] }) });
+			for (const key of ["clientWidth", "clientHeight"]) {
+				const proto = dom.window.HTMLElement.prototype;
+				const original = Object.getOwnPropertyDescriptor(proto, key)?.get;
+				define(proto, key, { get(this: HTMLElement) { return this.hasAttribute("data-plan-viewport") ? 600 : original?.call(this) ?? 0; } });
+			}
 			define(dom.window.HTMLElement.prototype, "offsetWidth", { get(this: HTMLElement) { return this.clientWidth; } });
 			return () => { for (const { object, key, descriptor } of previous.reverse()) {
 				if (descriptor) Object.defineProperty(object, key, descriptor); else Reflect.deleteProperty(object, key);

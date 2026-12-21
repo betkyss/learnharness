@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { MaximizeIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -114,7 +114,12 @@ function browserLines(box: HTMLDivElement, title: string, maxWidth: number): str
 	box.textContent = title;
 	const text = box.firstChild;
 	if (!text) return [""];
-	const range = document.createRange();
+	const range = box.ownerDocument.createRange();
+	// Most titles fit on a single row. Ask for the whole title before
+	// paying for one Range geometry read per grapheme on wrapped titles.
+	range.selectNodeContents(text);
+	const rects = Array.from(range.getClientRects()).filter(rect => rect.width > 0);
+	if (rects.every(rect => rect.top === rects[0]?.top)) return [title.trim()];
 	const lines: string[] = [];
 	let line = "";
 	let top: number | null = null;
@@ -166,6 +171,7 @@ function probeMeasure(el: SVGTextElement, box: HTMLDivElement): LabelMeasure {
 /** Stable empties for "no plan yet" (the layout keys on identity). */
 const NO_NODES: readonly LayoutNode[] = [];
 const NO_EDGES: ReadonlyArray<{ from: string; to: string }> = [];
+const EMPTY_LAYOUT = blockLayout(NO_NODES, NO_EDGES, chartMeasure);
 
 /**
  * One plan's layout, measured in the real font (null plan = empty layout).
@@ -177,8 +183,9 @@ const NO_EDGES: ReadonlyArray<{ from: string; to: string }> = [];
  *   measured and the layout is replaced.
  * - Reading-font changes and completed font loads invalidate measurement
  *   directly: a font can change a title without changing the sentinel.
- *   The scheduled frame reads AFTER the Appearance provider's layout
- *   effect applies the font variables (its effect runs after ours).
+ *   Appearance applies its font variables in an insertion effect, before
+ *   the layout effect measures the labels. The client-only popup skips the
+ *   estimate entirely and renders its first diagram once measured.
  * - A ResizeObserver covers changes to the sentinel's actual font metrics
  *   and hidden-to-visible transitions. The sentinel is never rewritten and
  *   its SVG is not scaled by the diagram's viewBox, so measuring and width
@@ -187,7 +194,10 @@ const NO_EDGES: ReadonlyArray<{ from: string; to: string }> = [];
  * Does NOT measure while the diagram has no layout box (an ancestor with
  * display:none reads 0 widths); the chart layout stays until it shows.
  */
-export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: ReadonlyArray<{ from: string; to: string }> } | null) {
+export function usePlanLayout(
+	plan: { nodes: readonly LayoutNode[]; edges: ReadonlyArray<{ from: string; to: string }> } | null,
+	estimate = true,
+) {
 	// Canonical reads can recreate the same plan, and status changes do not
 	// move its boxes. Key the chart and real-font probe on ordered geometry
 	// inputs, not the identities of the record's arrays or view objects.
@@ -202,47 +212,59 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 	const sentinel = useRef<SVGTextElement>(null);
 	const measurer = useRef<SVGTextElement>(null);
 	const breaker = useRef<HTMLDivElement>(null);
-	const chart = useMemo(() => blockLayout(nodes, edges, chartMeasure), [nodes, edges]);
+	const chart = useMemo(() => estimate && nodes.length ? blockLayout(nodes, edges, chartMeasure) : EMPTY_LAYOUT,
+		[nodes, edges, estimate]);
 	const [measured, setMeasured] = useState<{ nodes: typeof nodes; edges: typeof edges; layout: PlanLayout } | null>(null);
 	useLayoutEffect(() => {
 		const watch = sentinel.current;
 		const el = measurer.current;
 		const box = breaker.current;
 		if (nodes.length === 0 || !watch || !el || !box || typeof el.getComputedTextLength !== "function") return;
+		let seen: DOMRect | undefined;
 		const measure = () => {
 			if (watch.getComputedTextLength() === 0) return; // not rendered yet
+			seen = watch.getBBox();
 			setMeasured({ nodes, edges, layout: blockLayout(nodes, edges, probeMeasure(el, box)) });
 		};
 		measure();
-		const remeasure = () => flushSync(measure);
-		const frame = requestAnimationFrame(remeasure);
+		const fonts = watch.ownerDocument.fonts;
 		// A loaded subset may affect only glyphs absent from SENTINEL_TEXT.
-		// Do not gate these notifications on the sentinel's dimensions.
-		const fonts = document.fonts;
-		fonts?.addEventListener("loadingdone", remeasure);
+		// Coalesce ready and completion events, without doing work for an
+		// already-resolved ready promise on every mount or geometry change.
 		let active = true;
-		void fonts?.ready.then(() => { if (active) remeasure(); });
+		let queued = false;
+		const fontsSettled = () => {
+			if (!active || queued) return;
+			queued = true;
+			queueMicrotask(() => {
+				queued = false;
+				if (active) flushSync(measure);
+			});
+		};
+		fonts?.addEventListener("loadingdone", fontsSettled);
+		fonts?.addEventListener("loadingerror", fontsSettled);
+		if (fonts?.status === "loading") void fonts.ready.then(fontsSettled);
 		let observer: ResizeObserver | undefined;
 		if (typeof ResizeObserver !== "undefined") {
-			let seen = watch.getBBox();
+			seen ??= watch.getBBox();
 			observer = new ResizeObserver(() => {
 				const now = watch.getBBox();
-				if (now.width === seen.width && now.height === seen.height) return;
+				if (now.width === seen?.width && now.height === seen?.height) return;
 				seen = now;
-				remeasure();
+				flushSync(measure);
 			});
 			observer.observe(watch);
 		}
 		return () => {
 			active = false;
-			cancelAnimationFrame(frame);
-			fonts?.removeEventListener("loadingdone", remeasure);
+			fonts?.removeEventListener("loadingdone", fontsSettled);
+			fonts?.removeEventListener("loadingerror", fontsSettled);
 			observer?.disconnect();
 		};
 	}, [nodes, edges, fontFamily]);
-	const layout = measured && measured.nodes === nodes && measured.edges === edges ? measured.layout : chart;
+	const current = measured?.nodes === nodes && measured.edges === edges ? measured.layout : null;
 	const probe: PlanProbe = { sentinel, measurer, breaker };
-	return { layout, probe };
+	return { layout: current ?? chart, measured: current !== null || nodes.length === 0, probe };
 }
 
 /** SVG-unit padding around the layout extent: strokes are centered on the
@@ -608,18 +630,23 @@ interface PlanPopupProps {
 
 /** Render above this session, without mounting or changing any panel tab. */
 export function SessionPlanPopup({ pageTarget, ...props }: PlanPopupProps & { pageTarget: PluginSurfaceTarget }) {
-	const [mount, setMount] = useState<HTMLElement | null>(null);
-	useLayoutEffect(() => {
-		const boundary = findSurfaceBoundary(pageTarget);
-		const host = boundary?.stack?.querySelector<HTMLElement>("[data-session-surface-mounts]");
-		if (!boundary || !host?.isConnected) return;
-		const retire = () => setMount(null);
-		boundary.signal.addEventListener("abort", retire, { once: true });
-		setMount(host);
-		return () => boundary.signal.removeEventListener("abort", retire);
+	const getMount = useCallback(() => {
+		const host = findSurfaceBoundary(pageTarget)?.stack?.querySelector<HTMLElement>("[data-session-surface-mounts]");
+		return host?.isConnected ? host : null;
 	}, [pageTarget]);
+	const subscribe = useCallback((retire: () => void) => {
+		const signal = findSurfaceBoundary(pageTarget)?.signal;
+		signal?.addEventListener("abort", retire, { once: true });
+		return () => signal?.removeEventListener("abort", retire);
+	}, [pageTarget]);
+	// The target already identifies a committed session. Read the host in
+	// the opening render instead of mounting the portal in a second commit.
+	const mount = useSyncExternalStore(subscribe, getMount, () => null);
 	return mount ? createPortal(<PlanPopup {...props} />, mount) : null;
 }
+
+const PopupDiagram = memo(PlanDiagram);
+const subscribeNever = () => () => {};
 
 export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose, nodeLink, onFollowNode }: PlanPopupProps) {
 	const tree = useMemo(() => providedTree === undefined ? latestTree(messages) : providedTree, [messages, providedTree]);
@@ -627,7 +654,7 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 		() => (tree ? mergePlanStatuses(tree, baseStatuses, derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1])) : null),
 		[tree, baseStatuses, messages],
 	);
-	const statusOf = (id: string): PlanNodeStatus => (statuses ? derivedNodeStatus(statuses, id) : "upcoming");
+	const statusOf = useCallback((id: string): PlanNodeStatus => (statuses ? derivedNodeStatus(statuses, id) : "upcoming"), [statuses]);
 
 	const rootRef = useRef<HTMLDivElement>(null);
 	const layer = usePageSurfaceLayer({
@@ -641,78 +668,78 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 	// take space from it.
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState({ w: 0, h: 0 });
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const el = viewportRef.current;
-		if (!el || typeof ResizeObserver === "undefined") return;
-		const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+		if (!el) return;
+		const read = () => ({ w: el.clientWidth, h: el.clientHeight });
+		let last = read();
+		if (last.w && last.h) setSize(last);
+		if (typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(() => {
+			const next = read();
+			if (next.w === last.w && next.h === last.h) return;
+			last = next;
+			flushSync(() => setSize(next));
+		});
 		ro.observe(el);
 		return () => ro.disconnect();
 	}, []);
 
-	// ONE layout for both the fit math and the drawing — measured once, so
-	// the zoom-to-fit frames exactly the boxes on screen.
-	const plan = usePlanLayout(tree);
+	// Fit and draw the same measured ink box, including room for the glow.
+	// Keep server markup deterministic, but don't lay out an estimated DAG
+	// on a client open: only the probe needs to mount before measuring.
+	const client = useSyncExternalStore(subscribeNever, () => true, () => false);
+	const plan = usePlanLayout(tree, !client);
 	const { layout } = plan;
-	// The fit box is the PADDED ink box — the diagram renders with POPUP_PAD
-	// (= the glow's reach) so the blurred glow never clips at the frame, and
-	// the fit must account for that padding.
-	const box = useMemo(
-		() => (tree ? { w: layout.width + 2 * POPUP_PAD, h: layout.height + 2 * POPUP_PAD } : { w: 0, h: 0 }),
-		[tree, layout],
-	);
-	const fitZoom = useMemo(() => fitZoomFor(box, size), [box, size]);
+	const box = useMemo(() => ({
+		w: Math.max(layout.width, 1) + 2 * POPUP_PAD,
+		h: Math.max(layout.height, 1) + 2 * POPUP_PAD,
+	}), [layout.width, layout.height]);
+	const ready = Boolean(tree && plan.measured && size.w && size.h);
+	const fitZoom = fitZoomFor(box, size);
+	const fitted = fitGraphView(box, size, fitZoom);
 
-	const [view, setView] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
-	const userAdjustedRef = useRef(false);
-	const laidOutSize = useRef(size);
-	const atFloor = view.zoom <= fitZoom + 1e-9;
-	// The transition stays off until the FIRST fit has been applied — the
-	// popup paints at the fit directly instead of flying in from the initial
-	// top-left zoom:1 state (owner, plan-graph round 4).
-	const [settled, setSettled] = useState(false);
-
-	useEffect(() => {
-		if (atFloor) userAdjustedRef.current = false;
-	}, [atFloor]);
-	useEffect(() => {
-		if (!size.w || !size.h) return;
-		const previous = laidOutSize.current;
-		laidOutSize.current = size;
-		if (userAdjustedRef.current) {
-			// Keep the same point under the viewport center. Retaining absolute
-			// translation could move the enlarged graph outside a smaller viewport.
-			const dx = (size.w - previous.w) / 2, dy = (size.h - previous.h) / 2;
-			if (dx || dy) setView(view => ({ ...view, x: view.x + dx, y: view.y + dy }));
-			return;
-		}
-		setView(fitGraphView(box, size, fitZoom));
-		// Enable the transition only AFTER the fit has painted: flipping
-		// settled in the SAME commit lets the browser animate from the
-		// initial top-left zoom:1 state — the fly-in the owner keeps
-		// seeing (round 4's gate wasn't enough; round 7 fix).
-		const raf = requestAnimationFrame(() => setSettled(true));
-		return () => cancelAnimationFrame(raf);
-	}, [fitZoom, size, box]);
-
-	useEffect(() => {
-		// Listen on this frame to include the sibling corner X, without
-		// receiving wheel from other covers or portals.
+	// Auto-fit is derived in the same commit, not applied by an effect.
+	// Store viewport state only for interactions; on resize keep the same
+	// graph point under the viewport center while above the new floor.
+	const [adjusted, setAdjusted] = useState<{ view: Viewport; size: typeof size; box: typeof box } | null>(null);
+	const viewFor = (state: typeof adjusted): Viewport => {
+		if (!state || state.view.zoom <= fitZoom + 1e-9) return fitted;
+		if (state.size === size) return state.view;
+		return { ...state.view, x: state.view.x + (size.w - state.size.w) / 2, y: state.view.y + (size.h - state.size.h) / 2 };
+	};
+	const view = viewFor(adjusted);
+	const atFloor = view === fitted;
+	const animateTransform = adjusted?.size === size && adjusted.box === box;
+	useLayoutEffect(() => {
+		// Don't resurrect an obsolete zoom if a later resize lowers the floor.
+		if (adjusted && ready && atFloor && !animateTransform) setAdjusted(null);
+	}, [adjusted, ready, atFloor, animateTransform]);
+	const updateView = (update: (view: Viewport) => Viewport) => {
+		if (!ready) return;
+		setAdjusted(previous => {
+			const current = viewFor(previous);
+			const next = update(current);
+			return next === current ? previous : { view: next, size, box };
+		});
+	};
+	const onWheel = useEffectEvent((e: WheelEvent) => {
+		e.preventDefault();
+		if (!ready) return;
+		const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+		const factor = Math.exp(-dy * 0.0015);
+		const rect = viewportRef.current!.getBoundingClientRect();
+		updateView(v => zoomedGraphView(v, factor, fitZoom, { x: e.clientX - rect.left, y: e.clientY - rect.top }, box, size));
+	});
+	useLayoutEffect(() => {
+		// Wheel includes the sibling corner X. Keep one non-passive listener
+		// for this frame, including across resize and zoom.
 		const frame = rootRef.current;
-		const viewport = viewportRef.current;
-		if (!frame || !viewport) return;
-		const onWheel = (e: WheelEvent) => {
-			e.preventDefault();
-			const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-			const factor = Math.exp(-dy * 0.0015);
-			const rect = viewport.getBoundingClientRect();
-			setView((v) =>
-				zoomedGraphView(v, factor, fitZoom, { x: e.clientX - rect.left, y: e.clientY - rect.top }, box, size),
-			);
-			userAdjustedRef.current = true;
-		};
-		frame.addEventListener("wheel", onWheel, { passive: false });
-		return () => frame.removeEventListener("wheel", onWheel);
-	}, [fitZoom, box, size]);
+		if (!frame) return;
+		const wheel = (event: WheelEvent) => onWheel(event);
+		frame.addEventListener("wheel", wheel, { passive: false });
+		return () => frame.removeEventListener("wheel", wheel);
+	}, []);
 
 	// Smooth zoom: the transform eases between states (CSS retargets from the
 	// current computed value, so chained wheel ticks stay fluid). Panning is
@@ -725,7 +752,7 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 		return { x: e.clientX - rect.left, y: e.clientY - rect.top, type: e.pointerType };
 	};
 	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-		if (e.button !== 0 || (e.target as Element).closest("button")) return;
+		if (!ready || e.button !== 0 || (e.target as Element).closest("button")) return;
 		const active = pointers.current;
 		const first = active.values().next().value;
 		if (first && (active.size >= 2 || first.type !== "touch" || e.pointerType !== "touch")) return;
@@ -748,7 +775,7 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 		if (from.link && (from.x !== to.x || from.y !== to.y)) draggedLinks.current.add(from.link);
 		active.set(e.pointerId, to);
 		const other = active.size === 2 ? [...active.values()].find(point => point !== to) : undefined;
-		setView(v => {
+		updateView(v => {
 			if (other) return pinchedGraphView(v, from, to, other, fitZoom, box, size);
 			if (v.zoom <= fitZoom + 1e-9) return v;
 			return { ...v, x: v.x + to.x - from.x, y: v.y + to.y - from.y };
@@ -756,10 +783,9 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 	};
 	const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		if (!pointers.current.delete(e.pointerId)) return;
-		userAdjustedRef.current = !atFloor;
 		setPanning(pointers.current.size > 0);
 	};
-	const clickNode = (href: string, e: React.MouseEvent<Element>) => {
+	const clickNode = useCallback((href: string, e: React.MouseEvent<Element>) => {
 		// Keyboard activation has no click count and is never part of a drag.
 		if (e.detail !== 0 && draggedLinks.current.delete(e.currentTarget)) {
 			e.preventDefault();
@@ -768,16 +794,11 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 		if (!onFollowNode || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
 		e.preventDefault();
 		onFollowNode(href);
-	};
+	}, [onFollowNode]);
 	const stepZoom = (factor: number) => {
-		userAdjustedRef.current = true;
-		setView((v) => zoomedGraphView(v, factor, fitZoom, { x: size.w / 2, y: size.h / 2 }, box, size));
+		updateView(v => zoomedGraphView(v, factor, fitZoom, { x: size.w / 2, y: size.h / 2 }, box, size));
 	};
-	const fitView = () => {
-		userAdjustedRef.current = false;
-		if (!size.w || !size.h) return;
-		setView(fitGraphView(box, size, fitZoom));
-	};
+	const fitView = () => updateView(view => view === fitted ? view : fitted);
 
 	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
 
@@ -801,24 +822,18 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 			>
 				{tree ? (
 					<>
-						<div
+						{(!client || ready) && <div
 							className="absolute top-0 left-0 origin-top-left"
 							style={{
 								transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
-								// Hidden until the first fit has APPLIED — the fit runs in an
-								// effect (after paint), so an opacity-gated chart can never flash
-								// at the initial top-left zoom:1 state (same fix as the mermaid
-								// overlay; transition-gating alone didn't hide the fly-in the
-								// owner kept seeing in rounds 4–7).
-								opacity: settled ? 1 : 0,
-								transition:
-									panning || !settled
-										? "none"
-										: "transform 180ms ease-out, opacity 160ms ease-out",
+								visibility: ready ? undefined : "hidden",
+								// Animate deliberate zooms, not the initial fit or a refit
+								// caused by a new viewport or new graph bounds.
+								transition: !panning && animateTransform ? "transform 180ms ease-out" : "none",
 							}}
 						>
-							<PlanDiagram
-								layout={plan.layout}
+							<PopupDiagram
+								layout={layout}
 								nodes={tree.nodes}
 								edges={tree.edges}
 								statusOf={statusOf}
@@ -829,7 +844,7 @@ export function PlanPopup({ messages, tree: providedTree, baseStatuses, onClose,
 								onNodeClick={clickNode}
 								naturalSize
 							/>
-						</div>
+						</div>}
 						<PlanLayoutProbe probe={plan.probe} />
 						<div className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-wrap items-end justify-between gap-2">
 							<span className="min-w-0 text-xs text-muted-foreground/60">Drag to pan · <span className="md:hidden">pinch</span><span className="hidden md:inline">scroll</span> to zoom</span>

@@ -618,6 +618,7 @@ export function Chat({
 	initialPhase = "probe",
 	initialPlanTree = null,
 	initialPlanStatuses = null,
+	initialPlanSteps = null,
 	initialPricing,
 	initialJobs,
 	initialError,
@@ -642,6 +643,7 @@ export function Chat({
 	initialPlanTree?: PlanTree | null;
 	/** Server-derived plan statuses across full history when SSR shipped a tail slice. */
 	initialPlanStatuses?: SerializedPlanStatuses | null;
+	initialPlanSteps?: [string, string][] | null;
 	/** Server-computed session pricing summary so SSR avoids an eager `?view=stats` fetch on mount. */
 	initialPricing?: SessionPricing;
 	/** Dispatch status from disk for the first paint, before the live feed. */
@@ -673,6 +675,7 @@ export function Chat({
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const [sessionStartPhase, setSessionStartPhase] = useState<Phase3>(initialPhase);
 	const [serverPlanTree, setServerPlanTree] = useState<PlanTree | null>(initialPlanTree);
+	const [serverPlanSteps, setServerPlanSteps] = useState(initialPlanSteps);
 	const [serverPlanStatuses, setServerPlanStatuses] = useState<SerializedPlanStatuses | null>(initialPlanStatuses);
 
 	const {
@@ -2141,6 +2144,7 @@ export function Chat({
 		if (record.initialPhase !== undefined) setSessionStartPhase(record.initialPhase);
 		else if (record.truncated === false) setSessionStartPhase("probe");
 		if (record.tree !== undefined) setServerPlanTree(record.tree ?? null);
+		if (record.planSteps !== undefined) setServerPlanSteps(record.planSteps);
 		if (record.planStatuses !== undefined) setServerPlanStatuses(record.planStatuses ?? null);
 		else if (record.truncated === false) setServerPlanStatuses(null);
 	}, []);
@@ -2222,9 +2226,11 @@ export function Chat({
 	const planTree = useMemo(() => latestTree(messages) ?? serverPlanTree, [messages, serverPlanTree]);
 	const hasPlan = useMemo(() => Boolean(planTree && planTree.nodes.length > 0) || planExists(messages), [messages, planTree]);
 	const { isOpen: planOpen, open: openPlan, close: closePlan } = useSessionPlanOpening(surfaceTarget, hasPlan);
-	// A tail can contain a later check for the same node. Expand both
-	// the rendered window and the canonical record before offering links.
-	useEffect(() => { if (planOpen) showAllMessages(); }, [planOpen, showAllMessages]);
+	// Resolve links without mounting the lesson behind the cover. Older servers
+	// may not supply the index; fetch that record without expanding the DOM.
+	useEffect(() => {
+		if (planOpen && hasEarlierMessages && !serverPlanSteps) setFullHistoryPending(true);
+	}, [planOpen, hasEarlierMessages, serverPlanSteps]);
 	useEffect(() => {
 		// Never interrupt a manual prepend, reattach or live turn. Consume
 		// the request once; reopening after a failed GET explicitly retries.
@@ -2233,7 +2239,13 @@ export function Chat({
 		if (hasEarlierMessages) void loadAllMessages();
 	}, [fullHistoryPending, hasEarlierMessages, busy, loadingEarlier, loadAllMessages]);
 	const historyVisible = !hasEarlierMessages && visibleStart === 0;
-	const planTeachingSteps = useMemo(() => planOpen && historyVisible ? firstTeachingStepByNode(messages) : null, [planOpen, historyVisible, messages]);
+	const planTeachingSteps = useMemo(() => {
+		if (!planOpen || (hasEarlierMessages && !serverPlanSteps)) return null;
+		const steps = firstTeachingStepByNode(messages);
+		// A repeated check in the tail must not shadow the first explanation.
+		if (hasEarlierMessages && serverPlanSteps) for (const [id, target] of serverPlanSteps) steps.set(id, target);
+		return steps;
+	}, [planOpen, hasEarlierMessages, serverPlanSteps, messages]);
 	const planNodeLink = (nodeId: string) => {
 		const step = planTeachingSteps?.get(nodeId);
 		if (step) return { href: `#${encodeURIComponent(messageAnchorId(step))}`, label: "Go to teaching step" };
