@@ -15,6 +15,7 @@ import {
 	isSelectionRectVisible, observeSelectionActions, resolveSelectionActionPosition,
 	type RectLike, type SelectionActionPoint,
 } from "./selection-actions";
+import { guardTouchWordSelection } from "./touch-word-selection";
 import { isMobileSheetViewport } from "./use-narrow-viewport";
 
 /** Resolve availability once per action per render. Native and plugin entries
@@ -270,8 +271,10 @@ export function SelectionToolbar({ viewport, pageTarget, actions }: { viewport: 
 			first.focus({ preventScroll: true });
 		};
 		doc.addEventListener("keydown", keys, true);
+		const releaseWordGuard = guardTouchWordSelection(viewport, eligible);
 		doc.addEventListener("selectionchange", observer.selectionChanged);
 		return () => {
+			releaseWordGuard();
 			unsubscribe?.(); boundary.signal.removeEventListener("abort", invalidate);
 			doc.removeEventListener("keydown", keys, true); doc.removeEventListener("selectionchange", observer.selectionChanged);
 			observer.dispose(); observerRef.current = null; stateRef.current = null; openerRef.current = null;
