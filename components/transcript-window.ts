@@ -104,7 +104,7 @@ export function useTranscriptWindow(messages: readonly LhViewMessage[], scroll: 
 		return () => { if (frame) cancelAnimationFrame(frame); resize.disconnect(); scroll.removeEventListener("scroll", track); };
 	}, [scroll, active, scan, center]);
 	return {
-		seek, savePosition: () => scan(true),
+		seek, savePosition: () => scan(!compact),
 		gap: active ? (i: number) => {
 			if (i >= messages.length - 1 || (i >= start && i <= end)) return null;
 			return sizes[i]!;

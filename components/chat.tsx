@@ -809,7 +809,8 @@ export function Chat({
 	const [visibleCount, setVisibleCount] = useState(opening);
 	const [finding, setFinding] = useState(false);
 	const { index: findIndex, preparing } = useLessonFind(messages,
-		messages.length > 18 && !hasEarlierMessages && !loadingEarlier && status === "ready" && typeof Worker !== "undefined");
+		messages.length > 18 && !hasEarlierMessages && !loadingEarlier && status === "ready" && typeof Worker !== "undefined",
+		loadingEarlier && visibleCount === Infinity && typeof Worker !== "undefined");
 	const history = useTranscriptWindow(messages, transcriptElement, (!finding || !!findIndex || preparing) && visibleCount === Infinity && !hasEarlierMessages);
 	const seek = history.seek;
 	const hasEarlierMessagesRef = useRef(hasEarlierMessages);

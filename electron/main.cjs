@@ -417,6 +417,12 @@ function createWindow(url, beforeLoad) {
 	});
 	attachContextMenu(win, { Menu });
 
+	const zoom = createZoomQueue(win.webContents, ZOOM_LADDER);
+	zoomQueues.set(win.webContents, zoom);
+	win.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+		if (mainFrame && !inPlace) zoom.reset();
+	});
+	win.webContents.on("destroyed", zoom.reset);
 	beforeLoad?.(win);
 	void win.loadURL(url);
 	// Zoom truth reaches the renderer for EVERY load (reload, nav): the
@@ -431,7 +437,7 @@ function createWindow(url, beforeLoad) {
 		if (input.type !== "keyDown" || !(input.meta || input.control)) return;
 		if (input.key === "=" || input.key === "+") zoomStep(win, +1);
 		else if (input.key === "-") zoomStep(win, -1);
-		else if (input.key === "0") applyZoom(win, 1);
+		else if (input.key === "0") zoomStep(win, 0);
 		else return;
 		event.preventDefault();
 	});
@@ -455,6 +461,8 @@ function createWindow(url, beforeLoad) {
  * Vertical note: at large factors the taller bands' content centers
  * drift below the fixed lights — accepted (the alternative, moving the
  * lights, is impossible without rebuilding the window). */
+const { createZoomQueue } = require("./zoom-queue.cjs");
+const zoomQueues = new WeakMap();
 const ZOOM_LADDER = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 /* ── Auto-update (Wave C, owner 2026-10-10: silent download + restart ─────
@@ -628,18 +636,7 @@ function checkForUpdatesFromMenu() {
 }
 
 function zoomStep(win, dir) {
-	const current = win.webContents.getZoomFactor();
-	const next =
-		dir > 0
-			? ZOOM_LADDER.find((f) => f > current + 0.001) ?? ZOOM_LADDER[ZOOM_LADDER.length - 1]
-			: [...ZOOM_LADDER].reverse().find((f) => f < current - 0.001) ?? ZOOM_LADDER[0];
-	applyZoom(win, next);
-}
-
-function applyZoom(win, factor) {
-	factor = Math.min(2, Math.max(0.75, factor)); // ladder clamps; ⌘0 = 1
-	win.webContents.setZoomFactor(factor);
-	win.webContents.send("lh:zoom", factor);
+	if (win && !win.isDestroyed()) zoomQueues.get(win.webContents)?.step(dir);
 }
 
 /** macOS needs an application menu with the Edit roles — without one,
@@ -666,14 +663,14 @@ function installMenu() {
 				{ role: "reload" },
 				{ role: "toggleDevTools" },
 				{ type: "separator" },
-				// OWNED zoom (see applyZoom): the roles change zoomLevel
+				// OWNED zoom (see zoomStep): the roles change zoomLevel
 				// silently; these broadcast the factor and re-seat the
 				// traffic lights. The renderer's --lh-zoom depends on
 				// hearing every change.
 				{
 					label: "Actual Size",
 					accelerator: "CommandOrControl+0",
-					click: () => applyZoom(BrowserWindow.getAllWindows()[0], 1),
+					click: () => zoomStep(BrowserWindow.getAllWindows()[0], 0),
 				},
 				{
 					label: "Zoom In",
@@ -846,6 +843,10 @@ async function main() {
 	// window grows right. No-op when already wide.
 	// The renderer's first paint can race did-finish-load — it asks for
 	// the current factor itself (mirrors "lh:zoom" pushes).
+	ipcMain.on("lh:zoom:shown", (event, id) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) return;
+		zoomQueues.get(event.sender)?.acknowledge(id);
+	});
 	ipcMain.handle("lh:zoom:get", (event) => BrowserWindow.fromWebContents(event.sender)?.webContents.getZoomFactor() ?? 1);
 	ipcMain.on("lh:expand-window", (event, minimumCssWidth) => expandAppWindow(event, minimumCssWidth, {
 		BrowserWindow, screen, trustedAppWindows, origin: new URL(url).origin, sidebarThreshold: SIDEBAR_AUTOCLOSE,

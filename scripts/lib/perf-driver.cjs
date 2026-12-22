@@ -150,6 +150,7 @@ class Driver {
 			const extra = action(start);
 			if (extra?.then) await extra;
 			const row = this.result(await this.call('done'), start);
+			if (spec.type === 'zoom') extra.mainFactor = this.wc.getZoomFactor();
 			if (spec.type === 'zoom' && !(Math.abs(extra.mainFactor - spec.factor) < .001)) {
 				row.ok = false;
 				row.error = 'main-process zoom factor did not reach expected step';
@@ -334,7 +335,7 @@ class Driver {
 	zoomDispatch(label, start) {
 		this.zoomMenu(label);
 		const mainFactor = this.wc.getZoomFactor();
-		return { mainFactor, mainStepMs: round(now() - start) };
+		return { dispatchFactor: mainFactor, dispatchMs: round(now() - start) };
 	}
 	async zoomPair(base, withPanel, context) {
 		for (const [label, factor] of [['Zoom In', 1.1], ['Zoom Out', 1]]) {
@@ -352,26 +353,37 @@ class Driver {
 	async zoomBurst(base, withPanel, context) {
 		const ladder = [['Zoom In', 1.1], ['Zoom In', 1.25], ['Zoom Out', 1.1], ['Zoom Out', 1]];
 		await this.arm(type('zoomBurst', { base, withPanel, factors: ladder.map(([, factor]) => factor) }));
-		const steps = [];
-		for (const [label, factor] of ladder) {
-			const previous = steps.at(-1);
-			if (previous) await sleep(Math.max(0, Math.ceil(previous.start + 65 - now())));
-			const start = now();
-			steps.push({ start, factor, ...this.zoomDispatch(label, start) });
-		}
-		await sleep(500);
+		const steps = [], applied = [];
+		// Observe the actual native setter, including queued updates. Never
+		// reset the input stopwatch when the previous step finishes.
+		const wc = this.wc, setZoom = wc.setZoomFactor;
+		wc.setZoomFactor = function (factor) {
+			setZoom.call(this, factor);
+			applied.push({ at: now(), factor: this.getZoomFactor() });
+		};
+		try {
+			for (const [label, factor] of ladder) {
+				const previous = steps.at(-1);
+				if (previous) await sleep(Math.max(0, Math.ceil(previous.start + 65 - now())));
+				steps.push({ start: now(), factor });
+				this.zoomMenu(label);
+			}
+			await sleep(500);
+		} finally { wc.setZoomFactor = setZoom; }
 		const run = await this.call('stop');
 		for (const [i, step] of steps.entries()) {
-			const zero = step.start - this.clock.offset, next = steps[i + 1];
-			const boundary = next ? next.start - this.clock.offset : run.stop;
-			const observations = run.observations.filter(o => o.frame >= zero && o.t < boundary);
+			const zero = step.start - this.clock.offset, next = applied[i + 1];
+			step.mainFactor = applied[i]?.factor;
+			step.mainStepMs = round(applied[i]?.at - step.start);
+			const boundary = next ? next.at - this.clock.offset : run.stop;
+			const observations = run.observations.filter(o => o.frame >= Math.max(step.start, applied[i]?.at) - this.clock.offset && o.t < boundary);
 			const css = o => o?.states[i].cssFactor;
 			const geometry = o => o?.states[i].geometry;
 			const verified = o => css(o) && geometry(o);
 			const pair = observations.findIndex((o, j) => verified(o) && verified(observations[j + 1]));
 			const ready = pair < 0 ? observations.find(verified) : observations[pair];
 			const frame = pair < 0 ? undefined : observations[pair + 1];
-			const mainOK = Math.abs(step.mainFactor - step.factor) < .001;
+			const mainOK = applied.length === ladder.length && applied[i]?.at >= step.start && Math.abs(step.mainFactor - step.factor) < .001;
 			const ok = run.ok && run.visible && mainOK && !!frame;
 			const last = observations.at(-1);
 			this.record(`zoom.burst.${i + 1}`, { ok, ...(!ok ? { error: run.reason ?? (!run.visible ? 'renderer not visible' :

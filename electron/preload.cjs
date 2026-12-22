@@ -35,6 +35,22 @@
  */
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+// Private acknowledgement, never exposed through the renderer bridge.
+// A second animation frame leaves the first layout a paint opportunity.
+ipcRenderer.on("lh:zoom", (_event, factor, id) => {
+	if (!Number.isSafeInteger(id)) return;
+	let attempts = 0;
+	const confirm = () => {
+		const applied = Number(document.documentElement.style.getPropertyValue("--lh-zoom"));
+		if (applied !== factor) {
+			if (++attempts < 30) requestAnimationFrame(confirm);
+			return;
+		}
+		requestAnimationFrame(() => ipcRenderer.send("lh:zoom:shown", id));
+	};
+	requestAnimationFrame(confirm);
+});
+
 let openSettingsListener = null;
 let pendingOpenSettings = null;
 ipcRenderer.on("lh:open-settings", (_event, section) => {

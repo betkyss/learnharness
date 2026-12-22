@@ -223,13 +223,13 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 	};
 
 	if (!open) return null;
-	const buttonClass = "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-row-hover hover:text-foreground disabled:opacity-40";
+	const buttonClass = "flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-row-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
 	return (
 		<div
 			role="search"
 			aria-label="Session Find"
 			data-testid="session-find"
-			className="lh-no-drag flex h-10 shrink-0 items-center gap-2 border-b border-divider bg-control px-6 font-ui text-sm"
+			className="lh-no-drag mx-auto flex w-full max-w-3xl shrink-0 items-center gap-1 px-2 pt-2 font-ui text-sm md:px-6"
 			onKeyDown={(event) => {
 				if (event.key === "Enter") {
 					event.stopPropagation(); // NEVER reach question/global Enter submits.
@@ -245,19 +245,21 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 				}
 			}}
 		>
-			<SearchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-			<input
-				ref={inputRef}
-				aria-label="Find in session"
-				placeholder="Find in session…"
-				value={query}
-				onChange={(event) => setQuery(event.target.value)}
-				spellCheck={false}
-				className="lh-input min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-			/>
-			<output aria-live="polite" data-testid="session-find-count" className="shrink-0 text-xs tabular-nums text-muted-foreground">
-				{query ? pending ? "Searching…" : `${result.index + 1}/${result.count}` : ""}
-			</output>
+			<div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-xl border border-control-edge bg-control px-3 focus-within:border-muted-foreground">
+				<SearchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+				<input
+					ref={inputRef}
+					aria-label="Find in session"
+					placeholder="Find in session…"
+					value={query}
+					onChange={(event) => setQuery(event.target.value)}
+					spellCheck={false}
+					className="min-w-0 flex-1 bg-transparent text-base placeholder:text-muted-foreground focus-visible:outline-none! md:text-sm"
+				/>
+				<output aria-live="polite" data-testid="session-find-count" className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground empty:hidden">
+					{query ? pending ? "Searching…" : `${result.index + 1}/${result.count}` : ""}
+				</output>
+			</div>
 			<button type="button" aria-label="Previous match" title="Previous match (Shift+Enter)" className={buttonClass}
 				disabled={pending || !result.count} onMouseDown={(event) => event.preventDefault()} onClick={() => step(-1)}>
 				<ChevronUpIcon className="size-4" aria-hidden />
@@ -266,6 +268,7 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 				disabled={pending || !result.count} onMouseDown={(event) => event.preventDefault()} onClick={() => step(1)}>
 				<ChevronDownIcon className="size-4" aria-hidden />
 			</button>
+			<span aria-hidden className="h-4 w-px bg-divider" />
 			<button type="button" aria-label="Close Find" title="Close Find (Esc)" className={buttonClass} onClick={close}>
 				<XIcon className="size-4" aria-hidden />
 			</button>
