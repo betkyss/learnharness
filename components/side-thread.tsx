@@ -10,6 +10,7 @@ import { Message, MessageContent, MessageResponse } from "./ai-elements/message"
 import { Shimmer } from "./ai-elements/shimmer";
 import { BrailleSpinner } from "./braille-spinner";
 import { Textarea } from "./ui/textarea";
+import { MermaidOverlay, SessionMermaidContext, useSessionMermaid } from "./session-overlay";
 import { HostDialog } from "./host-dialog";
 import { shouldCommitSheetDismiss } from "./mobile-session-sheet";
 import { attachOrientationScrollGuard } from "./scroll-anchor";
@@ -443,6 +444,10 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 /** Fullscreen mobile sheet for Side question (portrait & landscape phones),
  *  matching MobileSessionSheetBody geometry, HostDialog isolation, and iOS keyboard alignment. */
 export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThreadState; chatId: string } & SideThreadHandlers) {
+	// The page viewer sits behind the modal. Own the chart in the sheet so
+	// the viewer also belongs to its focus and Escape scope.
+	const session = useSessionMermaid();
+	const [chart, setChart] = useState<string | null>(null);
 	const closeBtnRef = useRef<HTMLButtonElement>(null);
 	const editorRef = useRef<HTMLTextAreaElement>(null);
 	const handleClose = useCallback(() => {
@@ -461,7 +466,12 @@ export function SideThreadSheet({ state, chatId, ...handlers }: { state: SideThr
 			}}
 			frame={<div className="h-full w-full overflow-hidden bg-background" />}
 		>
-			<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} mobileSheet closeBtnRef={closeBtnRef} editorRef={editorRef} />
+			<SessionMermaidContext.Provider value={session && { ...session, openMermaid: setChart }}>
+				<div className="h-full" inert={chart !== null}>
+					<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} mobileSheet closeBtnRef={closeBtnRef} editorRef={editorRef} />
+				</div>
+				{chart !== null && <MermaidOverlay chart={chart} onClose={() => setChart(null)} />}
+			</SessionMermaidContext.Provider>
 		</HostDialog>
 	);
 }

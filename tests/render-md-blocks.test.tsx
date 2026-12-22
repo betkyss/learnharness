@@ -71,6 +71,24 @@ describe("md-blocks — code", () => {
 });
 
 describe("md-blocks — mermaid", () => {
+	it("only hides the top-right actions on devices that can hover", () => {
+		const html = renderToStaticMarkup(
+			<SessionMermaidContext.Provider value={{ openMermaid() {}, openFigure() {} }}>
+				<MessageResponse mode="static">{"```mermaid\ngraph TD\nA --> B\n```\n\n```js\nfoo()\n```\n\n| x |\n|---|\n| y |\n\n$$\nx^2\n$$"}</MessageResponse>
+			</SessionMermaidContext.Provider>,
+		);
+		const { document } = parseHTML(html);
+		const buttons = document.querySelectorAll('[data-testid="md-copy"], [data-testid="md-mermaid-expand"]');
+		assert.equal(buttons.length, 5);
+		for (const button of buttons) {
+			assert.ok(button.classList.contains("can-hover:opacity-0"));
+			assert.ok(!button.classList.contains("opacity-0"));
+			assert.ok(button.classList.contains("focus-visible:opacity-100"));
+			assert.ok(button.classList.contains("group-hover/md:opacity-100"));
+		}
+		assert.match(readFileSync("app/globals.css", "utf8"), /@custom-variant can-hover \(@media \(hover: hover\)\)/);
+	});
+
 	it("waits for the closing fence even when a partial diagram could already render", () => {
 		const live = (text: string) => renderToStaticMarkup(<MessageResponse streaming>{text}</MessageResponse>);
 		for (const fence of ["```", "~~~"]) {

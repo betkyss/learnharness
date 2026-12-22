@@ -2,6 +2,7 @@ import React, { act, useState } from "react";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { parseHTML } from "linkedom";
+import { SessionMermaidContext } from "../components/session-overlay.tsx";
 import { SideThreadBody, SideThreadSheet } from "../components/side-thread.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { installModalDom } from "./modal-dom.ts";
@@ -168,7 +169,9 @@ test("SideThreadSheet mounts fullscreen HostDialog with header swipe-down dismis
 	const root = createRoot(document.getElementById("root")!);
 	let closed = 0;
 	const state: SideThreadState = {
-		threadId: "side_mobile", segmentId: "lesson", messages: [], answering: false,
+		threadId: "side_mobile", segmentId: "lesson", messages: [{
+			id: "chart", role: "assistant", text: "```mermaid\ngraph TD\nA --> B\n```", at: new Date().toISOString(),
+		}], answering: false,
 		streamText: "", anchor: { kind: "composer" },
 	};
 	dispose = async () => {
@@ -182,19 +185,29 @@ test("SideThreadSheet mounts fullscreen HostDialog with header swipe-down dismis
 	};
 	await act(async () => root.render(
 		<InteractionLayersProvider>
-			<SideThreadSheet
-				state={state}
-				chatId="chat_1"
-				onAsk={async () => true}
-				onStop={() => {}}
-				onClose={() => { closed++; }}
-			/>
+			<SessionMermaidContext.Provider value={{ openMermaid: () => assert.fail("viewer behind the sheet"), openFigure() {} }}>
+				<SideThreadSheet
+					state={state}
+					chatId="chat_1"
+					onAsk={async () => true}
+					onStop={() => {}}
+					onClose={() => { closed++; }}
+				/>
+			</SessionMermaidContext.Provider>
 		</InteractionLayersProvider>,
 	));
 	assert.ok(document.querySelector('[data-testid="side-thread-sheet-backdrop"]'), "renders fullscreen HostDialog backdrop");
 	const header = document.querySelector<HTMLElement>('[data-testid="side-thread-header"]')!;
 	assert.ok(header.classList.contains("lh-mobile-fs-header"));
 	assert.ok(document.querySelector('[data-testid="side-thread-sheet-grabber"]'));
+	const expand = document.querySelector<HTMLButtonElement>('[data-testid="md-mermaid-expand"]')!;
+	await act(async () => expand.click());
+	const viewer = document.querySelector('[data-testid="side-thread-sheet-backdrop"] [data-testid="mermaid-overlay"]');
+	assert.ok(viewer, "the diagram belongs to the mobile dialog, not the underlying page");
+	assert.ok(expand.closest("[inert]"));
+	await act(async () => viewer.querySelector<HTMLButtonElement>('[data-testid="mermaid-overlay-close"]')!.click());
+	assert.equal(closed, 0, "closing a chart does not close Side Chat");
+	assert.ok(expand.isConnected && !expand.closest("[inert]"), "the original conversation remains interactive");
 	// Swipe down on the header past threshold dismisses the sheet.
 	const touchEvent = (type: string, y: number) => Object.assign(new dom.window.Event(type, { bubbles: true, cancelable: true }), {
 		touches: type === "touchend" ? [] : [{ clientX: 180, clientY: y }],
