@@ -3000,6 +3000,7 @@ export function Chat({
 					{historyVisible && <SessionMessageNavigation virtual={visibleCount === Infinity && messages.length > 18} />}
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<OrientationScrollStabilizer
+						initialPin={settlingInitialScroll && visibleCount !== Infinity}
 						isSuspended={() => pendingScrollRestoreRef.current !== null}
 						onRestoringChange={setOrientationResizing}
 					/>
@@ -3388,13 +3389,17 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 
 /** Preserves reading position across portrait ↔ landscape / width changes inside Conversation. */
 function OrientationScrollStabilizer({
+	initialPin,
 	isSuspended,
 	onRestoringChange,
 }: {
+	initialPin: boolean;
 	isSuspended: () => boolean;
 	onRestoringChange: (restoring: boolean) => void;
 }) {
-	const { scrollRef, scrollToBottom, stopScroll } = useStickToBottomContext();
+	const { scrollRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottomContext();
+	const openingAtBottom = useRef(false);
+	openingAtBottom.current = initialPin && isAtBottom;
 	const suspendedRef = useRef(isSuspended);
 	suspendedRef.current = isSuspended;
 	const restoringRef = useRef(onRestoringChange);
@@ -3408,7 +3413,7 @@ function OrientationScrollStabilizer({
 				itemIdAttr: "data-transcript-row-id",
 				// React's sticky flag can still describe the tail on the first
 				// scroll event after a virtual jump. Capture the actual viewport.
-				isAtBottom: () => el.scrollHeight - el.clientHeight - el.scrollTop <= 24,
+				isAtBottom: () => openingAtBottom.current || isPinnedToBottom(el),
 				stopScroll,
 				scrollToBottomInstant: () => {
 					void scrollToBottom({ animation: "instant" });
