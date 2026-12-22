@@ -143,7 +143,7 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 							e.stopPropagation();
 							onContextMenu(e);
 						}}
-						className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-row-hover hover:text-foreground focus-visible:opacity-100 md:size-6 md:opacity-0 md:group-hover/folder:opacity-100 md:group-focus-within/folder:opacity-100"
+						className="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-row-hover hover:text-foreground focus-visible:opacity-100 md:size-6 md:can-hover:opacity-0 md:group-hover/folder:opacity-100 md:group-focus-within/folder:opacity-100"
 					>
 						<MoreHorizontalIcon aria-hidden="true" className="size-4 md:size-3.5" />
 					</button>

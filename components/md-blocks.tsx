@@ -19,7 +19,7 @@
  * - Display math: untouched visually, but gains the corner copy.
  *
  * THE ONE AFFORDANCE (user-decided): a small muted COPY icon at each block's
- * top-right corner, revealed on hover — copying the SOURCE (table → GFM,
+ * top-right corner, always visible without hover — copying the SOURCE (table → GFM,
  * ordinary code → text, Mermaid and plugin blocks → Markdown fences,
  * math → TeX with display delimiters). Hover doesn't shift layout; the icon
  * lives in dead corner space or outside the plugin mount. Mermaid also gets
@@ -80,14 +80,10 @@ async function copyText(text: string): Promise<boolean> {
 	}
 }
 
-/** A small muted copy icon for a block's top-right corner. The CONSUMER'S
- *  wrapper carries `group/md relative` (a NAMED group — the message container
- *  is also a `group`, and an unnamed group-hover would light EVERY corner in
- *  the message at once, the all-at-once the owner saw) and positions this
- *  via className; the icon self-hides until hover (opacity-0 →
- *  group-hover/md:opacity-100). Copies getText() on click; the icon flips
- *  to a check for a beat — enough feedback on its own (a "Copied" pill was
- *  tried and removed by owner ask, 2026-09-19). */
+// Reveal only this block's actions on mouse hover, never all corners in
+// the outer message group. With no hover the actions start visible.
+const cornerButton = "flex size-6 items-center justify-center rounded-md text-muted-foreground/70 can-hover:opacity-0 transition-opacity hover:bg-row-hover hover:text-foreground focus-visible:opacity-100 group-hover/md:opacity-100";
+
 export function CopyCorner({
 	getText,
 	label,
@@ -106,7 +102,7 @@ export function CopyCorner({
 				type="button"
 				aria-label={label}
 				data-testid="md-copy"
-				className="flex size-6 items-center justify-center rounded-md text-muted-foreground/70 opacity-0 transition-opacity hover:bg-row-hover hover:text-foreground focus-visible:opacity-100 group-hover/md:opacity-100"
+				className={cornerButton}
 				onClick={(e) => {
 					blurAfterPointerClick(e);
 					void copyText(getText()).then((ok) => {
@@ -206,25 +202,20 @@ function MermaidInline({ chart, getSource }: { chart: string; getSource: () => s
 			{!displayOnly && <div className="absolute top-0 right-0 flex items-start gap-0.5">
 				<CopyCorner getText={getSource} label="Copy diagram source" />
 				{overlay && (
-					<Hint
-					// Full-screen overlay copy (tooltip wave) — "session view" was
-					// internal direction-speak for the same thing.
-					label="Open full-screen"
-					side="bottom"
-				>
-<button
-						type="button"
-						aria-label="Expand diagram"
-						data-testid="md-mermaid-expand"
-												className="flex size-6 items-center justify-center rounded-md text-muted-foreground/70 opacity-0 transition-opacity hover:bg-row-hover hover:text-foreground group-hover/md:opacity-100"
-						onClick={(e) => {
-							blurAfterPointerClick(e);
-							overlay.openMermaid(chart);
-						}}
-					>
-						<MaximizeIcon className="size-3.5" />
-					</button>
-				</Hint>
+					<Hint label="Open full-screen" side="bottom">
+						<button
+							type="button"
+							aria-label="Expand diagram"
+							data-testid="md-mermaid-expand"
+							className={cornerButton}
+							onClick={(e) => {
+								blurAfterPointerClick(e);
+								overlay.openMermaid(chart);
+							}}
+						>
+							<MaximizeIcon className="size-3.5" />
+						</button>
+					</Hint>
 				)}
 			</div>}
 		</div>

@@ -4,6 +4,7 @@
 @source not inline("container");
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant can-hover (@media (hover: hover));
 
 /*
  * THE SKIN — wave 5. Design tokens, the single place to restyle the app.
@@ -853,6 +854,17 @@ blockquote[data-streamdown="blockquote"] { padding-left: var(--lh-md-quote-inset
 }
 [data-streamdown="mermaid"] svg.pele {
 	width: 100% !important;
+}
+
+/* The same top-right actions stay visible on non-hover devices. Keep the
+   chart and scrollable content clear of their hit areas, not just the ink.
+   Passive previews have no corner and need no inset. */
+@media (hover: none) {
+	[data-streamdown="mermaid"]:has([data-testid="md-copy"]) { padding-right: 1.5rem; }
+	[data-streamdown="mermaid"]:has([data-testid="md-mermaid-expand"]) { padding-right: 3.25rem; }
+	[data-testid="md-table"]:has(> span > [data-testid="md-copy"]) { padding-right: 1.75rem; }
+	[data-testid="md-math"]:has(> span > [data-testid="md-copy"]) { padding-right: 1.5rem; }
+	[data-testid="md-code"]:has(> span > [data-testid="md-copy"]) [data-streamdown="code-block"] { padding-right: 2rem; }
 }
 
 /* TeX math inside Pele diagrams (Temml MathML Core): scoped strictly under

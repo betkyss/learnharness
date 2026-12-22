@@ -165,6 +165,7 @@ describe("P0-4: mobile sidebar touch action menus", () => {
 		);
 		assert.ok(html.includes('data-testid="session-actions-chat_mobile_1"'), "must render visible mobile actions button");
 		assert.ok(html.includes('aria-label="Session actions for Linear Algebra"'));
+		assert.ok(html.includes("md:can-hover:opacity-0"), "landscape touch must not depend on mouse hover");
 	});
 
 	it("renders a touch-accessible action button on SidebarFolderRow", () => {
@@ -184,6 +185,7 @@ describe("P0-4: mobile sidebar touch action menus", () => {
 		);
 		assert.ok(html.includes('data-testid="sidebar-folder-actions-folder_1"'));
 		assert.ok(html.includes('aria-label="Folder actions for Math"'));
+		assert.ok(html.includes("md:can-hover:opacity-0"), "landscape touch must not depend on mouse hover");
 	});
 });
 
