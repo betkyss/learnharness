@@ -13,10 +13,7 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
 	const isRange = "startContainer" in target;
 	const node = isRange ? target.startContainer : target;
 	const main = context?.scrollRef.current;
-	if (main?.contains(node)) {
-		if (main.dataset.orientationRestoring) main.dispatchEvent(new Event("lh:reading-jump"));
-		context!.stopScroll();
-	}
+	if (main?.contains(node)) context!.stopScroll();
 	for (let element = node.parentElement; element && scope.contains(element); element = element.parentElement) {
 		const view = element.ownerDocument.defaultView;
 		const style = typeof view?.getComputedStyle === "function" ? view.getComputedStyle(element) : null;
@@ -38,6 +35,9 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
 			if (shift) options.left = element.scrollLeft + shift;
 		}
 		if (options.top !== undefined || options.left !== undefined) element.scrollTo(options);
+		// Save the destination even if a fragment already set the scroll
+		// position and the browser will not deliver another scroll event.
+		if (element === main && view) element.dispatchEvent(new view.Event("lh:reading-jump"));
 	}
 }
 

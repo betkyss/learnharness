@@ -314,7 +314,7 @@ export function attachOrientationScrollGuard(
 	scroller.addEventListener("wheel", cancelOnUserScroll, { passive: true });
 	// Explicit jumps from outside the scrollport supersede the old reading
 	// position just as surely as a wheel or touch gesture inside it.
-	scroller.addEventListener("lh:reading-jump", cancelOnUserScroll);
+	scroller.addEventListener("lh:reading-jump", finishRestore);
 	scroller.addEventListener("pointerdown", cancelOnUserScroll, { passive: true });
 	win.addEventListener("resize", checkWidthChange);
 	win.addEventListener("orientationchange", onOrientationChange);
@@ -326,7 +326,7 @@ export function attachOrientationScrollGuard(
 			scroller.removeEventListener("scroll", onScroll);
 			scroller.removeEventListener("touchstart", cancelOnUserScroll);
 			scroller.removeEventListener("wheel", cancelOnUserScroll);
-			scroller.removeEventListener("lh:reading-jump", cancelOnUserScroll);
+			scroller.removeEventListener("lh:reading-jump", finishRestore);
 			scroller.removeEventListener("pointerdown", cancelOnUserScroll);
 			win.removeEventListener("resize", checkWidthChange);
 			win.removeEventListener("orientationchange", onOrientationChange);

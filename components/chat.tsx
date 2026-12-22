@@ -3394,9 +3394,7 @@ function OrientationScrollStabilizer({
 	isSuspended: () => boolean;
 	onRestoringChange: (restoring: boolean) => void;
 }) {
-	const { scrollRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottomContext();
-	const atBottomRef = useRef(isAtBottom);
-	atBottomRef.current = isAtBottom;
+	const { scrollRef, scrollToBottom, stopScroll } = useStickToBottomContext();
 	const suspendedRef = useRef(isSuspended);
 	suspendedRef.current = isSuspended;
 	const restoringRef = useRef(onRestoringChange);
@@ -3408,7 +3406,9 @@ function OrientationScrollStabilizer({
 			guard = attachOrientationScrollGuard(el, {
 				itemSelector: "[data-transcript-row-id]",
 				itemIdAttr: "data-transcript-row-id",
-				isAtBottom: () => atBottomRef.current || el.scrollHeight - el.clientHeight - el.scrollTop <= 24,
+				// React's sticky flag can still describe the tail on the first
+				// scroll event after a virtual jump. Capture the actual viewport.
+				isAtBottom: () => el.scrollHeight - el.clientHeight - el.scrollTop <= 24,
 				stopScroll,
 				scrollToBottomInstant: () => {
 					void scrollToBottom({ animation: "instant" });

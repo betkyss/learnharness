@@ -191,6 +191,16 @@ describe("orientation scroll guard lifecycle", () => {
 			// A Plan or Find jump is initiated outside the scrolling element.
 			scroller.dispatchEvent(new dom.window.Event("lh:reading-jump"));
 			assert.equal(scroller.dataset.orientationRestoring, undefined);
+			// A second jump can arrive outside a resize, before the next scroll event.
+			// The next panel width change must restore the passage, not the old tail.
+			const beforePanel = bottomCalls;
+			layout.scrollTop = 700;
+			scroller.dispatchEvent(new dom.window.Event("lh:reading-jump"));
+			layout.width = 552;
+			win.dispatchEvent(new dom.window.Event("resize"));
+			while (rafQueue.length > 0) rafQueue.shift()!(0);
+			assert.equal(bottomCalls, beforePanel);
+			assert.equal(layout.scrollTop, 700);
 		} finally {
 			guard.dispose();
 		}
