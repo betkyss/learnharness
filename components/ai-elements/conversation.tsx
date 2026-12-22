@@ -5,7 +5,8 @@ import { cn } from "@/lib/utils";
 import type { LhViewMessage, LhViewPart } from "@/src/core";
 import { ArrowDownIcon, DownloadIcon } from "lucide-react";
 import type { ComponentProps } from "react";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { bindLatestTap, scrollToLatest } from "../scroll-to-latest";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 export type ConversationProps = ComponentProps<typeof StickToBottom>;
@@ -75,19 +76,33 @@ export const ConversationScrollButton = ({
   className,
   ...props
 }: ConversationScrollButtonProps) => {
-  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
+  const { isAtBottom, scrollRef, stopScroll, scrollToBottom } = useStickToBottomContext();
+  const cancel = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancel.current?.(), []);
 
   const handleScrollToBottom = useCallback(() => {
-    scrollToBottom();
-  }, [scrollToBottom]);
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    cancel.current?.();
+    stopScroll();
+    cancel.current = scrollToLatest(scroll, () => {
+      cancel.current = null;
+      if (scrollRef.current === scroll) void scrollToBottom("instant");
+    });
+  }, [scrollRef, scrollToBottom, stopScroll]);
+
+  const bindButton = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return bindLatestTap(button, () => scrollRef.current, handleScrollToBottom);
+  }, [scrollRef, handleScrollToBottom]);
 
   return (
     !isAtBottom && (
       <Button
         className={cn(
-          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full dark:bg-background dark:hover:bg-row-hover",
+          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full touch-manipulation pointer-coarse:after:absolute pointer-coarse:after:-inset-[5px] dark:bg-background dark:hover:bg-row-hover",
           className
         )}
+        ref={bindButton}
         onClick={handleScrollToBottom}
         size="icon"
         type="button"
