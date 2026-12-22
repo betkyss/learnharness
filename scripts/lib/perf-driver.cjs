@@ -291,15 +291,19 @@ class Driver {
 		if (!await this.click('settings.open', S.settingsOpen, type('settings'), false, context)) return;
 		try {
 			if (!themes || !await this.click('settings.appearance', S.appearance, type('appearance'))) return;
-			await this.call('mockThemes', true);
+			if (!this.config.isolated) await this.call('mockThemes', true);
 			const initial = await this.call('previousTheme');
 			for (const dark of initial.latte ? [true, false] : [false, true]) {
 				const selector = `[data-testid="theme-card-${dark ? 'default' : 'catppuccin-latte'}"]`;
 				const { background: oldBackground } = await this.call('previousTheme');
-				await this.click(dark ? 'theme.dark' : 'theme.light', selector, type('theme', { selector, mode: dark ? 'dark' : 'light', oldBackground }), true, { persistence: 'mocked' });
+				await this.click(dark ? 'theme.dark' : 'theme.light', selector, type('theme', { selector, mode: dark ? 'dark' : 'light', oldBackground }), true, { ...context, persistence: this.config.isolated ? 'scratch' : 'mocked' });
+				if (this.config.isolated) {
+					const read = await this.evaluate(`fetch('/api/settings?view=appearance',{cache:'no-store'}).then(r=>r.json()).then(j=>j.appearance?.theme)`);
+					must(read === (dark ? 'default' : 'catppuccin-latte'), 'saved theme mismatch');
+				}
 			}
 		} finally {
-			if (themes) await this.call('mockThemes', false);
+			if (themes && !this.config.isolated) await this.call('mockThemes', false);
 			await this.click('settings.close.x', S.settingsClose, type('settingsClosed'), false, context);
 		}
 	}
@@ -446,9 +450,9 @@ function worker(config, root, prefix) {
 	app.commandLine.appendSwitch('disk-cache-dir', dir('cache'));
 	app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest((request, done) => {
 		const u = new URL(request.url), chat = u.pathname.match(chatPath)?.[1];
-		// No mutating requests (including interactions accidentally dispatched
-		// to a wrong control) and no speculative reads of other transcripts.
-		if (u.origin !== config.url || !['GET', 'HEAD', 'OPTIONS'].includes(request.method) ||
+		// Only the privately spawned fixture server may persist a theme.
+		const save = config.isolated && u.pathname === '/api/settings/appearance' && request.method === 'PUT';
+		if (u.origin !== config.url || (!save && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) ||
 			(chat && ![LONG, MID, SHORT, 'new'].includes(chat))) return done({ cancel: true });
 		if (request.resourceType === 'mainFrame' && u.pathname === '/') return done({ redirectURL: `${config.url}/chat/${LONG}` });
 		done({ cancel: false });
@@ -464,7 +468,7 @@ function worker(config, root, prefix) {
 					plan: () => driver.plan(), 'plan-short': () => driver.plan(SHORT), 'plan-mid': () => driver.plan(MID),
 					search: () => driver.search(), 'search-now': () => driver.search(false, true), 'search-warm': () => driver.search(true), zoom: () => driver.zoom(), entry: () => driver.entry(),
 					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, true),
-					themes: () => driver.settings(true), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel(true),
+					themes: () => driver.settings(true), 'themes-after-plan': () => driver.settings(true, true), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel(true),
 					sidebar: () => driver.sidebar(), 'sidebar-search': () => driver.sidebarSearch(),
 				};
 				emit({ type: 'run', url: config.url, groups: config.groups, repetitions: config.repetitions, timeoutMs: config.timeout,

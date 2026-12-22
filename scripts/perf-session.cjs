@@ -12,17 +12,18 @@ const { parseArgs } = require('node:util');
 
 const ROOT = path.resolve(__dirname, '..');
 const GROUPS = ['plan', 'plan-short', 'plan-mid', 'search', 'search-now', 'search-warm', 'zoom', 'entry', 'settings', 'settings-after-plan',
-	'themes', 'panel', 'panel-after-plan', 'sidebar', 'sidebar-search'];
+	'themes', 'themes-after-plan', 'panel', 'panel-after-plan', 'sidebar', 'sidebar-search'];
 const PREFIX = 'LH_PERF ';
 const USAGE = `Usage: node scripts/perf-session.cjs [--url http://127.0.0.1:3193] [--repetitions 1]
-  [--only ${GROUPS.join(',')}] [--timeout-ms 12000] [--out node_modules/.perf/results.jsonl]
+  [--isolated-server] [--only ${GROUPS.join(',')}] [--timeout-ms 12000] [--out node_modules/.perf/results.jsonl]
 Use a read-only loopback server with chat_long, chat_short and chat_mid seeded. No existing Electron/server is reused or stopped.
+--isolated-server creates a private Next server from the production build and synthetic fixtures, enabling real appearance saves.
 Requests 948x1033 content DIPs; records the actual size. Entry only edits a scratch draft; paste uses no system clipboard.
 Output: JSONL on stdout (or a new file under node_modules/.perf); exit 1 if any sample fails.`;
 
 function options() {
 	const { values: v } = parseArgs({ options: {
-		help: { type: 'boolean', short: 'h' }, url: { type: 'string' }, repetitions: { type: 'string' },
+		'isolated-server': { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, url: { type: 'string' }, repetitions: { type: 'string' },
 		only: { type: 'string' }, 'timeout-ms': { type: 'string' }, out: { type: 'string' },
 	} });
 	if (v.help) return null;
@@ -38,7 +39,7 @@ function options() {
 		if (!Number.isSafeInteger(n) || n < min || n > max) throw Error(`Expected an integer in ${min}..${max}.`);
 		return n;
 	};
-	return { url: url.origin, groups, repetitions: integer(v.repetitions, 1, 1, 100),
+	return { isolated: !!v['isolated-server'], url: url.origin, groups, repetitions: integer(v.repetitions, 1, 1, 100),
 		timeout: integer(v['timeout-ms'], 12000, 1000, 60000), out: v.out };
 }
 
@@ -60,7 +61,7 @@ async function run() {
 		if (fd === undefined) process.stdout.write(line);
 		else fs.writeFileSync(fd, line);
 	};
-	let scratch, child, deadline, hardKill;
+	let scratch, child, deadline, hardKill, server;
 	function stop(signal) {
 		if (!child || child.exitCode !== null || child.signalCode !== null) return;
 		child.kill(signal);
@@ -74,6 +75,22 @@ async function run() {
 		fs.writeFileSync(dir('auth.json'), '{}', { mode: 0o600 });
 		const pass = ['PATH', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XAUTHORITY', 'LANG', 'LC_ALL'];
 		const env = Object.fromEntries(pass.filter(key => process.env[key]).map(key => [key, process.env[key]]));
+		if (opts.isolated) {
+			// Only this child may receive theme PUTs. Never enable writes to a supplied URL.
+			const chats = dir('data/chats');
+			fs.mkdirSync(chats);
+			for (const name of ['chat_long.json', 'chat_mid.json', 'chat_short.json']) {
+				fs.copyFileSync(path.join(perfDir, 'data/chats', name), path.join(chats, name));
+			}
+			server = spawn(process.execPath, [path.join(__dirname, 'lib/perf-next.cjs')], {
+				cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+				env: { ...env, HOME: dir('home'), NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
+					LH_IGNORE_ENV_KEYS: '1', LH_DATA_DIR: dir('data'), LH_AUTH_FILE: dir('auth.json') },
+			});
+			const [port] = await Promise.race([once(server, 'message', { signal: AbortSignal.timeout(30000) }), once(server, 'exit').then(() => [])]);
+			if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Scratch server startup failed');
+			opts.url = `http://127.0.0.1:${port}`;
+		}
 		const { out, ...config } = opts;
 		const electron = require('electron'); // resolve the bundled binary, not a command on PATH
 		child = spawn(electron, [__filename], { cwd: ROOT, shell: false, windowsHide: true,
@@ -81,6 +98,7 @@ async function run() {
 				LH_DEV_URL: opts.url, HOME: dir('home'), USERPROFILE: dir('home'), APPDATA: dir('home'), LOCALAPPDATA: dir('home'),
 				XDG_CONFIG_HOME: dir('home'), XDG_CACHE_HOME: dir('cache'), XDG_DATA_HOME: dir('data'),
 				TMPDIR: dir('temp'), TMP: dir('temp'), TEMP: dir('temp'), LH_DATA_DIR: dir('data'), LH_AUTH_FILE: dir('auth.json') }, });
+		server?.once('exit', interrupt);
 		process.once('SIGINT', interrupt);
 		process.once('SIGTERM', interrupt);
 		const closed = once(child, 'close');
@@ -101,6 +119,11 @@ async function run() {
 	} finally {
 		stop('SIGTERM');
 		if (child?.pid && child.exitCode === null && child.signalCode === null) await once(child, 'close').catch(() => {});
+		if (server?.pid && server.exitCode === null && server.signalCode === null) {
+			const closed = once(server, 'close');
+			server.kill('SIGTERM');
+			await closed;
+		}
 		clearTimeout(deadline);
 		clearTimeout(hardKill);
 		process.removeListener('SIGINT', interrupt);
