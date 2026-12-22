@@ -107,10 +107,14 @@ describe("P0-5 & R2 P1-1: visualViewport metrics, iOS standalone --vvh policy, a
 		assert.equal(root.dataset.shortViewport, undefined);
 	});
 
-	it("reserves the entire assistant action rail in the mobile transcript's trailing gutter", () => {
+	it("on phones the assistant uses the full column and reserves only the end of the last line", () => {
 		const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-		const mobile = css.split("@media (max-width: 767px)").slice(1).map(block => block.split("\n}")[0]).join("\n");
-		assert.match(mobile, /\.lh-transcript-column\s*\{[^}]*padding-inline:\s*\S+\s+var\(--lh-transcript-action-width\);/);
+		const mobile = css.split("@media (width < 768px), (pointer: coarse) and (height < 768px)").slice(1).map(block => block.split("\n}")[0]).join("\n");
+		assert.match(mobile, /\.lh-transcript-column\s*\{[^}]*--lh-transcript-action-width: 0px;[^}]*padding-inline: 0.875rem;/);
+		assert.match(mobile, /\.lh-transcript-action-rail\s*\{[^}]*position: relative;[^}]*inset: auto;/);
+		assert.match(mobile, /p:last-child::after\s*\{[^}]*display: inline-block;[^}]*inline-size: 1.75rem;/);
+		assert.match(mobile, /:has\(\[data-testid="md-copy"\]\)\s*\{[^}]*padding-right: 0;[^}]*padding-bottom: 1.5rem;/);
+		assert.match(mobile, /bottom: 0;\s*right: var\(--lh-end-action-inset, 0px\);/);
 	});
 
 	it("pins standalone .lh-app-root to fixed inset-0 with --lh-app-height: 100% and floating-header safe-area rules in globals.css + new-session.tsx", () => {
