@@ -23,6 +23,9 @@ export function worktreeTool(deps: FactoryDeps) {
         const ticket = deps.tickets.get(args.ticket_id);
         if (!ticket) return toolError(`No ticket "${args.ticket_id}".`);
         const root = deps.config.paths.rootDir;
+        if (ticket.status === "cancelled" && (args.action === "create" || args.action === "cleanup")) {
+          return toolError("This ticket was cancelled. Leave its worktree and branch intact.");
+        }
         if (ticket.gateKind === "command" && (ticket.gateStatus === "pending" || ticket.gateStatus === "running") &&
             (args.action === "cleanup" || args.action === "create")) {
           return toolError("Keep this worktree until the engineer's command request is settled.");

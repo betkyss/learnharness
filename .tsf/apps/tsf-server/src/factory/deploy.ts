@@ -323,11 +323,13 @@ export class DeployService {
     }
     const ticket = this.tickets.get(ticketId);
     if (!ticket) throw new TicketError(`No ticket "${ticketId}".`);
+    if (ticket.status === "cancelled") throw new TicketError("Тикет отменён.");
     if (ticket.status === "done" || ticket.mergedCommit) throw new TicketError(`Ticket "${ticketId}" is already done.`);
     if (ticket.localCommit) return blocked("Обновление приостановлено. Решение о локальных правках доступно в тикете.");
     if (ticket.gate?.status === "pending" || ticket.gate?.status === "running") throw new TicketError("Waiting for the engineer's answer or command result.");
     const upstreamCommit = opts.upstreamCommit?.trim();
     const head = await this.verifiedUpstreamHead(ticket, upstreamCommit);
+    if (this.tickets.get(ticketId)?.status === "cancelled") throw new TicketError("Тикет отменён.");
     if (opts.summary?.trim()) {
       this.tickets.addNote(ticket.id, `Upstream auto-deploy (${upstreamCommit.slice(0, 9)}): ${opts.summary.trim()}`, "agent");
     }
@@ -416,6 +418,7 @@ export class DeployService {
     decision?: "commit" | "retry",
   ): Promise<MergeDeployOutcome> {
     if (this.deploying) throw new TicketError("Another merge or deploy is already running. Wait for it to finish.");
+    const release = this.tickets.beginMerge(ticket.id);
     this.deploying = true;
     this.bus.changed();
     try {
@@ -515,6 +518,7 @@ export class DeployService {
         message: `Merged ${merged.mergedCommit.slice(0, 9)} to ${cfg.baseBranch}${merged.pushed ? ` and pushed` : ""} and built LearnHarness.app. ${deployRes.error} Ticket moved to Pending Deploy.`,
       };
     } finally {
+      release();
       this.deploying = false;
       this.bus.changed();
     }

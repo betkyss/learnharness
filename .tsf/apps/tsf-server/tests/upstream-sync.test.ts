@@ -51,6 +51,7 @@ function makeFakeTelegram() {
       return { message_id: nextMessage++, date: Math.floor(Date.now() / 1000) };
     },
     async deleteMessage() {},
+    async showProof() { assert.fail("Unexpected proof upload"); },
     async answerCallback(id, text) {
       callbacks.push({ id, text });
     },
@@ -154,6 +155,18 @@ test("upstream-sync job: quiet run costs $0, new commits trigger conflict/overla
     assert.equal(dup.status, "done", dup.error);
     assert.equal((dup.result as { status?: string })?.status, "already_in_progress");
     assert.equal(f.factory.tickets.list().length, 1);
+
+    f.factory.tickets.update(ticketId, { status: "cancelled" });
+    const rerun = () => f.api.call<JobRunInfo>("jobRun", { params: { id: "upstream-sync" }, body: { waitMs: 20_000 } });
+    const skipped = await rerun();
+    assert.equal((skipped.result as { status: string }).status, "cancelled");
+    assert.deepEqual(skipped.steps.map(s => s.key), ["fetch-upstream"]);
+    await assert.rejects(f.factory.deploy.autoMergeAndDeployUpstream(ticketId, { upstreamCommit: upstreamSha }), /отменён/);
+    runGit(upstreamWork, ["commit", "--allow-empty", "-m", "New revision"]);
+    runGit(upstreamWork, ["push", "origin", "main"]);
+    assert.equal(((await rerun()).result as { status: string }).status, "handled");
+    assert.equal(f.factory.tickets.get(ticketId)?.status, "cancelled");
+    assert.equal(f.factory.tickets.list().length, 2);
   } finally {
     await f.close();
   }

@@ -5,6 +5,7 @@ The engineer can work the same tickets and deploy target in a private Telegram c
 - `/menu` and `/start` show shortcuts for decisions, the board, a new ticket and MacBook. `/cancel` exits text entry.
 - `/decisions` lists requests awaiting the engineer. Learning reports still require a decision in TSF.
 - `/board`, `/tickets [status]` and `/ticket <id>` open the board, paginated lists and ticket details.
+- «Пруфы» opens the ticket’s screenshots with captions and navigation in the private chat. «Отменить тикет» requires confirmation and moves an open ticket to «Отменённые». Use `/tickets cancelled` to see them.
 - `/new` takes the title on the first line and an optional description below. The engineer reviews the priority and confirms creation in Queue.
 - `/macbook` shows the deploy queue and reachability. `/probe` checks the MacBook. `/deploy` shows the build and affected tickets before confirmation.
 - The engineer can answer questions step by step, see option origins and explanations, add a custom answer or comment, edit the draft and submit it. The alternative is one free-text reply to the entire request.

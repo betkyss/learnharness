@@ -112,13 +112,21 @@ export default defineJob({
       };
     }
 
+    // Cancelling a sync skips that revision only. A later upstream revision gets its own ticket.
+    const desiredId = `${UPSTREAM_TICKET_PREFIX}${fetched.upstreamShort}`;
+    const cancelled = (ticketId: string) => ({
+      status: "cancelled", ticketId, upstreamSha: fetched.upstreamSha, newCommits: fetched.commits.length,
+      summary: `Upstream sync ticket ${ticketId} was cancelled.`,
+    });
+    if (job.factory.tickets.get(desiredId)?.status === "cancelled") return cancelled(desiredId);
+
     // 2. Free code step: avoid duplicate tickets if an upstream-sync ticket is already active or waiting for answers.
     const active = await job.step(
       "check-active",
       () => {
         const existing = job.factory.tickets
           .list()
-          .find((t) => t.id.startsWith(UPSTREAM_TICKET_PREFIX) && t.status !== "done" && t.status !== "pending_deploy");
+          .find((t) => t.id.startsWith(UPSTREAM_TICKET_PREFIX) && t.status !== "done" && t.status !== "pending_deploy" && t.status !== "cancelled");
         if (!existing) return { blocked: false as const };
         const full = job.factory.tickets.get(existing.id);
         const alreadyMentioned =
@@ -185,7 +193,6 @@ export default defineJob({
     const ticket = await job.step(
       "create-ticket",
       () => {
-        const desiredId = `${UPSTREAM_TICKET_PREFIX}${fetched.upstreamShort}`;
         const commitLines = fetched.commits.slice(0, 40).map((c) => `- ${c.short} ${c.subject}`);
         if (fetched.commits.length > 40) commitLines.push(`- ...and ${fetched.commits.length - 40} more commits`);
         const description = [
@@ -222,6 +229,8 @@ export default defineJob({
       },
       { note: (t) => `Ticket ${t.id} ready in Plan` },
     );
+
+    if (job.factory.tickets.get(ticket.id)?.status === "cancelled") return cancelled(ticket.id);
 
     // 5. Agent step: inspect, merge in isolated worktree, verify, and either auto-deploy or ask developer questions.
     const commitSummary = fetched.commits

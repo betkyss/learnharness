@@ -94,6 +94,54 @@ test("get returns long lesson context in full and legacy draft statuses are unav
   } finally { await f.close(); }
 });
 
+test("the agent cancels without losing evidence, approvals expire and only Queue reopens the ticket", async () => {
+  const f = await boot();
+  try {
+    const { tickets, deploy } = f.factory;
+    const { id } = tickets.createReportTicket("group:65:cancel", "Исправление", "Описание", "Контекст урока");
+    tickets.update(id, { status: "in_progress", worktree: "/test", branch: "tsf/" + id, plan: [{ text: "Шаг" }] });
+    tickets.addProof(id, { file: "proof.png", caption: "До" }, "agent");
+    tickets.addNote(id, "Сохранить", "user");
+    tickets.askGate(id, { commit: "abc12345", question: "Слить?" });
+    const before = tickets.answerGate(id, "approved");
+    const tool = ticketsTool(f.factory);
+    const result = await tool.execute({ action: "update", id, status: "cancelled" }, {} as never, f.factory.durable.ctx);
+    assert.ok(!result.isError);
+    const after = tickets.get(id)!;
+    assert.equal(after.status, "cancelled");
+    assert.equal(after.gate, undefined);
+    assert.equal(after.branch, before.branch);
+    assert.equal(after.worktree, before.worktree);
+    assert.deepEqual(after.plan, before.plan);
+    assert.deepEqual(after.proofs, before.proofs);
+    assert.deepEqual(after.notes.slice(0, -1), before.notes);
+    assert.equal(tickets.reportContext(id), "Контекст урока");
+    assert.deepEqual(tickets.actionable(), []);
+    assert.deepEqual(tickets.pendingDeploy(), []);
+    const cancelled = (id: string) => tickets.get(id)?.status === "cancelled";
+    assert.match(checkKanbanGuard("edit", { path: `.worktrees/${id}/app.ts` }, "/repo", cancelled)!, /cancelled/);
+    assert.match(checkKanbanGuard("bash", { command: `cd .worktrees/${id} && npm test` }, "/repo", cancelled)!, /cancelled/);
+    assert.match(checkKanbanGuard("bash", { command: `git -C /repo/.worktrees/${id} add .` }, "/repo", cancelled)!, /cancelled/);
+    assert.equal(checkKanbanGuard("edit", { path: ".worktrees/another/app.ts" }, "/repo", cancelled), undefined);
+    assert.deepEqual(tickets.markDeployed([id], "abcdef123"), []);
+    await assert.rejects(deploy.mergeAndDeploy(id), /approved/);
+    assert.throws(() => tickets.askGate(id, { question: "Again?", commit: "abc12345" }), /отменён/);
+    assert.throws(() => tickets.update(id, { status: "in_progress" }), /очередь/);
+    await f.api.call("ticketUpdate", { params: { id }, body: { status: "queue" } });
+    assert.equal(tickets.actionable()[0].id, id);
+    await assert.rejects(deploy.mergeAndDeploy(id), /approved/);
+    for (const status of ["done", "pending_deploy"] as const) {
+      const closed = tickets.create({ title: status, status });
+      assert.throws(() => tickets.update(closed.id, { status: "cancelled" }));
+    }
+    const release = tickets.beginMerge(id);
+    assert.throws(() => tickets.update(id, { status: "cancelled" }), /Слияние/);
+    release();
+    tickets.update(id, { mergedCommit: "abc12345" });
+    assert.throws(() => tickets.update(id, { status: "cancelled" }));
+  } finally { await f.close(); }
+});
+
 test("kanban tickets, proof upload, commit-pinned human gate, tsf.answer tracing, offline pending_deploy and cron gates", async () => {
   let macbookOnline = false;
   let headSha = "1111111111111111111111111111111111111111";

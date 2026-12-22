@@ -114,7 +114,7 @@ export function ticketsTool(deps: FactoryDeps) {
       context_offset: Type.Optional(Type.Integer({ minimum: 0, description: "Continue get at the returned context offset." })),
       title: Type.Optional(Type.String({ description: "Ticket title." })),
       description: Type.Optional(Type.String({ description: "Markdown spec and Done When criteria." })),
-      status: Type.Optional(StringEnum(TICKET_STATUSES, { description: "Ticket column status." })),
+      status: Type.Optional(StringEnum(TICKET_STATUSES, { description: "Ticket column status. Only on the engineer's explicit instruction, update status alone to cancelled to cancel, or queue to reopen a cancelled ticket." })),
       priority: Type.Optional(StringEnum(TICKET_PRIORITIES, { description: "Ticket priority." })),
       subtasks: Type.Optional(
         Type.Array(

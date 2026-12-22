@@ -123,7 +123,7 @@ Anything the engineer can do in the UI, the agent can do for them with a tool. T
 | Cron prompts and cron jobs: create, edit, turn on or off, run, delete | `tsf_cron` (`prompt` or `job`) | `tsf cron` |
 | Traces, spend | `tsf_traces` | `tsf traces` |
 | Open a settings tab, show a toast, switch Board/Pages | `tsf_ui` settings, toast, mode, focus | `tsf ui toast` |
-| Create, update, plan, note, attach proof, delete tickets | `kanban_tickets` | `tsf tickets` |
+| Create, update, cancel, reopen, plan, note, view or attach proofs, delete tickets | `kanban_tickets` (update status to `cancelled` or `queue`, get proofs with `get`) | `tsf tickets` |
 | Create, inspect, diff, clean up ticket worktrees | `kanban_worktree` | — |
 | Capture Playwright proof screenshot for a ticket | `kanban_screenshot` | — |
 | Request commit-pinned merge & deploy approval | `kanban_ask_approval` | — |

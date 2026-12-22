@@ -1210,6 +1210,7 @@ button.chip:hover { border-color: var(--accent); color: var(--text); }
 .status-dot.st-review { background: var(--warn); }
 .status-dot.st-pending_deploy { background: var(--warn); }
 .status-dot.st-done { background: var(--ok); }
+.status-dot.st-cancelled { background: var(--muted); }
 
 .priority-dot.pr-low { background: var(--faint); }
 .priority-dot.pr-normal { background: var(--muted); }

@@ -1,7 +1,7 @@
 // Kanban SDLC domain types for LearnHarness Factory: tickets, subtasks, notes, proof screenshots, commit-pinned
 // human gates, MacBook deploy configuration and live target status.
 
-export const TICKET_STATUSES = ["queue", "plan", "in_progress", "review", "pending_deploy", "done"] as const;
+export const TICKET_STATUSES = ["queue", "plan", "in_progress", "review", "pending_deploy", "done", "cancelled"] as const;
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 
 export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
@@ -11,6 +11,7 @@ export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   review: "Запрос к человеку",
   pending_deploy: "Pending Deploy",
   done: "Done",
+  cancelled: "Отменённые",
 };
 
 export const TICKET_PRIORITIES = ["low", "normal", "high", "urgent"] as const;
@@ -228,6 +229,12 @@ export const isTicketStatus = (v: unknown): v is TicketStatus =>
 
 export const isTicketPriority = (v: unknown): v is TicketPriority =>
   typeof v === "string" && (TICKET_PRIORITIES as readonly string[]).includes(v);
+
+/** A pending command can be withdrawn, but a running one must finish first. */
+export function canCancelTicket(t: TicketMeta): boolean {
+  return !t.learningRunId && !t.mergedCommit && !t.deployedCommit && t.gateStatus !== "running" &&
+    (t.status === "queue" || t.status === "plan" || t.status === "in_progress" || t.status === "review");
+}
 
 /** Whether the board cron job should wake the agent for this ticket. */
 export function isActionableTicket(t: Pick<TicketMeta, "status" | "gateStatus" | "gateKind" | "localCommitStatus">): boolean {

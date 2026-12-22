@@ -82,6 +82,23 @@ test("a protected installer edit runs from the stored script once, with a separa
   } finally { await f.close(); }
 });
 
+test("cancelling withdraws a pending command and cannot interrupt a running one", async () => {
+  const { f, commands, tickets, decide, result } = await fixture();
+  try {
+    const ask = async () => (await commands.ask(id, input)).gate!.command!.key;
+    const key = await ask();
+    await f.api.call("ticketUpdate", { params: { id }, body: { status: "cancelled" } });
+    assert.equal(result().gate, undefined);
+    await assert.rejects(decide(key, "run"));
+    assert.deepEqual(tickets.actionable(), []);
+    tickets.update(id, { status: "queue" });
+    const fresh = await ask();
+    tickets.decideCommand(id, fresh, true);
+    assert.throws(() => tickets.update(id, { status: "cancelled" }));
+    tickets.finishCommand(id, fresh, "interrupted", "test");
+  } finally { await f.close(); }
+});
+
 test("decline, moved branch, new commit, and changed tracked files never execute a stale command", async () => {
   const { f, commands, result, decide, wt } = await fixture();
   try {

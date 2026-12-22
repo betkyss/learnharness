@@ -27,6 +27,7 @@ class FakeTelegram implements TelegramApi {
   answered: { id: string; text?: string }[] = [];
   deleted: number[] = [];
   edited: { messageId: number; text: string; buttons?: TelegramKeyboard }[] = [];
+  proofs: { chatId: number; image: File; caption: string; buttons: TelegramKeyboard; message_id: number; date: number }[] = [];
   now = () => Date.now();
   private seq = 1;
 
@@ -38,6 +39,11 @@ class FakeTelegram implements TelegramApi {
     const message = { chatId, text, buttons, reply, message_id: this.seq++, date: Math.floor(this.now() / 1000) };
     this.sent.push(message);
     return message;
+  }
+
+  async showProof(chatId: number, image: File, card: { text: string; buttons: TelegramKeyboard }, messageId?: number) {
+    this.proofs.push({ chatId, image, caption: card.text, buttons: card.buttons,
+      message_id: messageId ?? this.seq++, date: Math.floor(this.now() / 1000) });
   }
 
   async deleteMessage(_chatId: number, messageId: number): Promise<void> {
@@ -217,6 +223,41 @@ test("local commit review refreshes stale snapshots, survives restart and resume
   }
 });
 
+test("cancelling while a local commit is pending invalidates its buttons, preserves files and survives restart", async () => {
+  const id = "cancel-before-merge";
+  const { f, options, fake, root, base, wt, head } = await localChangesFixture(id);
+  let key: string;
+  try {
+    const { tickets, deploy, telegram } = f.factory;
+    tickets.addProof(id, { file: "review.png" }, "agent");
+    const merging = deploy.mergeAndDeploy(id);
+    assert.throws(() => tickets.update(id, { status: "cancelled" }), /Слияние/);
+    assert.equal((await merging).status, "blocked");
+    await telegram.settle();
+    const notice = fake.sent.at(-1)!;
+    assert.ok(dataFor(notice, /Пруфы/));
+    key = tickets.get(id)!.localCommit!.key;
+    await f.api.call("ticketUpdate", { params: { id }, body: { status: "cancelled" } });
+    await telegram.settle();
+    assert.ok(fake.deleted.includes(notice.message_id));
+    fake.callback(`lc:${id}:${key}`, USER, notice);
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /обновлён/);
+  } finally { await f.close(); }
+  const restarted = await boot(f.data, options);
+  try {
+    const ticket = restarted.factory.tickets.get(id)!;
+    assert.equal(ticket.status, "cancelled");
+    assert.equal(ticket.localCommit, undefined);
+    assert.equal(ticket.gate, undefined);
+    assert.equal(ticket.proofCount, 1);
+    await assert.rejects(restarted.factory.deploy.answerLocalCommit(id, key, "commit"), /обновлён/);
+    assert.equal(await gitHead(root), base);
+    assert.equal(await gitHead(wt.path), head);
+    assert.equal(await git(root, ["show", ":local file.ts"]), "staged");
+  } finally { await restarted.close(); }
+});
+
 test("upstream waits for a separate Telegram decision, honours deferral and rechecks the verified commit", async () => {
   const id = "upstream-sync-abc1234";
   const { f, fake, root, head, base, executor } = await localChangesFixture(id);
@@ -391,6 +432,163 @@ test("telegram bootstrap, allowlist, board commands and the create wizard", asyn
   } finally {
     await f.close();
   }
+});
+
+test("proofs open in the owner's chat from a ticket or approval and page by attachment id", async () => {
+  const fake = new FakeTelegram();
+  const f = await boot(undefined, { telegramApi: fake });
+  try {
+    await enable(f, USER);
+    const { tickets, telegram } = f.factory;
+    const id = "x".repeat(48);
+    tickets.create({ id, title: "Тестовый тикет" });
+    fake.message("/ticket " + id);
+    await telegram.pollOnce();
+    assert.ok(!fake.sent.at(-1)?.buttons?.flat().some(b => /Пруфы/.test(b.text)));
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    await f.api.call("ticketProof", { params: { id }, body: { data: "data:image/png;base64," + png, caption: "До" } });
+    fs.writeFileSync(join(f.data, "images", "second.jpg"), "second");
+    const second = tickets.addProof(id, { file: "second.jpg", caption: "После" }, "agent").proofs[1];
+    tickets.askGate(id, { question: "Слить?", commit: "abc12345" });
+    await telegram.notifyAskApproval(id);
+    const request = fake.sent.at(-1)!;
+    const show = dataFor(request, /Пруфы +2/);
+    fake.message("/ticket " + id);
+    await telegram.pollOnce();
+    assert.equal(dataFor(fake.sent.at(-1)!, /Пруфы/), show);
+    fake.callback(show, 7);
+    await telegram.pollOnce();
+    assert.equal(fake.proofs.length, 0);
+    fake.callback(show, USER, request);
+    await telegram.pollOnce();
+    const first = fake.proofs[0];
+    assert.equal(first.chatId, USER);
+    assert.equal(first.caption, "Тестовый тикет\nПруф 1 из 2\nДо");
+    assert.equal(first.image.type, "image/png");
+    assert.deepEqual(Buffer.from(await first.image.arrayBuffer()), Buffer.from(png, "base64"));
+    const next = dataFor(first, /Следующий/);
+    assert.ok(Buffer.byteLength(next) <= 64);
+    fake.callback(next, USER, first);
+    await telegram.pollOnce();
+    const last = fake.proofs[1];
+    assert.equal(last.message_id, first.message_id);
+    assert.equal(last.caption, "Тестовый тикет\nПруф 2 из 2\nПосле");
+    assert.equal(await last.image.text(), "second");
+    fake.callback(dataFor(last, /Предыдущий/), USER, last);
+    await telegram.pollOnce();
+    assert.equal(fake.proofs[2].caption, first.caption);
+    fake.callback(dataFor(last, /К тикету/), USER, last);
+    await telegram.pollOnce();
+    assert.ok(dataFor(fake.sent.at(-1)!, /Проверить изменения/));
+    assert.equal(tickets.get(id)?.gateStatus, "pending");
+    tickets.deleteProof(id, second.id);
+    fake.callback(next, USER, first);
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /удалён/);
+    assert.equal(fake.proofs.length, 3);
+    fs.unlinkSync(join(f.data, "images", first.image.name));
+    tickets.addProof(id, { file: "second.jpg" }, "agent");
+    fake.callback(show);
+    await telegram.pollOnce();
+    assert.match(fake.last, /Не удалось показать файл/);
+    fake.callback(dataFor(fake.sent.at(-1)!, /Следующий/), USER, fake.sent.at(-1)!);
+    await telegram.pollOnce();
+    assert.equal(await fake.proofs.at(-1)!.image.text(), "second");
+    fs.symlinkSync(join(f.data, "settings.json"), join(f.data, "images", first.image.name));
+    fake.callback(show);
+    await telegram.pollOnce();
+    assert.equal(fake.proofs.length, 4);
+    assert.match(fake.last, /Не удалось показать файл/);
+  } finally { await f.close(); }
+});
+
+test("Telegram uploads files with multipart, edits media and falls back to a document for rejected photos", async t => {
+  const calls: { method: string; form: FormData }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.ok(init.body instanceof FormData);
+    assert.equal(init.headers, undefined);
+    calls.push({ method: url.split("/").at(-1)!, form: init.body });
+    if (calls.length === 3) return Response.json({ description: "PHOTO_INVALID_DIMENSIONS" }, { status: 400 });
+    return Response.json({ ok: true, result: { message_id: 1 } });
+  });
+  const api = createTelegramApi("offline");
+  const card = { text: "Пруф 1 из 2", buttons: [[{ text: "Следующий", data: "pf:id:123" }]] };
+  const photo = new File(["image"], "proof.png", { type: "image/png" });
+  await api.showProof(USER, photo, card);
+  await api.showProof(USER, photo, card, 123);
+  await api.showProof(USER, photo, card);
+  await api.showProof(USER, new File(["gif"], "proof.gif", { type: "image/gif" }), card);
+  assert.deepEqual(calls.map(c => c.method), ["sendPhoto", "editMessageMedia", "sendPhoto", "sendDocument", "sendAnimation"]);
+  const [send, edit, , document] = calls;
+  assert.equal(send.form.get("chat_id"), String(USER));
+  assert.equal(send.form.get("caption"), card.text);
+  assert.equal((send.form.get("photo") as File).name, photo.name);
+  assert.equal(await (document.form.get("document") as File).text(), "image");
+  assert.deepEqual(JSON.parse(String(send.form.get("reply_markup"))), { inline_keyboard: [[{ text: "Следующий", callback_data: "pf:id:123" }]] });
+  assert.equal(edit.form.get("message_id"), "123");
+  assert.deepEqual(JSON.parse(String(edit.form.get("media"))), { type: "photo", media: "attach://photo", caption: card.text });
+});
+
+test("Telegram confirms cancellation once, rejects stale confirmations and preserves old board cursors", async () => {
+  const fake = new FakeTelegram();
+  const f = await boot(undefined, { telegramApi: fake });
+  try {
+    await enable(f, USER);
+    const { telegram, tickets } = f.factory;
+    const id = "x".repeat(48);
+    tickets.create({ id, title: "Отменяемый тикет" });
+    tickets.askGate(id, { question: "Одобрить?", commit: "aaaaaaaa" });
+    await telegram.notifyAskApproval(id);
+    const notice = fake.sent.at(-1)!;
+    fake.message("/ticket " + id);
+    await telegram.pollOnce();
+    const card = fake.sent.at(-1)!;
+    const cancel = dataFor(card, /Отменить тикет/);
+    assert.ok(Buffer.byteLength(cancel) <= 64);
+    const review = async () => {
+      fake.callback(cancel, USER, card);
+      await telegram.pollOnce();
+      assert.equal(tickets.get(id)?.status, "review");
+      return dataFor(fake.edited.at(-1)!, /Да, отменить/);
+    };
+    const abandoned = await review();
+    fake.callback(dataFor(fake.edited.at(-1)!, /Назад/), USER, card);
+    fake.callback(abandoned, USER, card);
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /обновлён/);
+    const old = await review();
+    tickets.addNote(id, "Уточнение", "agent");
+    fake.callback(old, USER, card);
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /обновлён/);
+    const fresh = await review();
+    fake.callback(fresh, 7);
+    await telegram.pollOnce();
+    assert.equal(tickets.get(id)?.status, "review");
+    fake.callback(fresh, USER, card);
+    fake.callback(fresh, USER, card);
+    await telegram.pollOnce();
+    await telegram.settle();
+    assert.equal(tickets.get(id)?.status, "cancelled");
+    assert.equal(tickets.get(id)?.gate, undefined);
+    assert.equal(tickets.get(id)?.notes.filter(n => n.text === "Тикет отменён.").length, 1);
+    assert.ok(fake.deleted.includes(notice.message_id));
+    assert.match(fake.edited.at(-1)!.text, /Отменённые/);
+    fake.callback(dataFor(notice, /Проверить изменения/), USER, notice);
+    await telegram.pollOnce();
+    assert.match(fake.answered.at(-1)!.text!, /обновлён/);
+    fake.message("/board");
+    await telegram.pollOnce();
+    const board = fake.sent.at(-1)!;
+    assert.equal(dataFor(board, /Все активные +0/), "l:6.0");
+    assert.equal(dataFor(board, /Решения +0/), "l:7.0");
+    fake.callback(dataFor(board, /Отменённые +1/), USER, board);
+    await telegram.pollOnce();
+    assert.ok(dataFor(fake.edited.at(-1)!, /Отменяемый тикет/));
+    fake.message("/tickets отмененные");
+    await telegram.pollOnce();
+    assert.ok(dataFor(fake.sent.at(-1)!, /Отменяемый тикет/));
+  } finally { await f.close(); }
 });
 
 test("telegram gate buttons queue approval or send the ticket back with a reason", async () => {

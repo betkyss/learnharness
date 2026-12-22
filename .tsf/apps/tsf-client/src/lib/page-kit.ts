@@ -234,7 +234,7 @@ function kitRuntime(pageId: string) {
     if (event.source === parent && event.data?.tsf === "episode-states") {
       const labels: Record<string, string> = {
         none: "Без тикета", queue: "В очереди", plan: "Планирование", in_progress: "В работе",
-        review: "Запрос к человеку", pending_deploy: "Ожидает установки", done: "Выполнено", deleted: "Тикет удалён",
+        review: "Запрос к человеку", pending_deploy: "Ожидает установки", done: "Выполнено", cancelled: "Отменён", deleted: "Тикет удалён",
       };
       document.querySelectorAll<HTMLElement>("[data-ticket-key]").forEach(node => {
         const status = event.data.states[node.dataset.ticketKey!] ?? "none";

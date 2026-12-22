@@ -1,6 +1,6 @@
 // Telegram cards are pure views. Callback paths carry a short list cursor so Back also works after a restart.
 import {
-  COMMAND_OUTCOMES, TICKET_PRIORITIES, TICKET_STATUSES, isTicketStatus, localCommitNextStep,
+  COMMAND_OUTCOMES, TICKET_PRIORITIES, canCancelTicket, isTicketStatus, localCommitNextStep,
   type DeployTargetStatus, type LocalCommitRequest, type Ticket, type TicketMeta, type TicketPriority, type TicketStatus,
 } from "@tsf/shared";
 import type { TelegramButton, TelegramKeyboard } from "./telegram.ts";
@@ -20,6 +20,7 @@ export const shortcutCommands = new Map([
 const statuses: Record<TicketStatus, string> = {
   queue: "📥 Очередь", plan: "📐 План", in_progress: "🛠 В работе",
   review: "💬 На проверке", pending_deploy: "🚀 Ждут выкладки", done: "✅ Готово",
+  cancelled: "🚫 Отменённые",
 };
 const priorities: Record<TicketPriority, string> = {
   low: "Низкий", normal: "Обычный", high: "Высокий", urgent: "Срочный",
@@ -49,11 +50,12 @@ export function mainMenu(list: TicketMeta[], st: DeployTargetStatus): Card {
   };
 }
 
-const lists = [...TICKET_STATUSES, "active", "decisions"] as const;
+// Indices are in already delivered callbacks. Append new lists without moving old cursors.
+const lists = ["queue", "plan", "in_progress", "review", "pending_deploy", "done", "active", "decisions", "cancelled"] as const;
 type List = typeof lists[number];
 const listName = (list: List) => list === "active" ? "📋 Все активные" : list === "decisions" ? "📥 Решения" : statuses[list];
 const matches = (t: TicketMeta, list: List) =>
-  list === "decisions" ? !!decision(t) : list === "active" ? t.status !== "done" : t.status === list;
+  list === "decisions" ? !!decision(t) : list === "active" ? t.status !== "done" && t.status !== "cancelled" : t.status === list;
 const cursor = (list: List, page = 0) => `${lists.indexOf(list)}.${page}`;
 const listButton = (list: List, tickets: TicketMeta[]) =>
   button(`${listName(list)}  ${tickets.filter(t => matches(t, list)).length}`, `l:${cursor(list)}`);
@@ -64,8 +66,8 @@ export function board(tickets: TicketMeta[], st: DeployTargetStatus): Card {
     text: `📋 Доска LearnHarness\n${macStatus(st)}`,
     buttons: [
       [item("decisions")], [item("queue"), item("plan")], [item("in_progress"), item("review")],
-      [item("pending_deploy"), item("done")], [item("active"), button("➕ Тикет", "m:new")],
-      [button("🔄 Обновить", "m:board"), home],
+      [item("pending_deploy"), item("done")], [item("cancelled"), item("active")],
+      [button("➕ Тикет", "m:new"), button("🔄 Обновить", "m:board"), home],
     ],
   };
 }
@@ -115,6 +117,19 @@ export function gateActions(ticket: Ticket): TelegramKeyboard {
   return [[button("🔎 Проверить изменения", `ga:${target}`), button("✍️ На доработку", `gn:${target}`)]];
 }
 
+export function proofActions(ticket: Ticket): TelegramKeyboard {
+  return ticket.proofs.length ? [[button(`🖼 Пруфы  ${ticket.proofs.length}`, `p:${ticket.id}`)]] : [];
+}
+
+export function proofCard(ticket: Ticket, index: number): Card {
+  const { id, title, proofs } = ticket;
+  const pager = [];
+  if (index > 0) pager.push(button("‹ Предыдущий", `pf:${id}:${proofs[index - 1].id}`));
+  if (index + 1 < proofs.length) pager.push(button("Следующий ›", `pf:${id}:${proofs[index + 1].id}`));
+  const text = [title, `Пруф ${index + 1} из ${proofs.length}`, proofs[index].caption].filter(Boolean).join("\n");
+  return { text, buttons: [...(pager.length ? [pager] : []), [open(id)]] };
+}
+
 export function ticketCard(ticket: Ticket, part = "card", from = ""): Card {
   const { id, title, gate, localCommit } = ticket;
   const link = (tab: string) => `t:${tab}:${id}${from ? ":" + from : ""}`;
@@ -140,12 +155,13 @@ export function ticketCard(ticket: Ticket, part = "card", from = ""): Card {
   if (gate?.status === "running") lines.push("⏳ Команда выполняется");
   if (gate?.status === "pending" && gate.question) lines.push(clipButton(gate.question, 150));
   if (localCommit?.status === "deferred") lines.push("⏸ Слияние отложено");
-  const buttons = gateActions(ticket);
+  const buttons = [...gateActions(ticket), ...proofActions(ticket)];
   const extra = [];
   if (ticket.description || context) extra.push(button("📄 Описание", link("spec")));
   if (ticket.planTotal) extra.push(button("📋 План", link("plan")));
   if (extra.length) buttons.push(extra);
   buttons.push([...(ticket.notes.length ? [button("📝 Заметки", link("notes"))] : []), button("⚙ Данные", link("tech"))]);
+  if (canCancelTicket(ticket)) buttons.push([button("🚫 Отменить тикет", link("cancel"))]);
   buttons.push(back(from ? `l:${from}` : "m:board"));
   return { text: lines.join("\n"), buttons };
 }
@@ -156,6 +172,7 @@ export function localCommitPreview(ticket: Ticket, request: LocalCommitRequest):
     "", `Коммит в ${request.branch}`, request.message, "", localCommitNextStep(request),
   ].join("\n");
   return { text, buttons: [
+    ...proofActions(ticket),
     [button("✅ Закоммитить и продолжить", `lc:${ticket.id}:${request.key}`)],
     [button("⏸ Отложить", `ld:${ticket.id}:${request.key}`), open(ticket.id)],
   ] };

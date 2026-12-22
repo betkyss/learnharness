@@ -5,13 +5,13 @@ import { isAbsolute, relative, resolve } from "node:path";
 const WORKTREE_PREFIX = ".worktrees/";
 const FORBIDDEN_FILES = [/(^|\/)\.env($|\.)/i, /(^|\/)chatgpt-credentials\.json$/i, /(^|\/)\.tsf(\/|$)/];
 
-function isInsideWorktree(targetPath: string, rootDir: string): boolean {
+function worktreeTicket(targetPath: string, rootDir: string): string | undefined {
   const abs = isAbsolute(targetPath) ? resolve(targetPath) : resolve(rootDir, targetPath);
   const rel = relative(rootDir, abs).replaceAll("\\", "/");
-  if (rel.startsWith("..") || !rel.startsWith(WORKTREE_PREFIX)) return false;
+  if (!rel.startsWith(WORKTREE_PREFIX)) return;
   // Require at least .worktrees/<ticket-id>/<something> (or the worktree folder itself).
   const rest = rel.slice(WORKTREE_PREFIX.length);
-  return /^[a-z0-9][a-z0-9-]*(\/|$)/.test(rest);
+  return /^([a-z0-9][a-z0-9-]*)(\/|$)/.exec(rest)?.[1];
 }
 
 function touchesForbiddenFile(targetPath: string, rootDir: string): boolean {
@@ -20,16 +20,11 @@ function touchesForbiddenFile(targetPath: string, rootDir: string): boolean {
   return FORBIDDEN_FILES.some((re) => re.test(rel) || re.test(abs));
 }
 
-function bashScopedToWorktree(command: string, rootDir: string): boolean {
+function bashWorktreeTicket(command: string, rootDir: string): string | undefined {
   const trimmed = command.trim();
   const escapedRoot = rootDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (new RegExp(`^cd\\s+["']?(?:${escapedRoot}/)?\\.worktrees/[a-z0-9][a-z0-9-]*(?:/[^\\s"';&|]*)?["']?\\s*(?:&&|;)`).test(trimmed)) {
-    return true;
-  }
-  if (/^git\s+-C\s+["']?(?:[^"'\s]*\/)?\.worktrees\/[a-z0-9][a-z0-9-]*/.test(trimmed)) {
-    return true;
-  }
-  return false;
+  const cd = new RegExp(`^cd\\s+["']?(?:${escapedRoot}/)?\\.worktrees/([a-z0-9][a-z0-9-]*)(?:/[^\\s"';&|]*)?["']?\\s*(?:&&|;)`);
+  return cd.exec(trimmed)?.[1] ?? /^git\s+-C\s+["']?(?:[^"'\s]*\/)?\.worktrees\/([a-z0-9][a-z0-9-]*)/.exec(trimmed)?.[1];
 }
 
 /** Strip harmless fd redirects (2>&1, >/dev/null, 2>/dev/null, 1>&2) before checking for file output redirects. */
@@ -41,16 +36,19 @@ function hasFileWriteRedirect(command: string): boolean {
   return /(?:^|[^0-9])>>?(?!&)/.test(stripped);
 }
 
-export function checkKanbanGuard(toolName: string, args: Record<string, unknown>, rootDir: string): string | undefined {
+export function checkKanbanGuard(toolName: string, args: Record<string, unknown>, rootDir: string, cancelled?: (id: string) => boolean): string | undefined {
+  const stop = "kanban guard: this ticket was cancelled. Stop work and preserve the worktree.";
   if (toolName === "write" || toolName === "edit") {
     const rawPath = String(args.path ?? args.file_path ?? args.filePath ?? "").trim();
     if (!rawPath) return undefined;
     if (touchesForbiddenFile(rawPath, rootDir)) {
       return "kanban guard: editing .env, chatgpt-credentials.json or .tsf/ is blocked. For a required factory code change, use kanban_ask_command in the ticket worktree. Never include secrets.";
     }
-    if (!isInsideWorktree(rawPath, rootDir)) {
+    const id = worktreeTicket(rawPath, rootDir);
+    if (!id) {
       return `kanban guard: ${toolName} is only allowed inside .worktrees/<ticket-id>. Create a worktree with kanban_worktree first.`;
     }
+    if (cancelled?.(id)) return stop;
     return undefined;
   }
 
@@ -85,8 +83,9 @@ export function checkKanbanGuard(toolName: string, args: Record<string, unknown>
     return "kanban guard: modifying .env, chatgpt-credentials.json or .tsf/ is blocked from bash. For required factory code changes, use kanban_ask_command without secrets.";
   }
 
-  const inWorktree = bashScopedToWorktree(command, rootDir);
-  if (inWorktree) {
+  const id = bashWorktreeTicket(command, rootDir);
+  if (id) {
+    if (cancelled?.(id)) return stop;
     if (/\bgit\s+(?:-C\s+\S+\s+)?(?:checkout|switch)\s+(?:main-fork|main)\b/.test(command)) {
       return "kanban guard: do not switch branches to main-fork inside a worktree.";
     }

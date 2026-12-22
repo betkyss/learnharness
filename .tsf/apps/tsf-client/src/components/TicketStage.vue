@@ -27,6 +27,7 @@ import {
   TICKET_STATUSES,
   TICKET_STATUS_LABELS,
   ago,
+  canCancelTicket,
   optionLetter,
   type GateDecision,
   type TicketPriority,
@@ -62,6 +63,16 @@ import {
 
 const active = computed(() => (ui.activeTicket ? tickets.get(ui.activeTicket) : undefined));
 const commandOpen = computed(() => active.value?.gateKind === "command" && ["pending", "running"].includes(active.value.gateStatus ?? ""));
+const availableStatuses = computed(() => {
+  const ticket = active.value;
+  if (!ticket) return [];
+  return TICKET_STATUSES.filter(status => {
+    if (status === ticket.status) return true;
+    if (status === "cancelled") return canCancelTicket(ticket);
+    if (ticket.status === "cancelled") return status === "queue";
+    return !commandOpen.value;
+  });
+});
 const deploy = computed(() => factory.value?.deployTarget);
 
 const editingTitle = ref(false);
@@ -207,7 +218,9 @@ async function saveSpec() {
 
 async function changeStatus(e: Event) {
   if (!active.value) return;
-  const status = (e.target as HTMLSelectElement).value as TicketStatus;
+  const select = e.target as HTMLSelectElement;
+  const status = select.value as TicketStatus;
+  select.value = active.value.status;
   await updateTicket(active.value.id, { status });
 }
 
@@ -342,14 +355,14 @@ async function removeTicket() {
 }
 
 async function workNow() {
-  if (!active.value) return;
+  if (!active.value || active.value.status === "cancelled") return;
   const ticketId = active.value.id;
   if (
     active.value.status === "review" ||
     active.value.status === "queue" ||
     active.value.status === "plan"
   ) {
-    await updateTicket(ticketId, { status: "in_progress" });
+    if (!await updateTicket(ticketId, { status: "in_progress" })) return;
   }
   ui.layout.agent = true;
   void send(`Work on ticket ${ticketId} now.`);
@@ -383,7 +396,7 @@ async function workNow() {
             <h1 v-else class="ticket-h1" title="Click to edit title" @click="!commandOpen && startTitleEdit()">
               {{ active.title }}
             </h1>
-            <button v-if="!active.learningRunId" class="icon-btn small" :disabled="commandOpen" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
+            <button v-if="!active.learningRunId && active.status !== 'cancelled'" class="icon-btn small" :disabled="commandOpen" title="Ask agent to work this ticket" aria-label="Work ticket" @click="workNow">
               <Play :size="15" />
             </button>
             <button v-if="!active.learningRunId || active.status === 'done'" class="icon-btn small" :disabled="commandOpen" title="Delete ticket" aria-label="Delete ticket" @click="removeTicket">
@@ -392,8 +405,8 @@ async function workNow() {
           </div>
 
           <div v-if="!active.learningRunId" class="ticket-controls">
-            <select class="select control-select" :disabled="commandOpen" :value="active.status" aria-label="Ticket status" @change="changeStatus">
-              <option v-for="s in TICKET_STATUSES" :key="s" :value="s">{{ TICKET_STATUS_LABELS[s] }}</option>
+            <select class="select control-select" :disabled="availableStatuses.length < 2" :value="active.status" aria-label="Ticket status" @change="changeStatus">
+              <option v-for="s in availableStatuses" :key="s" :value="s">{{ TICKET_STATUS_LABELS[s] }}</option>
             </select>
             <select class="select control-select" :value="active.priority" aria-label="Ticket priority" @change="changePriority">
               <option v-for="p in TICKET_PRIORITIES" :key="p" :value="p">{{ p }}</option>

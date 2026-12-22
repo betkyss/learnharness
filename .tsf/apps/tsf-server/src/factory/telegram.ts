@@ -1,12 +1,14 @@
 // TelegramService connects the private board chat to TSF. Views and draft transitions are independent of transport.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { open as openFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  TICKET_PRIORITIES, formatGateQuestions, slug,
+  TICKET_PRIORITIES, canCancelTicket, formatGateQuestions, slug,
   type DeployTargetStatus, type Ticket, type TicketPriority, type TicketStatus,
 } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
+import { IMAGE_FILE, imagesDir } from "../images/index.ts";
 import type { AgentService } from "./agent.ts";
 import type { Bus } from "./bus.ts";
 import type { CommandService } from "./commands.ts";
@@ -15,10 +17,10 @@ import type { SettingsStore } from "./settings.ts";
 import { GATE_REFRESH_MS, TELEGRAM_DELETE_LIMIT_MS, TelegramGateStore, newKey, telegramGateKey, type TelegramGateRef } from "./telegram-gates.ts";
 import {
   back, board, button, clipButton, gateActions, home, localCommitPreview, macActions, macCard, macStatus, mainMenu,
-  newTicketCard, open, shortcutCommands, shortcuts, ticketCard, ticketList, type Card, type TicketDraft,
+  newTicketCard, open, proofActions, proofCard, shortcutCommands, shortcuts, ticketCard, ticketList, type Card, type TicketDraft,
 } from "./telegram-views.ts";
 import { addText, changeDraft, questionCard, startDraft, type InputMode, type QuestionDraft } from "./telegram-questions.ts";
-import type { TicketStore } from "./tickets.ts";
+import { TicketError, type TicketStore } from "./tickets.ts";
 
 export const TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
 
@@ -60,6 +62,7 @@ export interface TelegramCallbackQuery {
     date?: number;
     edit_date?: number;
     text?: string;
+    caption?: string;
   };
 }
 
@@ -80,6 +83,7 @@ export interface TelegramBotCommand {
 export interface TelegramApi {
   getUpdates(offset: number, timeoutSec: number, signal: AbortSignal): Promise<TelegramUpdate[]>;
   sendMessage(chatId: number, text: string, buttons?: TelegramKeyboard, reply?: ReplyKeyboard): Promise<TelegramSentMessage>;
+  showProof(chatId: number, image: File, card: Card, messageId?: number): Promise<void>;
   deleteMessage(chatId: number, messageId: number): Promise<void>;
   editMessage?(chatId: number, messageId: number, text: string, buttons?: TelegramKeyboard): Promise<void>;
   setMyCommands?(commands: TelegramBotCommand[]): Promise<void>;
@@ -103,11 +107,12 @@ const BOT_COMMANDS: TelegramBotCommand[] = [
 /** The real Bot API over fetch. Long polling needs no public URL. Error messages never include the token. */
 export function createTelegramApi(token: string): TelegramApi {
   const base = `https://api.telegram.org/bot${token}`;
-  const post = async (method: string, body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> => {
+  const post = async (method: string, body: Record<string, unknown> | FormData, signal: AbortSignal): Promise<unknown> => {
     const res = await fetch(`${base}/${method}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      ...(body instanceof FormData ? { body } : {
+        headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      }),
       signal,
     });
     if (!res.ok) {
@@ -150,6 +155,31 @@ export function createTelegramApi(token: string): TelegramApi {
         },
         AbortSignal.timeout(15_000),
       ) as TelegramSentMessage;
+    },
+    async showProof(chatId, image, card, messageId) {
+      const upload = async (type: "photo" | "animation" | "document") => {
+        const form = new FormData();
+        form.set("chat_id", String(chatId));
+        form.set("reply_markup", JSON.stringify(replyMarkup(card.buttons).reply_markup));
+        form.set(type, image);
+        const method = { photo: "sendPhoto", animation: "sendAnimation", document: "sendDocument" }[type];
+        if (messageId === undefined) {
+          form.set("caption", card.text);
+        } else {
+          form.set("message_id", String(messageId));
+          form.set("media", JSON.stringify({ type, media: `attach://${type}`, caption: card.text }));
+        }
+        await post(messageId === undefined ? method : "editMessageMedia", form, AbortSignal.timeout(30_000));
+      };
+      try {
+        await upload(image.type === "image/gif" ? "animation" : "photo");
+      } catch (error) {
+        const message = (error as Error).message;
+        if (/message is not modified/i.test(message)) return;
+        // Very tall screenshots and some image formats cannot be sent as Telegram photos.
+        if (!/failed: (400|413)\b/.test(message)) throw error;
+        await upload("document");
+      }
     },
     async deleteMessage(chatId, messageId) {
       await post("deleteMessage", { chat_id: chatId, message_id: messageId }, AbortSignal.timeout(15_000));
@@ -197,13 +227,17 @@ const STATUS_ALIASES: Record<string, TicketStatus> = {
   деплой: "pending_deploy",
   done: "done",
   готово: "done",
+  cancelled: "cancelled",
+  отменённые: "cancelled",
+  отмененные: "cancelled",
 };
 
 const HELP = [
   "📥 /decisions — запросы к вам",
   "📋 /board — доска и статусы",
   "/tickets [статус] — активные или колонка",
-  "/ticket <id> — открыть тикет",
+  "/ticket <id> — карточка, пруфы и отмена тикета",
+  "/tickets отменённые — отменённые тикеты",
   "➕ /new — заголовок и описание одним сообщением",
   "💻 /macbook — очередь и связь",
   "/probe — проверить MacBook",
@@ -272,6 +306,7 @@ export class TelegramService {
   private readonly token: string;
   private readonly injected?: TelegramApi;
   private readonly offsetFile: string;
+  private readonly proofDir: string;
   private readonly gates: TelegramGateStore;
   private readonly unsubscribeTickets: () => void;
   private gateWork = Promise.resolve();
@@ -286,6 +321,7 @@ export class TelegramService {
   private lastBoardDeployKey: string | null = null;
   private readonly wizards = new Map<number, Wizard>();
   private readonly deployReviews = new Map<number, { key: string; snapshot: string; head: string }>();
+  private cancelReview?: { key: string; chatId: number; id: string; snapshot: string; from: string };
   private keyboardChat?: number;
   private probing = false;
 
@@ -299,6 +335,7 @@ export class TelegramService {
     this.injected = opts.api;
     this.token = (opts.token ?? process.env[TELEGRAM_TOKEN_ENV] ?? "").trim();
     this.offsetFile = join(opts.dataDir, "telegram-offset.json");
+    this.proofDir = imagesDir(opts.dataDir);
     this.gates = new TelegramGateStore(opts.db);
     this.unsubscribeTickets = opts.bus.onFrame((frame) => {
       if (frame.type === "ticket") this.registerRequest(frame.ticket);
@@ -415,7 +452,10 @@ export class TelegramService {
     const current = this.tickets.get(ref.ticketId);
     const local = current?.localCommit;
     if (current && local?.status === "pending" && local.key === ref.key) {
-      return { text: `📝 Слияние приостановлено\n${current.title} — локальных файлов ${local.files.length}`, buttons: gateActions(current) };
+      return {
+        text: `📝 Слияние приостановлено\n${current.title} — локальных файлов ${local.files.length}`,
+        buttons: [...gateActions(current), ...proofActions(current), [open(current.id), home]],
+      };
     }
     const ticket = this.pendingGate(ref);
     if (!ticket) return;
@@ -428,7 +468,7 @@ export class TelegramService {
     if (draft && gate.questions?.length) return questionCard(ticket.id, ticket.title, gate.questions, draft);
     const title = gate.command ? "⌨️ Запрос команды" : gate.kind === "question" ? "💬 Ждёт ответа" : "🔎 Готово к слиянию";
     const text = `${title}: ${ticket.title}` + (gate.question ? `\n${clipButton(gate.question, 140)}` : "");
-    return { text, buttons: [...gateActions(ticket), [open(ticket.id), home]] };
+    return { text, buttons: [...gateActions(ticket), ...proofActions(ticket), [open(ticket.id), home]] };
   }
 
   private inputCard(ticket: Pending, mode: InputMode): Card {
@@ -681,6 +721,7 @@ export class TelegramService {
     const cmd = raw.replace(/@\w+$/, "");
     if (cmd.startsWith("/") && ((!ref && !wizard) || cmd === "/ticket" || BOT_COMMANDS.some(c => "/" + c.command === cmd))) {
       // A navigation command ends text entry. The next ordinary message must never answer an old request.
+      this.cancelReview = undefined;
       if (ref) this.gates.setAwaiting(chatId);
       this.wizards.delete(chatId);
       if ((ref || wizard?.step === "text") && !["/cancel", "/menu", "/start", "/new"].includes(cmd) && this.keyboardChat === chatId) {
@@ -726,7 +767,63 @@ export class TelegramService {
     const key = ticket.localCommit?.status === "pending" ? ticket.localCommit.key :
       ticket.gate?.status === "pending" ? telegramGateKey(ticket.gate) : undefined;
     const ref = key ? { chatId, ticketId: ticket.id, key } : undefined;
+    if (part === "cancel" && canCancelTicket(ticket)) {
+      const key = newKey();
+      this.cancelReview = { key, chatId, id, snapshot: JSON.stringify(ticket), from };
+      return this.show(chatId, {
+        text: `Отменить тикет «${ticket.title}»?\n\nЗапросы на проверку закроются. История, пруфы и ветка сохранятся.`,
+        buttons: [[button("Да, отменить тикет", `xc:${key}`)], back(`t:card:${id}${from ? ":" + from : ""}`)],
+      }, message, ref);
+    }
+    if (part === "cancel") part = "card";
     await this.show(chatId, ticketCard(ticket, part, from), message, ref);
+  }
+
+  private async confirmCancel(cb: TelegramCallbackQuery, key: string) {
+    const review = this.cancelReview;
+    if (!review || review.chatId !== cb.from.id || review.key !== key) return this.answer(cb.id, STALE);
+    this.cancelReview = undefined;
+    const ticket = this.tickets.get(review.id);
+    if (!ticket || !canCancelTicket(ticket) || JSON.stringify(ticket) !== review.snapshot) return this.answer(cb.id, STALE);
+    try {
+      this.tickets.update(ticket.id, { status: "cancelled" });
+    } catch (error) {
+      if (error instanceof TicketError) return this.answer(cb.id, error.message);
+      throw error;
+    }
+    // Keep this card while reconciliation removes the old approval and question messages.
+    if (cb.message) this.gates.forgetMessage(review.chatId, cb.message.message_id);
+    await this.safely(() => this.answer(cb.id, "Тикет отменён"));
+    await this.openTicket(review.chatId, ticket.id, "card", review.from, cb.message);
+  }
+
+  private async showProof(cb: TelegramCallbackQuery, id: string, proofId?: string) {
+    const chatId = cb.from.id;
+    const ticket = this.tickets.get(id);
+    if (!ticket?.proofs.length) return this.answer(cb.id, "Пруфы недоступны");
+    const index = proofId === undefined ? 0 : ticket.proofs.findIndex(p => p.id === proofId);
+    if (index < 0) return this.answer(cb.id, "Пруф удалён. Откройте тикет заново.");
+    await this.answer(cb.id);
+    const card = proofCard(ticket, index);
+    const { file } = ticket.proofs[index];
+    try {
+      // Only a stored attachment of this ticket can be opened. Never take a path or URL from a callback.
+      if (!IMAGE_FILE.test(file)) throw new Error("Invalid attachment");
+      const handle = await openFile(join(this.proofDir, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      let image: File;
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || !stat.size || stat.size > 50 * 1024 * 1024) throw new Error("Invalid attachment");
+        const ext = file.split(".").at(-1);
+        image = new File([await handle.readFile()], file, { type: `image/${ext === "jpg" ? "jpeg" : ext}` });
+      } finally {
+        await handle.close();
+      }
+      const messageId = proofId && cb.message?.caption !== undefined ? cb.message.message_id : undefined;
+      await this.api()!.showProof(chatId, image, card, messageId);
+    } catch {
+      await this.send(chatId, `${card.text}\nНе удалось показать файл.`, card.buttons);
+    }
   }
 
   private async askTicket(chatId: number, priority: TicketPriority) {
@@ -770,6 +867,9 @@ export class TelegramService {
     }
     const raw = cb.data ?? "";
     const [kind, first, second, third] = raw.split(":");
+    if (kind === "p" || kind === "pf") return this.showProof(cb, first, kind === "p" ? undefined : second);
+    if (kind === "xc") return this.confirmCancel(cb, first);
+    this.cancelReview = undefined;
     if (kind === "learn") return this.answer(cb.id, "Решение принимается в TSF → Запрос к человеку.");
     if (kind === "new") return this.onNewTicket(cb, first, second);
     if (kind === "q") return this.onQuestion(cb, first, second, Number(third));
@@ -791,7 +891,7 @@ export class TelegramService {
     if (kind === "t") return this.openTicket(chatId, second, first, third, msg);
     if (kind === "l") return this.show(chatId, ticketList(this.tickets.list(), first), msg);
     if (kind === "m") {
-      if (first === "open") return this.openTicket(chatId, second, "card", "", msg);
+      if (first === "open") return this.openTicket(chatId, second, "card", "", msg.caption === undefined ? msg : undefined);
       if (first === "s") return this.onCommand("/tickets", second, chatId, msg);
       if (first === "error") return this.show(chatId, {
         text: this.deploy.status().lastError || "Ошибок нет.", buttons: [back("m:mac")],
@@ -895,6 +995,7 @@ export class TelegramService {
       const push = cfg.pushOnMerge ? `, отправит изменения в ${cfg.remote}` : "";
       const text = `🔎 ${ticket.title}\n\n${gate.question}\n\nTSF сольёт ${gate.commit.slice(0, 9)} в ${cfg.baseBranch}${push} и выложит сборку на MacBook, когда он доступен.`;
       return this.show(chatId, { text, buttons: [
+        ...proofActions(ticket),
         [button("✅ Слить и выложить", `ok:${id}:${key}`)],
         [button("✍️ На доработку", `gn:${id}:${key}`), open(id)],
       ] }, cb.message, ref);

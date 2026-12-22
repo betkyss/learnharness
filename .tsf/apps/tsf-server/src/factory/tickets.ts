@@ -9,6 +9,7 @@ import {
   TICKET_PRIORITIES,
   TICKET_STATUSES,
   UPSTREAM_TICKET_PREFIX,
+  canCancelTicket,
   formatGateAnswers,
   formatGateQuestions,
   isActionableTicket,
@@ -284,6 +285,7 @@ export interface UpdateTicketInput {
 export class TicketStore {
   private readonly db: DatabaseSync;
   private readonly bus: Bus;
+  private merging?: string;
 
   constructor(db: DatabaseSync, bus: Bus) {
     this.db = db;
@@ -306,6 +308,15 @@ export class TicketStore {
 
   pendingDeploy(): TicketMeta[] {
     return this.list().filter((t) => t.status === "pending_deploy");
+  }
+
+  /** Reserve the ticket across asynchronous Git operations, before mergedCommit is known. */
+  beginMerge(id: string): () => void {
+    const ticket = this.get(id);
+    if (!ticket || ticket.status === "cancelled") throw new TicketError("Тикет отменён или удалён.");
+    if (this.merging) throw new TicketError("Слияние уже выполняется.");
+    this.merging = id;
+    return () => { this.merging = undefined; };
   }
 
   cancelLearning(runId: number) {
@@ -378,6 +389,7 @@ export class TicketStore {
     const title = input.title?.trim();
     if (!title) throw new TicketError("A ticket needs a title.");
     const status = input.status ?? "queue";
+    if (status === "cancelled") throw new TicketError("Отменить можно только существующий тикет.");
     if (!isTicketStatus(status)) throw new TicketError(`status must be one of: ${TICKET_STATUSES.join(", ")}.`);
     const priority = input.priority ?? "normal";
     if (!isTicketPriority(priority)) throw new TicketError(`priority must be one of: ${TICKET_PRIORITIES.join(", ")}.`);
@@ -409,6 +421,22 @@ export class TicketStore {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
     if (cur.learningRunId) assertEditable(cur);
+    if (patch.status && patch.status !== cur.status && (patch.status === "cancelled" || cur.status === "cancelled")) {
+      if (Object.entries(patch).some(([field, value]) => field !== "status" && value !== undefined)) {
+        throw new TicketError("Меняйте статус отмены отдельно от других полей.");
+      }
+      if (this.merging === id) throw new TicketError("Слияние уже выполняется.");
+      const cancel = patch.status === "cancelled";
+      if (cancel && !canCancelTicket(cur)) throw new TicketError("Этот тикет сейчас нельзя отменить.");
+      if (!cancel && patch.status !== "queue") throw new TicketError("Сначала верните отменённый тикет в очередь.");
+      const at = Date.now();
+      const text = cancel ? "Тикет отменён." : "Тикет возвращён в очередь.";
+      cur.notes.push({ id: SHORT_ID(), at, by: "system", text });
+      // Withdraw every outstanding decision and any previous approval in the same write.
+      this.db.prepare("UPDATE tickets SET status = ?, gate = NULL, local_commit = NULL, notes = ?, updated_at = ? WHERE id = ?")
+        .run(patch.status, JSON.stringify(cur.notes.slice(-100)), at, id);
+      return this.changed(id);
+    }
     const title = patch.title !== undefined ? patch.title.trim().slice(0, 120) : cur.title;
     if (!title) throw new TicketError("A ticket needs a title.");
     const description = patch.description !== undefined ? patch.description.slice(0, 40_000) : cur.description;
@@ -443,7 +471,7 @@ export class TicketStore {
 
   setLocalCommit(id: string, request: LocalCommitRequest, note?: string): Ticket {
     const ticket = this.get(id);
-    if (!ticket || ticket.mergedCommit || ticket.gate?.status === "pending") throw new TicketError("The ticket is no longer ready for merge.");
+    if (!ticket || ticket.status === "cancelled" || ticket.mergedCommit || ticket.gate?.status === "pending") throw new TicketError("The ticket is no longer ready for merge.");
     assertEditable(ticket);
     if (note) ticket.notes.push({ id: SHORT_ID(), at: Date.now(), by: "system", text: note });
     this.db.prepare("UPDATE tickets SET status = 'review', local_commit = ?, notes = ?, updated_at = ? WHERE id = ?")
@@ -509,6 +537,7 @@ export class TicketStore {
   askGate(id: string, input: { question?: string; questions?: AskGateQuestionInput[]; commit: string; kind?: "approval" | "question"; command?: TicketCommand }): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
+    if (cur.status === "cancelled") throw new TicketError("Тикет отменён. Сначала верните его в очередь.");
     assertEditable(cur);
     if (input.command && (cur.gateStatus === "pending" || cur.localCommit || cur.mergedCommit || cur.status === "done" || cur.status === "pending_deploy")) {
       throw new TicketError("Запрос команды доступен только для открытого тикета без другого ожидающего решения.");
@@ -659,6 +688,7 @@ export class TicketStore {
   markMergedPendingDeploy(id: string, mergedCommit: string, reason: string): Ticket {
     const cur = this.get(id);
     if (!cur) throw new TicketError(`No ticket "${id}".`);
+    if (cur.status === "cancelled") throw new TicketError("Тикет отменён.");
     const notes: TicketNote[] = [
       ...cur.notes,
       { id: SHORT_ID(), at: Date.now(), by: "system" as const, text: `Merged ${mergedCommit.slice(0, 9)} to base branch. Waiting to deploy: ${reason}` },
@@ -678,7 +708,7 @@ export class TicketStore {
     const updated: Ticket[] = [];
     for (const id of unique) {
       const cur = this.get(id);
-      if (!cur) continue;
+      if (!cur || cur.status === "cancelled") continue;
       const notes: TicketNote[] = [
         ...cur.notes,
         { id: SHORT_ID(), at: Date.now(), by: "system" as const, text: summary ?? `Deployed commit ${deployedCommit.slice(0, 9)} to MacBook.` },

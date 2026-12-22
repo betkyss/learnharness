@@ -31,7 +31,8 @@ export function kanbanExtension(deps: FactoryDeps): ExtensionEntry {
       hooks: [
         hook(ToolTask, {
           beforeTool: (call) => {
-            const block = checkKanbanGuard(call.name, (call.arguments ?? {}) as Record<string, unknown>, deps.config.paths.rootDir);
+            const block = checkKanbanGuard(call.name, (call.arguments ?? {}) as Record<string, unknown>, deps.config.paths.rootDir,
+              id => deps.tickets.get(id)?.status === "cancelled");
             return block ? { block } : undefined;
           },
         }),
