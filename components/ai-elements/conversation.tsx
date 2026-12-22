@@ -6,7 +6,7 @@ import type { LhViewMessage, LhViewPart } from "@/src/core";
 import { ArrowDownIcon, DownloadIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useRef } from "react";
-import { scrollToLatest } from "../scroll-to-latest";
+import { bindLatestTap, scrollToLatest } from "../scroll-to-latest";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 export type ConversationProps = ComponentProps<typeof StickToBottom>;
@@ -91,6 +91,10 @@ export const ConversationScrollButton = ({
     });
   }, [scrollRef, scrollToBottom, stopScroll]);
 
+  const bindButton = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return bindLatestTap(button, () => scrollRef.current, handleScrollToBottom);
+  }, [scrollRef, handleScrollToBottom]);
+
   return (
     !isAtBottom && (
       <Button
@@ -98,6 +102,7 @@ export const ConversationScrollButton = ({
           "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full touch-manipulation pointer-coarse:after:absolute pointer-coarse:after:-inset-[5px] dark:bg-background dark:hover:bg-row-hover",
           className
         )}
+        ref={bindButton}
         onClick={handleScrollToBottom}
         size="icon"
         type="button"

@@ -41,3 +41,41 @@ export function scrollToLatest(scroll: HTMLElement, follow: () => void): () => v
 	frame = view.requestAnimationFrame(step);
 	return cancel;
 }
+
+/** A tap during momentum can stop the fling without producing a click.
+ * Claim only touches on the disc; leave the transcript's native pan alone. */
+export function bindLatestTap(button: HTMLButtonElement, getScroll: () => HTMLElement | null, activate: () => void) {
+	let start: Touch | undefined;
+	const cancel = () => { start = undefined; };
+	const begin = (event: TouchEvent) => {
+		const scroll = getScroll();
+		if (button.disabled || !scroll || event.touches.length !== 1) return cancel();
+		// React delegates touchstart passively. Cancel the compatibility click
+		// here so touchend and click cannot start two separate animations.
+		if (event.cancelable) event.preventDefault();
+		start = event.touches[0];
+		scroll.scrollTo({ top: scroll.scrollTop, behavior: "instant" });
+	};
+	const withinTap = (touch?: Touch) => start && touch && touch.identifier === start.identifier &&
+		Math.hypot(touch.clientX - start.clientX, touch.clientY - start.clientY) <= 10;
+	const move = (event: TouchEvent) => {
+		if (event.touches.length !== 1 || !withinTap(event.touches[0])) cancel();
+	};
+	const end = (event: TouchEvent) => {
+		const tapped = !event.touches.length && withinTap(event.changedTouches[0]);
+		cancel();
+		if (!tapped || button.disabled) return;
+		if (event.cancelable) event.preventDefault();
+		activate();
+	};
+	button.addEventListener("touchstart", begin, { passive: false });
+	button.addEventListener("touchmove", move, { passive: true });
+	button.addEventListener("touchcancel", cancel);
+	button.addEventListener("touchend", end, { passive: false });
+	return () => {
+		button.removeEventListener("touchstart", begin);
+		button.removeEventListener("touchmove", move);
+		button.removeEventListener("touchcancel", cancel);
+		button.removeEventListener("touchend", end);
+	};
+}
