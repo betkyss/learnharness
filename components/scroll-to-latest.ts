@@ -1,21 +1,45 @@
+// WheelEvent has no portable momentum phase. A quiet gap ends the sequence.
+const WHEEL_GAP_MS = 100;
+// Queued input can arrive well after its event timestamp on a busy frame.
+// This only bounds listener lifetime; timestamps still decide every gesture.
+const WHEEL_CLEANUP_MS = 500;
+
 /** Explicit ↓ is different from following streamed content. A virtual row
  * measurement may move scrollTop up without the reader scrolling away. Keep
  * the intent until the real bottom is reached or the reader takes over. */
-export function scrollToLatest(scroll: HTMLElement, follow: () => void): () => void {
+export function scrollToLatest(scroll: HTMLElement, follow: () => void, lastWheel = -Infinity): () => void {
 	const view = scroll.ownerDocument.defaultView!;
 	const controller = new AbortController();
 	const options = { signal: controller.signal, passive: true, capture: true };
 	let frame = 0;
+	let release: number | undefined;
 	const cancel = () => {
+		if (release !== undefined) view.clearTimeout(release);
 		controller.abort();
 		view.cancelAnimationFrame(frame);
 	};
-	for (const event of ["pointerdown", "touchstart", "wheel", "keydown", "hashchange", "popstate"]) {
+	for (const event of ["pointerdown", "touchstart", "keydown", "hashchange", "popstate"]) {
 		view.addEventListener(event, cancel, options);
 	}
 	scroll.addEventListener("lh:reading-jump", cancel, options);
 
 	const start = view.performance.now();
+	// Only a burst already in progress when ↓ was pressed gets priority
+	// handling. Suppress its native movement and the sticky-follow escape,
+	// including any tail still arriving after the last animation frame.
+	const continuing = start - lastWheel < WHEEL_GAP_MS;
+	const wheel = (event: WheelEvent) => {
+		if (event.ctrlKey || !event.deltaY) return;
+		if (!continuing || event.timeStamp - lastWheel >= WHEEL_GAP_MS) return cancel();
+		lastWheel = event.timeStamp;
+		event.preventDefault();
+		event.stopPropagation();
+		if (release !== undefined) {
+			view.clearTimeout(release);
+			release = view.setTimeout(cancel, WHEEL_CLEANUP_MS);
+		}
+	};
+	scroll.addEventListener("wheel", wheel, { ...options, passive: !continuing });
 	const duration = view.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 350;
 	let previous = 0;
 	const step = (now: number) => {
@@ -26,7 +50,9 @@ export function scrollToLatest(scroll: HTMLElement, follow: () => void): () => v
 		// sticky follow, not an unbounded animation loop.
 		if (previous === 1) {
 			if (remaining > 0) scroll.scrollTop = end;
-			cancel();
+			if (continuing) {
+				release = view.setTimeout(cancel, WHEEL_CLEANUP_MS);
+			} else cancel();
 			follow();
 			return;
 		}

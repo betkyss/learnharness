@@ -78,7 +78,18 @@ export const ConversationScrollButton = ({
 }: ConversationScrollButtonProps) => {
   const { isAtBottom, scrollRef, stopScroll, scrollToBottom } = useStickToBottomContext();
   const cancel = useRef<(() => void) | null>(null);
-  useEffect(() => () => cancel.current?.(), []);
+  const lastWheel = useRef(-Infinity);
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    const remember = (event: WheelEvent) => {
+      if (event.deltaY && !event.ctrlKey) lastWheel.current = event.timeStamp;
+    };
+    scroll?.addEventListener("wheel", remember, { passive: true, capture: true });
+    return () => {
+      scroll?.removeEventListener("wheel", remember, true);
+      cancel.current?.();
+    };
+  }, [scrollRef]);
 
   const handleScrollToBottom = useCallback(() => {
     const scroll = scrollRef.current;
@@ -86,9 +97,8 @@ export const ConversationScrollButton = ({
     cancel.current?.();
     stopScroll();
     cancel.current = scrollToLatest(scroll, () => {
-      cancel.current = null;
       if (scrollRef.current === scroll) void scrollToBottom("instant");
-    });
+    }, lastWheel.current);
   }, [scrollRef, scrollToBottom, stopScroll]);
 
   const bindButton = useCallback((button: HTMLButtonElement | null) => {
