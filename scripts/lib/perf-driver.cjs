@@ -11,6 +11,8 @@ const SVG = `${COVER} [data-plan-viewport] svg[aria-label="Plan diagram"]`;
 const PANEL = '[data-session-surface] [data-right-panel]';
 const FIND = '[data-testid="session-find"]';
 const SIDEBAR = '[data-session-sidebar][aria-hidden="false"]';
+const SETTINGS = '[data-testid="settings-dialog"]';
+const KNOWLEDGE = '[data-testid="chain-table-overlay"]';
 const WINDOW_DIP = [948, 1033];
 const LESSONS = [SHORT, MID, LONG];
 const ENTRY_TEXT = 'benchmark draft text '.repeat(100).slice(0, 1999) + 'a';
@@ -20,9 +22,10 @@ const S = {
 	marker: 'МаякНачала',
 	transcript: '[data-session-find-root]', loading: '[data-testid="chat-route-loading"]',
 	find: FIND, findInput: `${FIND} input[aria-label="Find in session"]`, findCount: '[data-testid="session-find-count"]',
-	findClose: `${FIND} [aria-label="Close Find"]`, settings: '[data-testid="settings-dialog"]',
+	findClose: `${FIND} [aria-label="Close Find"]`, settings: SETTINGS,
 	settingsOpen: '[data-testid="settings-entry"]', settingsClose: '[data-testid="settings-close"]',
 	appearance: '[data-testid="settings-nav-appearance"]',
+	agent: `${SETTINGS} [data-testid="settings-nav-agent"]`,
 	panel: PANEL, sideInput: `${PANEL} [data-testid="side-thread-input"]`, sideOpen: '[aria-label="Open Side Chat"]',
 	sideAction: '[data-testid="side-conversation-button"]', hide: `${PANEL} [aria-label="Hide right panel"]`,
 	show: '[data-right-panel-reveal][aria-label="Show right panel"]',
@@ -30,6 +33,11 @@ const S = {
 	sidebar: SIDEBAR, sidebarOpen: '[aria-label="Open sidebar"][aria-hidden="false"]',
 	sidebarSearch: `${SIDEBAR} input[data-testid="session-search"]`,
 	sidebarRows: `${SIDEBAR} [data-testid="session-list"] [data-session-id]`,
+	sidebarClose: `${SIDEBAR} button[aria-label="Close sidebar"]`,
+	home: `${SIDEBAR} a[href="/"][aria-label="Home"]`,
+	knowledgeOpen: '[data-testid="open-chain-table"]', knowledge: KNOWLEDGE,
+	knowledgeSearch: `${KNOWLEDGE} input[data-testid="chain-table-search"]`,
+	knowledgeClose: `${KNOWLEDGE} [data-testid="chain-table-close"]`,
 	editor: '[data-session-surface] [data-testid="composer"] [data-composer-editor][contenteditable="true"]',
 };
 const type = (type, extra) => ({ type, ...extra });
@@ -259,6 +267,20 @@ class Driver {
 	}
 	async entry() {
 		await this.load(LONG);
+		await this.entryDraft();
+	}
+	async entryAfter(stage) {
+		const context = { stage, chatId: LONG };
+		await this.load(LONG);
+		if (stage === 'after_plan') await this.visitPlan(context);
+		else {
+			must(await this.findOpen(context), 'Find did not open');
+			must(await this.query('entry.setup.find_common', 'поручение', 1112, false, context), 'Find did not reach the first match');
+			must(await this.click('entry.setup.find_close', S.findClose, type('findClosed'), false, context), 'Find not closed');
+		}
+		await this.entryDraft(context);
+	}
+	async entryDraft(context) {
 		const editor = text => type('editor', { text });
 		this.clickAt(await this.target(S.editor));
 		const clear = async () => {
@@ -269,18 +291,18 @@ class Driver {
 		await this.wait('check', [type('focused', { selector: S.editor })], 'composer not focused');
 		if (!await this.check(editor(''))) await clear();
 		try {
-			await this.measure('entry.type', editor('a'), () => this.typeChar('a'), { input: 'electron-key-events', chars: 1 });
+			await this.measure('entry.type', editor('a'), () => this.typeChar('a'), { ...context, input: 'electron-key-events', chars: 1 });
 			await clear();
 			await this.measure('entry.paste.2000', editor(ENTRY_TEXT), async () => {
 				must(await this.call('paste', ENTRY_TEXT), 'composer did not accept paste event');
 			},
-				{ input: 'synthetic-clipboard-event', chars: ENTRY_TEXT.length });
+				{ ...context, input: 'synthetic-clipboard-event', chars: ENTRY_TEXT.length });
 			await clear();
 			const prefix = ENTRY_TEXT.slice(0, -1);
 			must(await this.call('paste', prefix), 'could not seed composer draft');
 			await this.wait('check', [editor(prefix)], 'composer draft not seeded');
 			await this.measure('entry.type.at_2000', editor(ENTRY_TEXT), () => this.typeChar('a'),
-				{ input: 'electron-key-events', chars: 1, draftCharsBefore: prefix.length });
+				{ ...context, input: 'electron-key-events', chars: 1, draftCharsBefore: prefix.length });
 		} finally { await clear(); }
 	}
 	async settings(themes, afterPlan = false) {
@@ -305,6 +327,83 @@ class Driver {
 		} finally {
 			if (themes && !this.config.isolated) await this.call('mockThemes', false);
 			await this.click('settings.close.x', S.settingsClose, type('settingsClosed'), false, context);
+		}
+	}
+	async sidebarToggle() {
+		await this.load(LONG);
+		await this.sidebarReady();
+		const state = open => type('sidebarLayout', { id: LONG, open });
+		await this.wait('check', [state(true)], 'expanded sidebar layout not ready');
+		if (!await this.click('sidebar.collapse', S.sidebarClose, state(false))) return;
+		await this.click('sidebar.expand', S.sidebarOpen, state(true));
+	}
+	async wheelTranscript(stage, direction, intoGap = false) {
+		const context = { chatId: LONG, stage };
+		return this.scope('scroll.wheel.setup', async () => {
+			const { point, top, delta, targetId } = await this.wait('wheelTarget', [LONG, direction, intoGap],
+				intoGap ? 'no reachable virtual row from the Plan landing' : 'no usable transcript wheel target');
+			const zoom = this.wc.getZoomFactor();
+			const x = Math.round(point.x * zoom), y = Math.round(point.y * zoom);
+			const spec = type('transcriptWheel', { id: LONG, top, delta, targetId });
+			this.wc.sendInputEvent({ type: 'mouseMove', x, y });
+			await this.measure(direction > 0 ? 'scroll.wheel.down' : 'scroll.wheel.up', spec, () => {
+				// Electron's native wheel deltas have the opposite sign to DOM deltaY.
+				this.wc.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: -Math.round(delta * zoom),
+					hasPreciseScrollingDeltas: true, canScroll: true });
+			}, { ...context, input: 'electron-wheel', deltaYCssPx: delta, targetRowId: targetId });
+		}, context);
+	}
+	async scrollAudit() {
+		await this.load(LONG);
+		await this.scope('scroll.plan.setup', async () => {
+			const context = { stage: 'plan_jump', chatId: LONG };
+			must(await this.click('scroll.setup.plan_open', S.chip, planReady(), false, context), 'Plan not ready');
+			const hash = must(await this.call('link'), 'first teaching step link not found');
+			must(await this.click('scroll.setup.plan_jump', S.firstLink, type('jump', { hash }), false, context), 'Plan did not land on the first step');
+			await this.wheelTranscript('after_plan_jump', 1, true);
+		}, { chatId: LONG });
+		await this.scope('scroll.return.setup', async () => {
+			await this.recoverPlan();
+			await this.sidebarReady();
+			must(await this.click('scroll.setup.switch_to_short', sidebarRow(SHORT), type('chat', { id: SHORT, sidebar: true }), true,
+				{ from: LONG, to: SHORT }), 'short lesson did not open');
+			must(await this.click('scroll.return_to_long', sidebarRow(LONG), type('transcriptReady', { id: LONG }), true,
+				{ from: SHORT, to: LONG }), 'returned lesson did not show real rows');
+			await this.wheelTranscript('after_sidebar_return', -1);
+		}, { chatId: LONG });
+	}
+	async settingsSections() {
+		await this.load(LONG);
+		await this.sidebarReady();
+		if (!await this.click('settings.open', S.settingsOpen, type('settings'))) return;
+		try {
+			await this.click('settings.agent', S.agent, type('settingsSection', { section: 'agent', content: '[data-testid="group-models"]' }));
+			if (!await this.click('settings.appearance', S.appearance, type('settingsSection', { section: 'appearance', content: '[data-testid="row-theme"]' }))) return;
+			for (const font of ['font', 'interface-font']) {
+				const trigger = `${SETTINGS} [data-testid="${font}-trigger"]`;
+				const menu = `[data-testid="${font}-menu"]`;
+				await this.click('settings.font_menu.open', trigger, type('fontMenu', { trigger, menu }), true, { font });
+				if (await this.check(type('fontMenuClosed', { trigger, menu }))) continue;
+				if (!await this.measure('settings.font_menu.close', type('fontMenuClosed', { trigger, menu }), () => this.key('Escape'), { font })) break;
+			}
+		} finally {
+			await this.click('settings.close.x', S.settingsClose, type('settingsClosed'));
+		}
+	}
+	async knowledgeTable() {
+		await this.load(LONG);
+		await this.sidebarReady();
+		if (!await this.click('knowledge.setup.home', S.home, type('knowledgeHome'))) return;
+		const rows = (query, ids) => type('knowledgeRows', { query, ids });
+		if (!await this.click('knowledge.table.open', S.knowledgeOpen, rows('', LESSONS))) return;
+		try {
+			this.clickAt(await this.target(S.knowledgeSearch));
+			await this.wait('check', [type('focused', { selector: S.knowledgeSearch })], 'knowledge search not focused');
+			if (!await this.measure('knowledge.table.filter', rows('Тест short', [SHORT]), () => this.wc.insertText('Тест short'))) return;
+			must(await this.call('selectText', S.knowledgeSearch), 'could not select knowledge query');
+			await this.measure('knowledge.table.clear_filter', rows('', LESSONS), () => this.key('Backspace'));
+		} finally {
+			await this.click('knowledge.table.close', S.knowledgeClose, type('knowledgeHome'));
 		}
 	}
 	async panelOpen(context) {
@@ -470,6 +569,9 @@ function worker(config, root, prefix) {
 					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, true),
 					themes: () => driver.settings(true), 'themes-after-plan': () => driver.settings(true, true), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel(true),
 					sidebar: () => driver.sidebar(), 'sidebar-search': () => driver.sidebarSearch(),
+					'scroll-audit': () => driver.scrollAudit(), 'sidebar-toggle': () => driver.sidebarToggle(),
+					'settings-sections': () => driver.settingsSections(), 'entry-after-plan': () => driver.entryAfter('after_plan'),
+					'entry-after-search': () => driver.entryAfter('after_search'), 'knowledge-table': () => driver.knowledgeTable(),
 				};
 				emit({ type: 'run', url: config.url, groups: config.groups, repetitions: config.repetitions, timeoutMs: config.timeout,
 					platform: process.platform, electron: process.versions.electron, requestedWindowDip: WINDOW_DIP,

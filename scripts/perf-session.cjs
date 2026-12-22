@@ -13,11 +13,14 @@ const { parseArgs } = require('node:util');
 const ROOT = path.resolve(__dirname, '..');
 const GROUPS = ['plan', 'plan-short', 'plan-mid', 'search', 'search-now', 'search-warm', 'zoom', 'entry', 'settings', 'settings-after-plan',
 	'themes', 'themes-after-plan', 'panel', 'panel-after-plan', 'sidebar', 'sidebar-search'];
+const AUDIT_GROUPS = ['scroll-audit', 'sidebar-toggle', 'settings-sections', 'entry-after-plan', 'entry-after-search', 'knowledge-table'];
 const PREFIX = 'LH_PERF ';
 const USAGE = `Usage: node scripts/perf-session.cjs [--url http://127.0.0.1:3193] [--repetitions 1]
-  [--isolated-server] [--only ${GROUPS.join(',')}] [--timeout-ms 12000] [--out node_modules/.perf/results.jsonl]
-Use a read-only loopback server with chat_long, chat_short and chat_mid seeded. No existing Electron/server is reused or stopped.
---isolated-server creates a private Next server from the production build and synthetic fixtures, enabling real appearance saves.
+  [--isolated-server] [--only groups] [--timeout-ms 12000] [--out node_modules/.perf/results.jsonl]
+Default groups: ${GROUPS.join(',')}
+Opt-in audit groups (--only): ${AUDIT_GROUPS.join(',')}
+Use a read-only loopback server with only the synthetic chat_long, chat_short and chat_mid fixtures. No existing Electron/server is reused or stopped.
+--isolated-server creates a private Next server from the production build and synthetic fixtures, enabling real appearance saves only in the theme groups.
 Requests 948x1033 content DIPs; records the actual size. Entry only edits a scratch draft; paste uses no system clipboard.
 Output: JSONL on stdout (or a new file under node_modules/.perf); exit 1 if any sample fails.`;
 
@@ -33,7 +36,7 @@ function options() {
 	if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
 		url.username || url.password || url.search || url.hash || url.pathname !== '/') throw Error('Expected a bare loopback HTTP(S) origin.');
 	const groups = [...new Set(v.only?.split(',').map(g => g.trim()) ?? GROUPS)];
-	if (groups.some(g => !GROUPS.includes(g))) throw Error('Unknown group in --only.');
+	if (groups.some(g => !GROUPS.includes(g) && !AUDIT_GROUPS.includes(g))) throw Error('Unknown group in --only.');
 	const integer = (raw, fallback, min, max) => {
 		const n = Number(raw ?? fallback);
 		if (!Number.isSafeInteger(n) || n < min || n > max) throw Error(`Expected an integer in ${min}..${max}.`);

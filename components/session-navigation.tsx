@@ -13,7 +13,10 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
 	const isRange = "startContainer" in target;
 	const node = isRange ? target.startContainer : target;
 	const main = context?.scrollRef.current;
-	if (main?.contains(node)) context!.stopScroll();
+	if (main?.contains(node)) {
+		if (main.dataset.orientationRestoring) main.dispatchEvent(new Event("lh:reading-jump"));
+		context!.stopScroll();
+	}
 	for (let element = node.parentElement; element && scope.contains(element); element = element.parentElement) {
 		const view = element.ownerDocument.defaultView;
 		const style = typeof view?.getComputedStyle === "function" ? view.getComputedStyle(element) : null;

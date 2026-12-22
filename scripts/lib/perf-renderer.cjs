@@ -30,6 +30,69 @@ function install(s) {
 		}
 		return null;
 	};
+	function readingViewport(id) {
+		const main = chat();
+		if (location.pathname !== `/chat/${id}` || main?.dataset.chatId !== id || !shown(main, .99) ||
+			q(s.loading) || q(s.cover) || q(s.find) || q(s.settings)) return null;
+		const column = q(s.transcript, main), scroll = column?.parentElement?.parentElement;
+		if (!scroll || !shown(column)) return null;
+		const bounds = rect(scroll), dock = q('.lh-dock-block', main);
+		// The dock overlays the scrollport; rows behind its opaque block
+		// are not part of the readable viewport.
+		const view = { left: Math.max(0, bounds.left), right: Math.min(innerWidth, bounds.right),
+			top: Math.max(0, bounds.top), bottom: Math.min(innerHeight, bounds.bottom, rect(dock)?.top ?? Infinity) };
+		return view.bottom > view.top && view.right > view.left ? { column, scroll, view } : null;
+	}
+	const rowSelector = '[data-transcript-row-id], [data-transcript-gap]';
+	const overlaps = (b, view) => b.width > 0 && b.height > 0 && b.left < view.right && b.right > view.left && b.top < view.bottom && b.bottom > view.top;
+	function readingRows({ column, view }) {
+		const visibleRowIds = [];
+		let visibleGaps = 0;
+		for (const row of column.querySelectorAll(rowSelector)) {
+			const box = rect(row);
+			if (box.top >= view.bottom) break; // transcript order is vertical
+			if (!overlaps(box, view)) continue;
+			if (row.hasAttribute('data-transcript-gap')) visibleGaps++;
+			else if (Array.from(row.querySelectorAll('[data-transcript-entry-text]')).some(entry =>
+				overlaps(rect(entry), view) && shown(entry) && entry.textContent.trim())) visibleRowIds.push(row.dataset.transcriptRowId);
+		}
+		return { visibleRowIds, visibleGaps };
+	}
+	function wheelTarget(id, direction, intoGap) {
+		const reading = readingViewport(id);
+		if (!reading) return null;
+		const { column, scroll, view } = reading, visible = readingRows(reading);
+		if (!visible.visibleRowIds.length || visible.visibleGaps) return null;
+		const top = scroll.scrollTop, height = view.bottom - view.top;
+		const maxTop = scroll.scrollHeight - scroll.clientHeight;
+		let delta = Math.round(height * .75) * direction, targetId = null;
+		if (intoGap) {
+			// Land inside a virtual spacer, not just farther down the same
+			// mounted chapter. Verify the corresponding real row after input.
+			if (!column.hasAttribute('data-full-history')) return null;
+			for (const gap of column.querySelectorAll('[data-transcript-gap]')) {
+				const box = rect(gap);
+				if (box.top < view.bottom || box.height < height / 2) continue;
+				delta = Math.round(box.top - view.top + height / 4);
+				if (top + delta > maxTop) return null;
+				targetId = gap.dataset.transcriptGap;
+				break;
+			}
+			if (!targetId) return null;
+		}
+		if (top + delta < 0 || top + delta > maxTop) return null;
+		// Full-width transcript groups can cover the column's padding.
+		// Accept a descendant only if the wheel reaches the main scrollport.
+		const x = Math.round(rect(column).left + 18);
+		for (let y = Math.ceil(view.top + 8); y < view.bottom - 8; y += 8) {
+			const hit = document.elementFromPoint(x, y);
+			if (!hit || !column.contains(hit)) continue;
+			let node = hit;
+			while (node && node !== column && !/^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) node = node.parentElement;
+			if (node === column) return { point: { x, y }, top, delta, targetId };
+		}
+		return null;
+	}
 	function geometry() {
 		const dpr = devicePixelRatio, b = rect(chat()), chip = q(s.chip), chipBox = rect(chip);
 		const region = panel(), side = rect(region);
@@ -85,6 +148,28 @@ function install(s) {
 			return !!anchor && !!scroll?.contains(anchor) && anchor.classList.contains('lh-source-highlight') &&
 				anchor.textContent.includes(s.marker) && intersects(rect(anchor), rect(scroll));
 		}
+		case 'transcriptReady': {
+			if (!condition({ type: 'chat', id, sidebar: true })) return false;
+			const reading = readingViewport(id);
+			if (!reading) return false;
+			const rows = readingRows(reading);
+			return rows.visibleRowIds.length && !rows.visibleGaps ? rows : false;
+		}
+		case 'transcriptWheel': {
+			if (events.transcriptWheel == null) return false;
+			const reading = readingViewport(id);
+			if (!reading) return false;
+			const top = reading.scroll.scrollTop, travelled = (top - spec.top) * Math.sign(spec.delta);
+			const { visibleRowIds, visibleGaps } = readingRows(reading);
+			// Keep the first transient gap as a milestone too, rather than
+			// hiding it by timing only the painted rows after they arrive.
+			mark('visibleGap', visibleGaps > 0);
+			const moved = travelled >= (spec.targetId ? 1 : Math.abs(spec.delta) * .75);
+			mark('scrolled', moved);
+			const realRows = visibleRowIds.length > 0 && (!spec.targetId || visibleRowIds.includes(spec.targetId));
+			mark('realRowsVisible', moved && realRows);
+			return moved && realRows && !visibleGaps ? { scrollTop: top, travelCssPx: travelled, visibleRowIds, visibleGaps } : false;
+		}
 		case 'indexed': return !!q(`${s.transcript}[data-find-indexed=true]`);
 		case 'findHistory': {
 			const focused = shown(q(s.find)) && document.activeElement === q(s.findInput);
@@ -113,6 +198,22 @@ function install(s) {
 			return shown(dialog, .99) && shown(q('[data-testid="settings-close"]', dialog));
 		}
 		case 'settingsClosed': return !q(s.settings);
+		case 'settingsSection': {
+			const dialog = q(s.settings);
+			const active = shown(dialog, .99) && shown(q(`[data-testid="settings-nav-${spec.section}"][aria-current="true"]`, dialog));
+			mark('sectionSelected', active);
+			return active && !q('[data-testid="settings-error"]', dialog) && shown(q(spec.content, dialog));
+		}
+		case 'fontMenu': {
+			const menu = q(spec.menu);
+			const open = shown(menu) && q(spec.trigger)?.getAttribute('aria-expanded') === 'true';
+			mark('menuVisible', open);
+			if (!open) return false;
+			const options = menu.querySelectorAll('[data-testid="font-list"] [data-idx]').length;
+			return options > 1 && document.activeElement === q('[data-testid="font-search"]', menu) &&
+				hits(`${spec.menu} [data-testid="font-option-default"]`) ? { options } : false;
+		}
+		case 'fontMenuClosed': return !q(spec.menu) && q(spec.trigger)?.getAttribute('aria-expanded') === 'false';
 		case 'appearance': return shown(q('[data-testid="row-theme"]'));
 		case 'theme': return !!q(`${spec.selector}[aria-pressed="true"]`) && document.documentElement.classList.contains(spec.mode) &&
 			getComputedStyle(document.documentElement).getPropertyValue('--background').trim() !== spec.oldBackground;
@@ -127,6 +228,25 @@ function install(s) {
 		}
 		case 'panelClosed': return panelWidth() <= 1 && !q(s.sideInput) && !panel()?.hasAttribute('data-right-panel-motion');
 		case 'sidebar': return shown(q(s.sidebar)) && rect(q(s.sidebar)).width >= 240;
+		case 'sidebarLayout': {
+			if (!condition({ type: 'chat', id })) return false;
+			const sidebar = q('[data-session-sidebar]'), main = rect(chat());
+			const sidebarBox = rect(sidebar), width = rect(sidebar?.firstElementChild)?.width;
+			if (!sidebarBox || !width || sidebar.getAttribute('aria-hidden') !== String(!spec.open) ||
+				Math.abs(main.left - sidebarBox.right) > 1) return false;
+			const button = spec.open ? s.sidebarClose : s.sidebarOpen;
+			const settled = spec.open ? Math.abs(sidebarBox.width - width) <= 1 : sidebarBox.width <= 1;
+			return settled && shown(q(button), .99) && hits(button) ? { sidebarW: sidebarBox.width, mainW: main.width } : false;
+		}
+		case 'knowledgeHome': return location.pathname === '/' && !q(s.knowledge) && !q('[data-testid="graph-loading"]') && !!hits(s.knowledgeOpen);
+		case 'knowledgeRows': {
+			const overlay = q(s.knowledge), input = q(s.knowledgeSearch);
+			if (location.pathname !== '/' || !shown(overlay) || !shown(input) || input.value !== spec.query ||
+				q('[role="alert"]', overlay) || !hits(s.knowledgeSearch)) return false;
+			const rows = overlay.querySelectorAll('[data-testid^="cluster-group-"]');
+			return rows.length === spec.ids.length && spec.ids.every(source => shown(q(`[data-testid="cluster-group-${source}"]`, overlay))) ?
+				{ sourceRows: rows.length } : false;
+		}
 		case 'sidebarSearch': {
 			const input = q(s.sidebarSearch), valueReady = shown(input) && input.value === spec.query;
 			mark('query', valueReady);
@@ -172,6 +292,7 @@ function install(s) {
 		cancelAnimationFrame(run.raf);
 		clearTimeout(run.timer);
 		const stop = now();
+		run.removeWheelListener?.();
 		const timings = [...longTasks, ...tasks?.takeRecords() ?? []]
 			.filter(entry => entry.startTime + entry.duration > run.armed)
 			.map(entry => [entry.startTime, entry.duration]);
@@ -187,6 +308,15 @@ function install(s) {
 		longTasks.length = 0;
 		const run = current = { armed: now(), frames: [], marks: {}, events: {}, observations: [], domBefore: stats() };
 		run.done = new Promise(resolve => { run.resolve = resolve; });
+		if (spec.type === 'transcriptWheel') {
+			const onWheel = event => {
+				if (event.isTrusted && Math.sign(event.deltaY) === Math.sign(spec.delta) && q(s.transcript)?.contains(event.target)) {
+					run.events.transcriptWheel ??= now();
+				}
+			};
+			window.addEventListener('wheel', onWheel, { capture: true, passive: true });
+			run.removeWheelListener = () => window.removeEventListener('wheel', onWheel, true);
+		}
 		return new Promise(resolve => {
 			const frame = ts => {
 				const frameNow = now();
@@ -254,7 +384,7 @@ function install(s) {
 		return true;
 	}
 	window.__lhPerf = {
-		now, hits, geometry, selectText, paste, check: condition, arm, done: () => current.done,
+		now, hits, geometry, selectText, paste, wheelTarget, check: condition, arm, done: () => current.done,
 		stop: () => finish(current, true),
 		previousTheme: () => ({ light: document.documentElement.classList.contains('light'),
 			background: getComputedStyle(document.documentElement).getPropertyValue('--background').trim(),
