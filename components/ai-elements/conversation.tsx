@@ -107,6 +107,7 @@ export const ConversationScrollButton = ({
         size="icon"
         type="button"
         variant="outline"
+        data-scroll-to-latest=""
         aria-label="Scroll to bottom"
         {...props}
       >

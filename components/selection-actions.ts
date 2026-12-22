@@ -32,10 +32,20 @@ export function resolveSelectionActionPosition({
 	selectionRect: RectLike | null;
 	firstLineRect?: RectLike | null;
 	pointer: SelectionActionPoint | null;
-	viewport: { width: number; height: number; offsetTop?: number };
-	placement?: "desktop" | "touch";
+	viewport: { width: number; height: number; offsetTop?: number; offsetLeft?: number };
+	placement?: "desktop" | "touch" | "dock";
 	toolbarSize?: { width: number; height: number };
 }): SelectionActionPoint {
+	if (placement === "dock") {
+		const left = Math.max(bounds.left, viewport.offsetLeft ?? 0);
+		const right = Math.min(bounds.right, (viewport.offsetLeft ?? 0) + viewport.width);
+		const top = Math.max(bounds.top, viewport.offsetTop ?? 0);
+		const bottom = Math.min(bounds.bottom, (viewport.offsetTop ?? 0) + viewport.height);
+		return {
+			x: Math.round(Math.max(left + EDGE, (left + right - (toolbarSize?.width ?? 0)) / 2)),
+			y: Math.round(Math.max(top + EDGE, bottom - EDGE - (toolbarSize?.height ?? 36))),
+		};
+	}
 	if (placement === "touch") {
 		const width = toolbarSize?.width ?? 0;
 		const height = toolbarSize?.height ?? 36;
@@ -267,7 +277,11 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 	element.addEventListener("contextmenu", contextMenu);
 	element.addEventListener("scroll", scroll, true);
 	view.addEventListener("blur", cancel);
-	view.addEventListener("resize", cancel);
+	const resize = () => {
+		if (touchSelection() && pendingOrShown() && !pointerDown) schedule(SCROLL_SETTLE_MS, null);
+		else cancel();
+	};
+	view.addEventListener("resize", resize);
 
 	return {
 		selectionChanged() {
@@ -309,7 +323,7 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 			element.removeEventListener("contextmenu", contextMenu);
 			element.removeEventListener("scroll", scroll, true);
 			view.removeEventListener("blur", cancel);
-			view.removeEventListener("resize", cancel);
+			view.removeEventListener("resize", resize);
 		},
 	};
 }
