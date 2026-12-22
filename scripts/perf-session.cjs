@@ -23,7 +23,8 @@ Use a read-only loopback server with only the synthetic chat_long, chat_short an
 --isolated-server creates a private Next server from the production build and synthetic fixtures, enabling real appearance saves only in the theme groups.
 Notes is isolated-only and permits just the synthetic note read.
 Requests 948x1033 content DIPs; records the actual size. Entry only edits a scratch draft; paste uses no system clipboard.
-Output: JSONL on stdout (or a new file under node_modules/.perf); exit 1 if any sample fails.`;
+Output: JSONL on stdout (or a new file under node_modules/.perf). A failed check or an interaction over 120 ms exits 1.
+Full document loads are reported separately without the interaction time limit.`;
 
 function options() {
 	const { values: v } = parseArgs({ options: {
@@ -112,16 +113,22 @@ async function run() {
 		deadline = setTimeout(() => stop('SIGTERM'), 40000 + opts.repetitions * (120 + 100 * opts.timeout));
 		child.stderr.resume(); // app logs may contain paths or user data; discard
 		const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-		let summary = false;
+		const timings = require('./lib/perf-summary.cjs').createPerfSummary();
+		let summary;
 		for await (const line of lines) {
 			if (!line.startsWith(PREFIX)) continue;
 			const record = JSON.parse(line.slice(PREFIX.length));
-			write(record);
-			if (record.type === 'summary') summary = true;
+			if (record.type === 'summary') {
+				summary = timings.finish(record);
+				write(summary);
+			} else {
+				timings.add(record);
+				write(record);
+			}
 		}
 		const [code, signal] = await closed;
 		if (!summary) write({ type: 'fatal', error: 'Electron stopped before the benchmark summary', code, signal });
-		if (code !== 0 || !summary) process.exitCode = 1;
+		if (code !== 0 || !summary?.passed) process.exitCode = 1;
 	} finally {
 		stop('SIGTERM');
 		if (child?.pid && child.exitCode === null && child.signalCode === null) await once(child, 'close').catch(() => {});
