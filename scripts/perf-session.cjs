@@ -13,7 +13,7 @@ const { parseArgs } = require('node:util');
 const ROOT = path.resolve(__dirname, '..');
 const GROUPS = ['plan', 'plan-short', 'plan-mid', 'search', 'search-now', 'search-warm', 'zoom', 'entry', 'settings', 'settings-after-plan',
 	'themes', 'themes-after-plan', 'panel', 'panel-after-plan', 'sidebar', 'sidebar-search'];
-const AUDIT_GROUPS = ['document-load', 'zoom-short', 'zoom-double', 'scroll-audit', 'sidebar-toggle', 'settings-sections', 'entry-after-plan', 'entry-after-search', 'knowledge-table'];
+const AUDIT_GROUPS = ['themes-after-search', 'panel-after-search', 'document-load', 'zoom-short', 'zoom-double', 'scroll-audit', 'sidebar-toggle', 'settings-sections', 'entry-after-plan', 'entry-after-search', 'knowledge-table'];
 const PREFIX = 'LH_PERF ';
 const USAGE = `Usage: node scripts/perf-session.cjs [--url http://127.0.0.1:3193] [--repetitions 1]
   [--isolated-server] [--only groups] [--timeout-ms 12000] [--out node_modules/.perf/results.jsonl]

@@ -272,13 +272,16 @@ class Driver {
 	async entryAfter(stage) {
 		const context = { stage, chatId: LONG };
 		await this.load(LONG);
-		if (stage === 'after_plan') await this.visitPlan(context);
-		else {
-			must(await this.findOpen(context), 'Find did not open');
-			must(await this.query('entry.setup.find_common', 'поручение', 1112, false, context), 'Find did not reach the first match');
-			must(await this.click('entry.setup.find_close', S.findClose, type('findClosed'), false, context), 'Find not closed');
-		}
+		await this.visitHistory(context);
 		await this.entryDraft(context);
+	}
+	async visitHistory(context) {
+		if (context.stage === 'after_plan') return this.visitPlan(context);
+		if (context.stage !== 'after_search') return;
+		const prefix = `${this.group}.setup`;
+		must(await this.findOpen(context), 'Find did not open');
+		must(await this.query(`${prefix}.find_common`, 'поручение', 1112, false, context), 'Find did not reach the first match');
+		must(await this.click(`${prefix}.find_close`, S.findClose, type('findClosed'), false, context), 'Find not closed');
 	}
 	async entryDraft(context) {
 		const editor = text => type('editor', { text });
@@ -305,10 +308,10 @@ class Driver {
 				{ ...context, input: 'electron-key-events', chars: 1, draftCharsBefore: prefix.length });
 		} finally { await clear(); }
 	}
-	async settings(themes, afterPlan = false) {
+	async settings(themes, stage = 'baseline') {
 		await this.load(LONG);
-		const context = afterPlan ? { stage: 'after_plan' } : undefined;
-		if (afterPlan) await this.visitPlan(context);
+		const context = { stage };
+		await this.visitHistory(context);
 		await this.sidebarReady();
 		if (!await this.click('settings.open', S.settingsOpen, type('settings'), false, context)) return;
 		try {
@@ -420,11 +423,11 @@ class Driver {
 		}
 		must(await this.click(`${prefix}.panel_close`, S.sideX, type('panelClosed'), false, context), 'retained panel not closed');
 	}
-	async panel(afterPlan = false) {
+	async panel(stage = 'baseline') {
 		await this.load(LONG);
-		const context = afterPlan ? { stage: 'after_plan' } : undefined;
+		const context = { stage };
 		await this.closeRetainedPanel(context);
-		if (afterPlan) await this.visitPlan(context);
+		await this.visitHistory(context);
 		if (!await this.panelOpen(context)) return;
 		if (await this.click('panel.hide', S.hide, type('panelHidden'), false, context) &&
 			!await this.click('panel.show', S.show, type('panelOpen'), false, context)) return;
@@ -535,12 +538,7 @@ class Driver {
 			await this.scope('zoom.setup', async () => {
 				this.zoomMenu('Actual Size');
 				await this.load(id);
-				if (stage === 'after_plan') await this.visitPlan(context);
-				else if (stage === 'after_search') {
-					must(await this.findOpen(context), 'Find did not open');
-					must(await this.query('zoom.setup.find_common', 'поручение', 1112, false, context), 'Find did not yield 1112 visible-first matches');
-					must(await this.click('zoom.setup.find_close', S.findClose, type('findClosed'), false, context), 'Find not closed');
-				}
+				await this.visitHistory(context);
 				if (withPanel) must(await this.panelOpen(context), 'side panel not ready');
 				else await this.closeRetainedPanel(context);
 				const base = await this.call('geometry'), referenceWindowDip = this.win.getContentSize();
@@ -600,11 +598,12 @@ function worker(config, root, prefix) {
 				must(app.getPath('userData') === dir('profile-dev') && app.getPath('sessionData') === dir('session'), 'not a scratch Electron profile');
 				const driver = new Driver(win, Menu, config, emit);
 				const scenarios = {
+					'themes-after-search': () => driver.settings(true, 'after_search'), 'panel-after-search': () => driver.panel('after_search'),
 					'document-load': () => driver.documentLoads(), 'zoom-short': () => driver.zoom(SHORT), 'zoom-double': () => driver.zoom(LONG, true),
 					plan: () => driver.plan(), 'plan-short': () => driver.plan(SHORT), 'plan-mid': () => driver.plan(MID),
 					search: () => driver.search(), 'search-now': () => driver.search(false, true), 'search-warm': () => driver.search(true), zoom: () => driver.zoom(), entry: () => driver.entry(),
-					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, true),
-					themes: () => driver.settings(true), 'themes-after-plan': () => driver.settings(true, true), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel(true),
+					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, 'after_plan'),
+					themes: () => driver.settings(true), 'themes-after-plan': () => driver.settings(true, 'after_plan'), panel: () => driver.panel(), 'panel-after-plan': () => driver.panel('after_plan'),
 					sidebar: () => driver.sidebar(), 'sidebar-search': () => driver.sidebarSearch(),
 					'scroll-audit': () => driver.scrollAudit(), 'sidebar-toggle': () => driver.sidebarToggle(),
 					'settings-sections': () => driver.settingsSections(), 'entry-after-plan': () => driver.entryAfter('after_plan'),
