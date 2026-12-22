@@ -173,6 +173,32 @@ describe("observeSelectionActions touch lifecycle", () => {
 			observer.dispose();
 		}
 	});
+	for (const trailing of ["scroll", "contextmenu", "pointercancel", "press"]) {
+		it(`refreshes a changed touch range after a trailing ${trailing}`, (t) => {
+			const { dom, vp, selections, observer, flushFrames } = setupObserver(t);
+			try {
+				const dispatch = (type: string) => vp.querySelector("#txt")!.dispatchEvent(
+					Object.assign(new dom.window.Event(type, { bubbles: true }), { button: 0, pointerType: "touch" }),
+				);
+				const settle = () => { t.mock.timers.tick(300); flushFrames(); };
+				dispatch("pointerdown");
+				observer.selectionChanged();
+				dispatch("pointerup");
+				settle();
+				assert.deepEqual(selections, [null]);
+				dispatch("pointerdown");
+				observer.selectionChanged();
+				dispatch("pointerup");
+				if (trailing === "press") {
+					dispatch("pointerdown");
+					dispatch("pointerup");
+				} else dispatch(trailing);
+				settle();
+				assert.deepEqual(selections, [null, null]);
+			} finally { observer.dispose(); }
+		});
+	}
+
 	it("stays dismissed if cancellation beats a pending scroll restore", (t) => {
 		const { dom, vp, selections, observer, flushFrames } = setupObserver(t);
 		try {

@@ -145,6 +145,7 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		scrollTimer = undefined;
 	};
 	const pendingOrShown = () => shown || timer !== undefined || frame !== undefined || scrollTimer !== undefined;
+	const touchSelection = () => lastTouch || Boolean(view.matchMedia?.("(pointer: coarse)")?.matches);
 	const dismiss = (reason: SelectionDismissReason) => {
 		clearPending();
 		clearScroll();
@@ -164,11 +165,13 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 			return;
 		}
 		clearActionTapGuard();
-		if (pendingOrShown()) dismiss("interaction");
-		pointerDown = true;
-		selectionDirtyDuringPointer = false;
 		lastTouch = event.pointerType === "touch" || event.pointerType === "pen";
 		const target = event.target as Element | null;
+		// Native handles can update the range just before the new press, with
+		// no further selectionchange on release. Re-read it after this gesture.
+		selectionDirtyDuringPointer = lastTouch && pendingOrShown() && element.contains(target);
+		if (pendingOrShown()) dismiss("interaction");
+		pointerDown = true;
 		gesture = !lastTouch && event.button === 0 && !event.defaultPrevented && element.contains(target) && !target?.closest("button, [role=button]");
 	};
 	const finishTouchPointer = (target: EventTarget | null) => {
@@ -195,7 +198,7 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 			gesture = false;
 			return;
 		}
-		const hadSelectionChange = selectionDirtyDuringPointer;
+		const hadSelectionChange = selectionDirtyDuringPointer || (lastTouch && pendingOrShown());
 		pointerDown = false;
 		gesture = false;
 		selectionDirtyDuringPointer = false;
@@ -229,16 +232,26 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 		selectionDirtyDuringPointer = false;
 		if (pendingOrShown()) dismiss("cancel");
 	};
-	const contextMenu = () => dismiss("interaction");
+	const contextMenu = () => {
+		// A native touch menu can follow the last handle movement. It does
+		// not mean the selection is gone; the next capture validates it.
+		if (touchSelection() && pendingOrShown() && !actionTapActive) {
+			schedule(TOUCH_SELECTION_SETTLE_MS, null);
+			return;
+		}
+		dismiss("interaction");
+	};
 	const focusIn = (event: FocusEvent) => {
 		if (actionTapActive) return;
 		if (shown && !onAction(event.target)) dismiss("interaction");
 	};
 	const scroll = () => {
 		if (pointerDown) return; // autoscroll while dragging keeps the gesture
-		const wasShown = shown || scrollTimer !== undefined;
+		// Handle autoscroll can arrive between selectionchange and the first
+		// settled frame. Preserve that pending refresh through the last scroll.
+		const restore = shown || scrollTimer !== undefined || (touchSelection() && pendingOrShown());
 		if (pendingOrShown()) dismiss("cancel");
-		if (!restoreAfterScroll || !wasShown) return;
+		if (!restoreAfterScroll || !restore) return;
 		scrollTimer = view.setTimeout(() => { scrollTimer = undefined; schedule(0, null); }, SCROLL_SETTLE_MS);
 	};
 
@@ -264,8 +277,8 @@ export function observeSelectionActions({ element, getActionElement, restoreAfte
 				if (shown) dismiss("cancel");
 				return;
 			}
-			const isTouch = lastTouch || Boolean(view.matchMedia?.("(pointer: coarse)")?.matches);
-			if (isTouch) {
+			if (touchSelection()) {
+				clearScroll();
 				schedule(TOUCH_SELECTION_SETTLE_MS, null);
 				return;
 			}
