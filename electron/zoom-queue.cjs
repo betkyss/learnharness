@@ -16,11 +16,15 @@ function createZoomQueue(contents, ladder) {
 		const factor = waiting.shift();
 		pending = { factor, id: ++serial };
 		contents.setZoomFactor(factor);
-		contents.send('lh:zoom', factor, pending.id);
-		// No animation frames in a suspended document. Recover on a lost
-		// acknowledgement without allowing an old reply to free another step.
-		const { id } = pending;
-		timer = setTimeout(() => acknowledge(id), 1000);
+		requestFrame(pending);
+	}
+	function requestFrame(step) {
+		if (pending !== step) return;
+		if (contents.isDestroyed()) return reset();
+		// A hidden renderer can suspend rAF. Retry the same frame request;
+		// elapsed time alone must never release the next zoom step.
+		timer = setTimeout(() => requestFrame(step), 1000);
+		contents.send('lh:zoom', step.factor, step.id);
 	}
 	function acknowledge(id) {
 		if (!pending || pending.id !== id) return;

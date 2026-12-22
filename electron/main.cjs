@@ -422,6 +422,7 @@ function createWindow(url, beforeLoad) {
 	win.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
 		if (mainFrame && !inPlace) zoom.reset();
 	});
+	win.webContents.on("render-process-gone", zoom.reset);
 	win.webContents.on("destroyed", zoom.reset);
 	beforeLoad?.(win);
 	void win.loadURL(url);

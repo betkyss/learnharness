@@ -40,3 +40,17 @@ test("zoom reset is ordered, bounded and isolated across documents and windows",
 	assert.deepEqual(b.changes, [.9]);
 	a.queue.reset(); b.queue.reset();
 });
+
+test("a suspended window retries its current frame without skipping a step", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { changes, ids, queue } = fixture();
+	queue.step(1); queue.step(1);
+	t.mock.timers.tick(1000);
+	assert.deepEqual(ids, [1, 1]);
+	assert.deepEqual(changes, [1.1]);
+	queue.acknowledge(1);
+	assert.deepEqual(changes, [1.1, 1.25]);
+	queue.reset();
+	t.mock.timers.tick(2000);
+	assert.deepEqual(ids, [1, 1, 2]);
+});
