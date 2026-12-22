@@ -453,8 +453,9 @@ class Driver {
 		await this.measure('zoom.step.125', type('zoom', { base, factor, withPanel }),
 			start => this.zoomDispatch('Zoom In', start), context);
 	}
-	async zoomBurst(base, withPanel, context) {
-		const ladder = [['Zoom In', 1.1], ['Zoom In', 1.25], ['Zoom Out', 1.1], ['Zoom Out', 1]];
+	async zoomBurst(base, withPanel, context, sequence = 'burst') {
+		const all = [['Zoom In', 1.1], ['Zoom In', 1.25], ['Zoom Out', 1.1], ['Zoom Out', 1]];
+		const ladder = sequence === 'double-in' ? all.slice(0, 2) : sequence === 'double-out' ? all.slice(2) : all;
 		await this.arm(type('zoomBurst', { base, withPanel, factors: ladder.map(([, factor]) => factor) }));
 		const steps = [], applied = [];
 		// Observe the actual native setter, including queued updates. Never
@@ -489,7 +490,7 @@ class Driver {
 			const mainOK = applied.length === ladder.length && applied[i]?.at >= step.start && Math.abs(step.mainFactor - step.factor) < .001;
 			const ok = run.ok && run.visible && mainOK && !!frame;
 			const last = observations.at(-1);
-			this.record(`zoom.burst.${i + 1}`, { ok, ...(!ok ? { error: run.reason ?? (!run.visible ? 'renderer not visible' :
+			this.record(`zoom.${sequence}.${i + 1}`, { ok, ...(!ok ? { error: run.reason ?? (!run.visible ? 'renderer not visible' :
 				!mainOK ? 'main-process zoom factor did not reach expected step' : 'expected zoom geometry and next rAF not seen in step window'),
 				lastObservedState: last?.g ?? null } : {}),
 				factor: step.factor, mainFactor: step.mainFactor, mainStepMs: step.mainStepMs,
@@ -500,12 +501,40 @@ class Driver {
 				...telemetry(run, zero, frame?.frame ?? boundary) }, context);
 		}
 	}
-	async zoom() {
-		for (const stage of ['baseline', 'after_plan', 'after_search']) for (const withPanel of [false, true]) {
-			const context = { stage, withPanel };
+	async documentLoads() {
+		// A fresh document reloads JS and hydrates React. It is not the
+		// in-app sidebar path. Record separately, including navigation time.
+		for (const id of LESSONS) await this.scope(`document.${id}`, async () => {
+			const start = now();
+			await this.win.loadURL(`${this.config.url}/chat/${id}`);
+			const report = await this.evaluate(`(async () => {
+				(${install.toString()})(${JSON.stringify(S)});
+				const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve(performance.now())));
+				const ready = () => !document.hidden && window.__lhPerf.check(${JSON.stringify(type('transcriptReady', { id }))});
+				let at;
+				for (;;) {
+					if (ready()) {
+						if (at != null) break;
+						at = performance.now();
+					} else at = undefined;
+					await frame();
+				}
+				return { at, end: performance.now(), ttfbMs: performance.getEntriesByType('navigation')[0]?.responseStart,
+					fcpMs: performance.getEntriesByName('first-contentful-paint')[0]?.startTime };
+			})()`);
+			const end = now();
+			this.record(`document.${id}`, { ok: true, conditionMs: round(end - start - (report.end - report.at)),
+				nextRafMs: round(end - start), ttfbMs: round(report.ttfbMs), fcpMs: round(report.fcpMs),
+				includesIpcReturn: true, chatId: id });
+		});
+	}
+	async zoom(id = LONG, doubles = false) {
+		const stages = id === SHORT ? ['baseline'] : ['baseline', 'after_plan', 'after_search'];
+		for (const stage of stages) for (const withPanel of [false, true]) {
+			const context = { stage, withPanel, chatId: id };
 			await this.scope('zoom.setup', async () => {
 				this.zoomMenu('Actual Size');
-				await this.load(LONG);
+				await this.load(id);
 				if (stage === 'after_plan') await this.visitPlan(context);
 				else if (stage === 'after_search') {
 					must(await this.findOpen(context), 'Find did not open');
@@ -520,6 +549,13 @@ class Driver {
 					this.zoomMenu('Actual Size');
 					await this.wait('check', [type('zoom', { base, factor: 1, withPanel })], '100% reference geometry not ready');
 				};
+				if (doubles) {
+					await reset();
+					await this.zoomBurst(base, withPanel, zoomContext, 'double-in');
+					await this.wait('check', [type('zoom', { base, factor: 1.25, withPanel })], '125% reference geometry not ready');
+					await this.zoomBurst(base, withPanel, zoomContext, 'double-out');
+					return;
+				}
 				await this.scope('zoom.pair.setup', async () => {
 					await reset();
 					await this.zoomPair(base, withPanel, zoomContext);
@@ -564,6 +600,7 @@ function worker(config, root, prefix) {
 				must(app.getPath('userData') === dir('profile-dev') && app.getPath('sessionData') === dir('session'), 'not a scratch Electron profile');
 				const driver = new Driver(win, Menu, config, emit);
 				const scenarios = {
+					'document-load': () => driver.documentLoads(), 'zoom-short': () => driver.zoom(SHORT), 'zoom-double': () => driver.zoom(LONG, true),
 					plan: () => driver.plan(), 'plan-short': () => driver.plan(SHORT), 'plan-mid': () => driver.plan(MID),
 					search: () => driver.search(), 'search-now': () => driver.search(false, true), 'search-warm': () => driver.search(true), zoom: () => driver.zoom(), entry: () => driver.entry(),
 					settings: () => driver.settings(false), 'settings-after-plan': () => driver.settings(false, true),
