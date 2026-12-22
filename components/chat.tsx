@@ -60,13 +60,13 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext, SavedDispatchReturnsContext, savedDispatchReturns } from "@/components/jobs-context";
 import { DockInputSettings } from "./dock-input-controls";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { cacheChatTail, getCachedChatTail, type CachedChatTail } from "@/components/client-swr";
+import { canSpeculativelyPrefetch, cacheChatTail, getCachedChatTail, type CachedChatTail } from "@/components/client-swr";
 import {
 	isProviderKeyRefusal,
 	firstSourceTextParts,
 	firstTeachingStepByNode,
 	cliContextWindowOf,
-	messageAnchorId,
+	messageAnchorId, messageIdFromHash,
 	sideEntryPoints,
 	sideSegmentId,
 	sourceTextJumpId,
@@ -97,7 +97,9 @@ import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal, type Pl
 import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
+import { useLessonFind } from "./use-lesson-find";
 import { SessionFind } from "@/components/session-find";
+import { useTranscriptWindow } from "./transcript-window";
 import { SessionMessageNavigation } from "@/components/session-navigation";
 import { SelectionToolbar } from "@/components/selection-toolbar";
 import { selectionActionsFor } from "@/components/selection-action-registry";
@@ -183,6 +185,17 @@ const GRADIENT_H = 24;
 const COLLAPSE_DIST = 96;
 const EXPAND_DIST = 16;
 const INITIAL_VISIBLE_MESSAGES = CLIENT_DEFAULT_TAIL_GROUPS;
+
+// Several teaching steps may share a single projected turn. Bound initial
+// paint by prose volume too, keeping the latest learner/assistant pair.
+function openingCount(messages: readonly LhViewMessage[]) {
+	let chars = 0;
+	for (let n = 1; n <= Math.min(INITIAL_VISIBLE_MESSAGES, messages.length); n++) {
+		for (const part of messages[messages.length - n]!.parts) if (part.type === "text") chars += part.text?.length ?? 0;
+		if (n >= 2 && chars >= 4200) return n;
+	}
+	return INITIAL_VISIBLE_MESSAGES;
+}
 const LOAD_OLDER_STEP = 40;
 
 /** Pure scroll-anchor math for "Show earlier messages": keeps the saved anchor
@@ -297,7 +310,7 @@ export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
 /** Cached and live tails share the same flow, jump anchors and rail geometry.
  * Only live rows have a page target or can dispatch actions. */
 function TranscriptRows({
-	chatId, canonicalMessages, nativeMessages, messages, rows, visibleStart, phases, sessionStartPhase,
+	chatId, canonicalMessages, nativeMessages, messages, rows, visibleStart, gap, phases, sessionStartPhase,
 	busy, compacting, streaming, activeMarkdownPartId, pendingPluginId, hasPending, openPlan, onRetryMalformed,
 	sideEntries, mobileDockSource, renderSideAction, toggleSide, surfaceTarget, restoredDemos, reportDemoOpen,
 	transcriptPluginActions, tail = [],
@@ -308,6 +321,7 @@ function TranscriptRows({
 	messages: readonly LhViewMessage[];
 	rows: ReturnType<typeof useDemoTranscriptRows>["rows"];
 	visibleStart: number;
+	gap?: (index: number) => number | null;
 	phases: readonly Phase3[];
 	sessionStartPhase?: Phase3;
 	busy: boolean;
@@ -547,7 +561,7 @@ function TranscriptRows({
 		const learnerImages = m.parts.filter(part => part.type === "image");
 		const learner = single("learner", <div data-testid="user-message" data-learner-passage="" data-transcript-row="" data-older-transcript-row={older}
 			className="w-full border-l-[calc(3ch-14px)] border-muted-foreground/30 bg-card py-1 pl-[14px] pr-4 font-ui text-xs">
-			<div className="font-medium uppercase tracking-wide text-muted-foreground">You</div>
+			<div data-session-find-exclude="" className="font-medium uppercase tracking-wide text-muted-foreground">You</div>
 			<div className="lh-prose whitespace-pre-wrap text-foreground" data-transcript-entry-text="">
 				<PathText text={learnerText} />
 			</div>
@@ -560,6 +574,10 @@ function TranscriptRows({
 	// Preserve native indices for phases, demos and plugin identities. Replay
 	// anchors have no current index, but must keep their iframe mounted.
 	const groups = rows.filter(({ index }) => index === undefined || index >= visibleStart).map(({ message, index }) => {
+		const height = index === undefined ? null : gap?.(index);
+		if (height != null && !isSubagentSteer(message)) return {
+			key: `gap:${message.id}`, entries: [], wrap: () => <div data-transcript-gap={message.id} aria-hidden="true" style={{ height, flex: "none" }} />,
+		};
 		const group = renderTranscriptMessage(message, index);
 		if (message.role !== "user") return group;
 		return { ...group, wrap: (nodes: ReactNode) => <div data-transcript-row-id={message.id} className="lh-transcript-flow flex flex-col">{nodes}</div> };
@@ -572,7 +590,7 @@ export function CachedTranscript({ snapshot }: { snapshot: CachedChatTail }) {
 	const messages = useMemo(() => projectView(snapshot.messages), [snapshot.messages]);
 	const phases = useMemo(() => phaseTimeline(messages, snapshot.initialPhase), [messages, snapshot.initialPhase]);
 	const sideEntries = useMemo(() => sideEntryPoints(snapshot.messages, messages), [snapshot.messages, messages]);
-	const start = Math.max(0, messages.length - INITIAL_VISIBLE_MESSAGES);
+	const start = Math.max(0, messages.length - openingCount(messages));
 	return (
 		<SessionImageChatId.Provider value={snapshot.id}>
 		<div inert className="lh-chat-session-layout flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
@@ -618,6 +636,7 @@ export function Chat({
 	initialPhase = "probe",
 	initialPlanTree = null,
 	initialPlanStatuses = null,
+	initialPlanSteps = null,
 	initialPricing,
 	initialJobs,
 	initialError,
@@ -642,6 +661,7 @@ export function Chat({
 	initialPlanTree?: PlanTree | null;
 	/** Server-derived plan statuses across full history when SSR shipped a tail slice. */
 	initialPlanStatuses?: SerializedPlanStatuses | null;
+	initialPlanSteps?: [string, string][] | null;
 	/** Server-computed session pricing summary so SSR avoids an eager `?view=stats` fetch on mount. */
 	initialPricing?: SessionPricing;
 	/** Dispatch status from disk for the first paint, before the live feed. */
@@ -673,6 +693,7 @@ export function Chat({
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const [sessionStartPhase, setSessionStartPhase] = useState<Phase3>(initialPhase);
 	const [serverPlanTree, setServerPlanTree] = useState<PlanTree | null>(initialPlanTree);
+	const [serverPlanSteps, setServerPlanSteps] = useState(initialPlanSteps);
 	const [serverPlanStatuses, setServerPlanStatuses] = useState<SerializedPlanStatuses | null>(initialPlanStatuses);
 
 	const {
@@ -783,7 +804,15 @@ export function Chat({
 	};
 	const textTarget = (): Extract<PluginSubmissionTarget, { type: "text" }> | undefined => surfaceTarget ? { type: "text", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"] } : undefined;
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
-	const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_MESSAGES);
+	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
+	const [opening] = useState(() => openingCount(messages));
+	const [visibleCount, setVisibleCount] = useState(opening);
+	const [finding, setFinding] = useState(false);
+	const { index: findIndex, preparing } = useLessonFind(messages,
+		messages.length > 18 && !hasEarlierMessages && !loadingEarlier && status === "ready" && typeof Worker !== "undefined",
+		loadingEarlier && visibleCount === Infinity && typeof Worker !== "undefined");
+	const history = useTranscriptWindow(messages, transcriptElement, (!finding || !!findIndex || preparing) && visibleCount === Infinity && !hasEarlierMessages);
+	const seek = history.seek;
 	const hasEarlierMessagesRef = useRef(hasEarlierMessages);
 	hasEarlierMessagesRef.current = hasEarlierMessages;
 	const [fullHistoryPending, setFullHistoryPending] = useState(false);
@@ -801,13 +830,19 @@ export function Chat({
 	} | null>(null);
 	useIsoLayoutEffect(() => {
 		const hasHash = typeof window !== "undefined" && Boolean(window.location.hash);
-		if (hasHash) showAllMessages();
-		else setVisibleCount(INITIAL_VISIBLE_MESSAGES);
+		if (hasHash) {
+			seek(messageIdFromHash(window.location.hash) ?? "");
+			showAllMessages();
+		}
+		else setVisibleCount(opening);
 		pendingScrollRestoreRef.current = null;
-	}, [chatId, showAllMessages]);
+	}, [chatId, showAllMessages, seek, opening]);
 	useEffect(() => {
 		const onLocationChange = () => {
-			if (window.location.hash) showAllMessages();
+			if (window.location.hash) {
+				seek(messageIdFromHash(window.location.hash) ?? "");
+				showAllMessages();
+			}
 		};
 		window.addEventListener("hashchange", onLocationChange);
 		window.addEventListener("popstate", onLocationChange);
@@ -815,8 +850,10 @@ export function Chat({
 			window.removeEventListener("hashchange", onLocationChange);
 			window.removeEventListener("popstate", onLocationChange);
 		};
-	}, [showAllMessages]);
-	const visibleStart = Math.max(0, messages.length - visibleCount);
+	}, [showAllMessages, seek]);
+	// Do not mount the entire tail just to discard it on full-history arrival.
+	const awaitingHistory = hasEarlierMessages && visibleCount === Infinity && (fullHistoryPending || loadingEarlier);
+	const visibleStart = Math.max(0, messages.length - (awaitingHistory ? opening : visibleCount));
 	const firstVisibleRowId = messages[visibleStart]?.id ?? null;
 	const visibleStartRef = useRef(visibleStart);
 	visibleStartRef.current = visibleStart;
@@ -1703,7 +1740,6 @@ export function Chat({
 	// CITE (2026-10-31): selected tutor text → a citation chip in the
 	// composer, then its comment popover. The transcript's scroll element
 	// arrives late (StickToBottom attaches it), so it is reported up.
-	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
 	// Gate first paint of populated chats until the scroller attaches, dock
 	// height measures, and scrollTop snaps to the bottom so opening a session
 	// never flashes scrollTop=0 or a premature scroll-down button.
@@ -2023,7 +2059,8 @@ export function Chat({
 					navigate: (href) => router.push(href),
 				});
 			};
-			if (citation.chatId === chatId && (visibleStartRef.current > 0 || hasEarlierMessagesRef.current)) {
+			if (citation.chatId === chatId && (visibleStartRef.current > 0 || hasEarlierMessagesRef.current || !document.getElementById(messageAnchorId(citation.messageId)))) {
+				seek(citation.messageId);
 				setVisibleCount(Infinity);
 				if (hasEarlierMessagesRef.current) {
 					void loadAllMessages().then(() => requestAnimationFrame(run));
@@ -2034,7 +2071,7 @@ export function Chat({
 			}
 			run();
 		},
-	}), [chatId, router, loadAllMessages]);
+	}), [chatId, router, loadAllMessages, seek]);
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -2141,6 +2178,7 @@ export function Chat({
 		if (record.initialPhase !== undefined) setSessionStartPhase(record.initialPhase);
 		else if (record.truncated === false) setSessionStartPhase("probe");
 		if (record.tree !== undefined) setServerPlanTree(record.tree ?? null);
+		if (record.planSteps !== undefined) setServerPlanSteps(record.planSteps);
 		if (record.planStatuses !== undefined) setServerPlanStatuses(record.planStatuses ?? null);
 		else if (record.truncated === false) setServerPlanStatuses(null);
 	}, []);
@@ -2222,9 +2260,11 @@ export function Chat({
 	const planTree = useMemo(() => latestTree(messages) ?? serverPlanTree, [messages, serverPlanTree]);
 	const hasPlan = useMemo(() => Boolean(planTree && planTree.nodes.length > 0) || planExists(messages), [messages, planTree]);
 	const { isOpen: planOpen, open: openPlan, close: closePlan } = useSessionPlanOpening(surfaceTarget, hasPlan);
-	// A tail can contain a later check for the same node. Expand both
-	// the rendered window and the canonical record before offering links.
-	useEffect(() => { if (planOpen) showAllMessages(); }, [planOpen, showAllMessages]);
+	// Resolve links without mounting the lesson behind the cover. Older servers
+	// may not supply the index; fetch that record without expanding the DOM.
+	useEffect(() => {
+		if (planOpen && hasEarlierMessages && !serverPlanSteps) setFullHistoryPending(true);
+	}, [planOpen, hasEarlierMessages, serverPlanSteps]);
 	useEffect(() => {
 		// Never interrupt a manual prepend, reattach or live turn. Consume
 		// the request once; reopening after a failed GET explicitly retries.
@@ -2232,23 +2272,51 @@ export function Chat({
 		setFullHistoryPending(false);
 		if (hasEarlierMessages) void loadAllMessages();
 	}, [fullHistoryPending, hasEarlierMessages, busy, loadingEarlier, loadAllMessages]);
+	// Prepare only the current, idle Electron lesson. Never persist search
+	// text in SWR, browser storage or a separate on-disk lesson file.
+	const warmed = useRef(false);
+	const idleLesson = chatReady && !busy && !loadingEarlier && !compacting && !finding && !mobileViewport &&
+		typeof window !== "undefined" && typeof window.requestIdleCallback === "function" && document.documentElement.classList.contains("lh-electron") &&
+		canSpeculativelyPrefetch() && totalMessageCount <= 2500;
+	useEffect(() => {
+		if (!idleLesson || totalMessageCount < 60 || !hasEarlierMessages || warmed.current || fullHistoryPending || visibleCount !== opening) return;
+		const task = window.setTimeout(() => {
+			if (document.hidden || !transcriptElement || !isPinnedToBottom(transcriptElement)) return;
+			warmed.current = true;
+			// Preserve the exact initial tail after the full snapshot arrives.
+			setVisibleCount(Math.min(messages.length, opening));
+			void loadAllMessages();
+		}, 0);
+		return () => window.clearTimeout(task);
+	}, [idleLesson, opening, totalMessageCount, hasEarlierMessages, fullHistoryPending, visibleCount, transcriptElement, messages.length, loadAllMessages]);
 	const historyVisible = !hasEarlierMessages && visibleStart === 0;
-	const planTeachingSteps = useMemo(() => planOpen && historyVisible ? firstTeachingStepByNode(messages) : null, [planOpen, historyVisible, messages]);
+	const planTeachingSteps = useMemo(() => {
+		if (!planOpen || (hasEarlierMessages && !serverPlanSteps)) return null;
+		const steps = firstTeachingStepByNode(messages);
+		// A repeated check in the tail must not shadow the first explanation.
+		if (hasEarlierMessages && serverPlanSteps) for (const [id, target] of serverPlanSteps) steps.set(id, target);
+		return steps;
+	}, [planOpen, hasEarlierMessages, serverPlanSteps, messages]);
 	const planNodeLink = (nodeId: string) => {
 		const step = planTeachingSteps?.get(nodeId);
 		if (step) return { href: `#${encodeURIComponent(messageAnchorId(step))}`, label: "Go to teaching step" };
 	};
 	const followPlanNode = (href: string) => {
 		closePlan();
-		// Release bottom-follow before the browser scrolls the fragment, and let
-		// the cover restore focus before positioning the transcript.
+		stopInitialScrollSettle();
+		seek(messageIdFromHash(href) ?? "");
+		// Start the record request in the click, not after the close frame.
+		if (hasEarlierMessages && !busy && !loadingEarlier) {
+			setVisibleCount(Infinity);
+			void loadAllMessages();
+		} else showAllMessages();
+		// Release bottom-follow before the fragment change. Navigation resolves
+		// the target on mount if this click must also reveal a virtual row.
 		const scroller = scrollContextRef.current;
 		scroller?.stopScroll();
-		requestAnimationFrame(() => {
-			if (!scroller?.scrollRef.current?.isConnected) return;
-			if (window.location.hash === href) window.dispatchEvent(new HashChangeEvent("hashchange"));
-			else window.location.hash = href;
-		});
+		if (!scroller?.scrollRef.current?.isConnected) return;
+		if (window.location.hash === href) window.dispatchEvent(new HashChangeEvent("hashchange"));
+		else window.location.hash = href;
 	};
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.
@@ -2905,7 +2973,11 @@ export function Chat({
 							captureContext={captureActionContext} refreshRef={refreshPluginActions} />} />
 				</TopBar>
 
-				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={showAllMessages} />
+				<SessionFind pending={preparing || (hasEarlierMessages && (loadingEarlier || fullHistoryPending))} history={findIndex} seek={seek} scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={() => {
+					stopInitialScrollSettle();
+					setFinding(true);
+					showAllMessages();
+				}} onClose={() => { history.savePosition(); setFinding(false); }} />
 				<div
 					ref={sessionFindScopeRef}
 					data-page-main-body=""
@@ -2925,14 +2997,15 @@ export function Chat({
 				>
 					{/* Mount the hash watcher with the anchors, including when a
 					    same-session hash change triggered an asynchronous prepend. */}
-					{historyVisible && <SessionMessageNavigation />}
+					{historyVisible && <SessionMessageNavigation virtual={visibleCount === Infinity && messages.length > 18} />}
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<OrientationScrollStabilizer
+						initialPin={settlingInitialScroll && visibleCount !== Infinity}
 						isSuspended={() => pendingScrollRestoreRef.current !== null}
 						onRestoringChange={setOrientationResizing}
 					/>
 					<ConversationContent className="min-h-full gap-0 p-0" style={dockExitFloor ? { minHeight: `max(100%, ${dockExitFloor}px)` } : undefined}>
-						<div ref={transcriptColumnRef} data-session-find-root="" data-full-history={visibleCount === Infinity || undefined} className={`${COLUMN} lh-transcript-flow flex ${dockExitFloor ? "flex-none" : "flex-1"} flex-col pt-4`}>
+						<div ref={transcriptColumnRef} data-session-find-root="" data-find-indexed={findIndex ? "true" : undefined} data-full-history={visibleCount === Infinity || undefined} className={`${COLUMN} lh-transcript-flow flex ${dockExitFloor ? "flex-none" : "flex-1"} flex-col pt-4`}>
 							{showEarlierControl && (
 								<div className="flex justify-center py-1">
 									<button
@@ -2948,7 +3021,7 @@ export function Chat({
 							)}
 
 							<TranscriptRows chatId={chatId} canonicalMessages={canonicalMessages} nativeMessages={nativeMessages}
-								messages={messages} rows={transcriptRows} visibleStart={visibleStart} phases={phases} sessionStartPhase={sessionStartPhase}
+								messages={messages} rows={transcriptRows} gap={history.gap} visibleStart={visibleStart} phases={phases} sessionStartPhase={sessionStartPhase}
 								busy={busy} compacting={compacting} streaming={status === "streaming"} activeMarkdownPartId={activeMarkdownPartId}
 								pendingPluginId={pendingPlugin?.questionId} hasPending={!!pending} openPlan={openPlan} onRetryMalformed={handleRetryMalformed}
 								sideEntries={sideEntries} mobileDockSource={mobileViewport ? dockSideSource : undefined}
@@ -3316,15 +3389,17 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 
 /** Preserves reading position across portrait ↔ landscape / width changes inside Conversation. */
 function OrientationScrollStabilizer({
+	initialPin,
 	isSuspended,
 	onRestoringChange,
 }: {
+	initialPin: boolean;
 	isSuspended: () => boolean;
 	onRestoringChange: (restoring: boolean) => void;
 }) {
 	const { scrollRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottomContext();
-	const atBottomRef = useRef(isAtBottom);
-	atBottomRef.current = isAtBottom;
+	const openingAtBottom = useRef(false);
+	openingAtBottom.current = initialPin && isAtBottom;
 	const suspendedRef = useRef(isSuspended);
 	suspendedRef.current = isSuspended;
 	const restoringRef = useRef(onRestoringChange);
@@ -3336,7 +3411,9 @@ function OrientationScrollStabilizer({
 			guard = attachOrientationScrollGuard(el, {
 				itemSelector: "[data-transcript-row-id]",
 				itemIdAttr: "data-transcript-row-id",
-				isAtBottom: () => atBottomRef.current || el.scrollHeight - el.clientHeight - el.scrollTop <= 24,
+				// React's sticky flag can still describe the tail on the first
+				// scroll event after a virtual jump. Capture the actual viewport.
+				isAtBottom: () => openingAtBottom.current || isPinnedToBottom(el),
 				stopScroll,
 				scrollToBottomInstant: () => {
 					void scrollToBottom({ animation: "instant" });

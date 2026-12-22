@@ -4,8 +4,25 @@ import { Settings } from "typebox/system";
 // Only copies created here carry this proof. An arbitrary plugin object, even
 // a frozen one, is not evidence of ownership or stable reads (e.g. proxies).
 const immutable = new WeakSet<object>();
+export function isOwnedImmutable(value: object): boolean { return immutable.has(value); }
 const container = (value: object) => Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null;
 const immutableValue = (value: unknown): boolean => value === null || (typeof value === "object" ? immutable.has(value) : typeof value !== "function");
+
+/** Fresh JSON has no accessors, symbols, aliases, cycles or external owners.
+ * Adopt only its messages; the rest of the response remains caller-owned.
+ * Accept text rather than an arbitrary object to keep the ownership proof. */
+export function parseSessionRecordJSON(text: string): unknown {
+	const record = JSON.parse(text);
+	if (!Array.isArray(record?.messages)) return record;
+	const work: object[] = [record.messages];
+	for (let i = 0; i < work.length; i++) {
+		const node = work[i]!;
+		for (const value of Object.values(node)) if (value !== null && typeof value === "object") work.push(value);
+		Object.freeze(node);
+		immutable.add(node);
+	}
+	return record;
+}
 
 /** Detach host history at ingress, preserving undefined, sparse/malformed data
  * and TypeBox metadata for the existing parsers to judge. Never invoke getters

@@ -35,6 +35,9 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
 			if (shift) options.left = element.scrollLeft + shift;
 		}
 		if (options.top !== undefined || options.left !== undefined) element.scrollTo(options);
+		// Save the destination even if a fragment already set the scroll
+		// position and the browser will not deliver another scroll event.
+		if (element === main && view) element.dispatchEvent(new view.Event("lh:reading-jump"));
 	}
 }
 
@@ -46,7 +49,7 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
  * frame-chained rAF proved cancellable mid-flight in dev (the owner's
  * every-link-lands-at-bottom report, 2026-10-13) — a synchronous tick that
  * retries until both elements exist has no cancellation window. */
-export function SessionMessageNavigation() {
+export function SessionMessageNavigation({ virtual = false }: { virtual?: boolean } = {}) {
 	const context = useStickToBottomContext();
 	// ABSORB IDENTITY CHURN (the 2026-10-13 heisenbug): use-stick-to-bottom
 	// re-creates stopScroll (and thus this context) while its initial scroll
@@ -91,6 +94,7 @@ export function SessionMessageNavigation() {
 	// anchor (a deleted message) — the session simply opens where it opens.
 	useEffect(() => {
 		if (!window.location.hash) return;
+		jump();
 		let ticks = 0;
 		const id = window.setInterval(() => {
 			// Keep watching PAST the first success: hydration / record adoption
@@ -100,26 +104,34 @@ export function SessionMessageNavigation() {
 			// lastJump guard. ~20s watchdog covers a cold compile (observed
 			// 6.8s SSR flush) or slow first load; a deleted-message anchor
 			// gives up and the session opens as-is.
-			if (++ticks > 300) window.clearInterval(id);
+			if (++ticks > 300 || (virtual && lastJump.current)) window.clearInterval(id);
 			else jump();
 		}, 64);
 		return () => window.clearInterval(id);
-	}, [jump]);
+	}, [jump, virtual]);
 
 	useEffect(() => {
+		let frame: number | undefined;
+		let attempts = 0;
+		const retry = () => {
+			if (!jump() && ++attempts < 12) frame = requestAnimationFrame(retry);
+		};
 		const onHash = () => {
+			if (frame !== undefined) cancelAnimationFrame(frame);
 			lastJump.current = null;
 			clearFlash();
-			jump();
+			attempts = 0;
+			if (!jump() && virtual) frame = requestAnimationFrame(retry);
 		};
 		window.addEventListener("hashchange", onHash);
 		window.addEventListener("popstate", onHash);
 		// Cleanup removes LISTENERS ONLY: never clearFlash/lastJump here — a
 	// dep-churned re-run must not strip a live flash (see the note above).
 		return () => {
+			if (frame !== undefined) cancelAnimationFrame(frame);
 			window.removeEventListener("hashchange", onHash);
 			window.removeEventListener("popstate", onHash);
 		};
-	}, [jump, clearFlash]);
+	}, [jump, clearFlash, virtual]);
 	return null;
 }

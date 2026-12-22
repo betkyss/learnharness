@@ -53,7 +53,7 @@ import {
 	type SessionPricing,
 } from "../src/core";
 
-import { copyImmutableData, pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/index.ts";
+import { copyImmutableData, parseSessionRecordJSON, pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/index.ts";
 import { pluginQuestionOccurrenceKey, samePluginQuestionOccurrence, type PluginQuestionAnswerState, type PluginQuestionSnapshot, type PluginQuestionOccurrence } from "../src/core/index.ts";
 
 import type { PluginProblemSnapshot, PluginProblemSubmissionState } from "../src/core/index.ts";
@@ -73,6 +73,7 @@ export interface SessionRecordSnapshot {
 	truncated?: boolean;
 	initialPhase?: Phase3;
 	tree?: PlanTree;
+	planSteps?: [string, string][] | null;
 	planStatuses?: SerializedPlanStatuses | null;
 	turnError?: string;
 	pluginQuestionAvailability?: PluginQuestionAvailability;
@@ -706,7 +707,7 @@ export class SessionModel {
 		let text: string;
 		try { text = await response.text(); }
 		catch (error) { if (options.recoveringDrop && !options.signal?.aborted) throw new StreamReadError(error); throw error; }
-		let record = JSON.parse(text) as SessionRecordSnapshot;
+		let record = parseSessionRecordJSON(text) as SessionRecordSnapshot;
 		if (!Array.isArray(record.messages)) throw new Error("Could not sync the saved session.");
 		if (epoch !== this.canonicalEpoch || ticket < this.canonicalAcknowledged || options.signal?.aborted || options.isCurrent?.() === false) return undefined;
 		// Returning undefined also prevents callers from certifying a deferred

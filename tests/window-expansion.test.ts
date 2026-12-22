@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { it } from "node:test";
-import { panelChromeMinimum, panelExpansionTarget, panelMinimumFrame } from "../components/right-panel-state";
+import { panelChromeMinimum, panelExpansionTarget, panelMinimumFrame, sideChatWidth } from "../components/right-panel-state";
 const require = createRequire(import.meta.url);
 const { expansionWidth, expandAppWindow } = require("../electron/window-expansion.cjs");
 
@@ -73,4 +73,16 @@ it("rejects invalid renderer width arguments and invalid geometry", () => {
 	for (const value of [null, "565", {}, [], NaN, Infinity, -1, 0]) assert.equal(expansionWidth(640, value, 2, 1440, 928), 640);
 	assert.equal(expansionWidth(640, 565, NaN, 1440, 928), 640);
 	assert.equal(expansionWidth(640, 565, 2, NaN, 928), 640);
+});
+
+
+it("Side Chat keeps both columns at desktop zoom, restoring the requested width on return", () => {
+	for (const frame of [320, 379, 474, 512, 542, 640, 692, 758, 862]) {
+		const width = sideChatWidth(352, frame, panelChromeMinimum(0, 16));
+		assert.ok(frame - width >= Math.min(320, frame / 2));
+		assert.ok(width >= Math.min(240, frame * 240 / 560));
+	}
+	assert.equal(sideChatWidth(352, 758, 224), 352);
+	assert.equal(sideChatWidth(480, 758, 224), 438);
+	assert.equal(sideChatWidth(480, 862, 224), 480);
 });

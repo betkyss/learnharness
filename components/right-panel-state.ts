@@ -93,9 +93,9 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 		if (motionTimer !== undefined) clearTimeout(motionTimer);
 		region.setAttribute("data-right-panel-motion", "");
 		revealButton?.setAttribute("data-right-panel-motion", "");
-		// CSS uses the sidebar's 200ms transition. A bounded fallback also
+		// CSS uses the sidebar's 24ms transition. A bounded fallback also
 		// settles reduced-motion or a detached/nonpainted view.
-		motionTimer = setTimeout(finishMotion, 220);
+		motionTimer = setTimeout(finishMotion, 50);
 	};
 	const syncReveal = () => {
 		if (!revealButton) return;
@@ -658,6 +658,15 @@ export function fitRightPanelTabs(ids: readonly string[], active: string | null,
 	// further rather than clipping the More trigger off the end of the strip.
 	const budget = Math.max(0, available - (hidden.length ? more + gap : 0));
 	return { visible, hidden, activeMin: Math.min(activeMin, budget), inactiveMin: Math.min(inactiveMin, budget) };
+}
+
+/** Side Chat shares the existing desktop window even at high zoom. A
+ * transient clamp must never overwrite the requested width. At widths below
+ * both normal minima, share space proportionally rather than losing a pane. */
+export function sideChatWidth(desired: number, total: number, chromeMinimum: number) {
+	const available = Math.max(0, total);
+	const chrome = Math.min(chromeMinimum, available * 0.5);
+	return panelWidth(desired, available, chrome);
 }
 
 export function panelMinimumFrame(chromeMinimum: number): number {

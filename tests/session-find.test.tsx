@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { findSessionTextMatches, stepSessionMatch } from "../src/core/session-find.ts";
-import { sessionFindRanges, sessionRangeIdentity, sameSessionRange } from "../components/session-find-dom.ts";
+import { captureSearchText, indexSessionDisplay, sessionFindRanges, sessionRangeIdentity, sameSessionRange } from "../components/session-find-dom.ts";
 import { clearSessionFindHighlights, injectFindStyles, sessionFindHasForegroundLayer } from "../components/session-find.tsx";
 
 const dom = parseHTML("<html><head><style></style></head><body></body></html>");
@@ -180,5 +180,36 @@ describe("clearSessionFindHighlights — browser-API shaped, linkedom-safe", () 
 		clearSessionFindHighlights();
 		assert.equal((CSS as { highlights?: Map<string, unknown> }).highlights!.size, 0);
 		assert.ok(range!, "a range existed and the DOM beneath it is untouched");
+	});
+});
+
+
+describe("memory-only transcript search", () => {
+	it("retains displayed runs without live DOM references or hidden text", () => {
+		const row = dom.document.createElement("div");
+		row.innerHTML = `A  <b>  phrase</b><span hidden>secret</span><span data-session-find-exclude>menu</span><br>猫 😃`;
+		const runs = captureSearchText(row);
+		row.replaceChildren();
+		assert.deepEqual(runs, ["A phrase", "猫 😃"]);
+	});
+	it("never counts mounted tool traces, option letters or interface labels as lesson content", () => {
+		const row = dom.document.createElement("div");
+		row.innerHTML = `<details data-testid="tool-call-card"><summary>task.ts</summary></details>
+			<span data-option-letter="A">A</span><span data-testid="answered-confidence">75%</span>
+			<div data-testid="tucked-explanation"><button>Why</button><p>Useful answer</p></div>`;
+		assert.deepEqual(captureSearchText(row), ["Useful answer"]);
+	});
+	it("orders offscreen matches between live hits, replacing ids with real ranges after a seek", () => {
+		const scope = dom.document.createElement("div");
+		scope.setAttribute("data-session-find-root", "");
+		scope.innerHTML = `One<div data-transcript-gap="past"></div>one`;
+		const saved = new Map([["past", ["ONE", "One"]]]);
+		const search = indexSessionDisplay(scope, saved);
+		assert.deepEqual(search("one").map(hit => hit.toString()), ["One", "past", "past", "one"]);
+		assert.equal(search("oneone").length, 0);
+		scope.innerHTML = `One<br>ONE<br>One<br>one`;
+		const next = indexSessionDisplay(scope, saved)("one");
+		assert.equal(next.length, 4);
+		assert.ok(next.every(hit => typeof hit !== "string"));
 	});
 });

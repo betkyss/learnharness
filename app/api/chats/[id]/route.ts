@@ -1,5 +1,5 @@
 import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver, projectNativePoseMessages, sideChats } from "@/src/server";
-import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, derivePlanStatusesLh, pendingPluginQuestionOf, activeProblemOf, sanitizeMessagesForClient, serializePlanStatuses, sessionCacheHitRate, sliceChatTailForClient } from "@/src/core";
+import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, derivePlanStatusesLh, firstTeachingStepByNode, projectView, pendingPluginQuestionOf, activeProblemOf, sanitizeMessagesForClient, serializePlanStatuses, sessionCacheHitRate, sliceChatTailForClient } from "@/src/core";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
@@ -84,6 +84,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 					omittedViewGroups: tailSlice.omittedViewGroups,
 					truncated: tailSlice.truncated,
 					initialPhase: tailSlice.startPhase,
+					planSteps: tailSlice.truncated && chat.tree ? [...firstTeachingStepByNode(projectView(projected.messages))] : null,
 					planStatuses: tailSlice.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null,
 				}
 			: {}),

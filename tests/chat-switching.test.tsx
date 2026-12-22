@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
 import ChatLoading from "../app/chat/[id]/loading.tsx";
-import { cacheChatTail, getSwrData, retainImageSnapshot, setSwrData, SWR_KEYS } from "../components/client-swr.ts";
+import { isRouteContentReadyForReveal } from "../components/chat-open-transition.ts";
+import { cacheChatTail, getCachedChatTail, prefetchChatTail, getSwrData, retainImageSnapshot, setSwrData, SWR_KEYS } from "../components/client-swr.ts";
+import { SessionPending } from "../components/session-pending.tsx";
+import { SidebarChatPreviewIdContext } from "../components/sidebar.tsx";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
 test("switching shows one target header, destination transcript rows and only the target session's controls", async () => {
@@ -40,6 +43,38 @@ test("switching shows one target header, destination transcript rows and only th
 		await fixture.render(route("a"));
 		assert.match(document.body.textContent ?? "", /Only in lesson A/);
 		assert.doesNotMatch(document.querySelector("header")?.textContent ?? "", /Practice B/);
+	} finally {
+		await fixture.close();
+	}
+});
+
+test("the route fallback doesn't mount a second transcript while the sidebar covers the same lesson", async () => {
+	const fixture = await mountPluginChrome({ activate() {} }, null);
+	try {
+		cacheChatTail("covered", {
+			id: "covered", title: "Covered lesson", kind: "teach",
+			messages: [{ role: "user", id: "covered-message", content: "Once only", timestamp: 1 }],
+		});
+		const render = (previewId: string | null) => fixture.render(<>
+			{previewId === "covered" && <SessionPending id={previewId} />}
+			<div id="route" inert={Boolean(previewId)}>
+				<SidebarChatPreviewIdContext.Provider value={previewId}>
+					<PathParamsContext.Provider value={{ id: "covered" }}><ChatLoading /></PathParamsContext.Provider>
+				</SidebarChatPreviewIdContext.Provider>
+			</div>
+		</>);
+		await render("covered");
+		const { document } = fixture;
+		const route = document.querySelector("#route")!;
+		assert.equal(document.querySelectorAll("header").length, 1);
+		assert.equal(document.querySelectorAll('[data-transcript-row-id="covered-message"]').length, 1);
+		assert.ok(route.querySelector('[data-testid="chat-route-loading"][aria-hidden="true"]'));
+		assert.equal(isRouteContentReadyForReveal(route, "covered"), false, "the marker must still block reveal");
+		for (const previewId of ["another-lesson", null]) {
+			await render(previewId);
+			assert.equal(route.querySelector("header [data-plugin-chrome-title]")?.textContent, "Covered lesson");
+			assert.ok(route.querySelector('[data-transcript-row-id="covered-message"]'));
+		}
 	} finally {
 		await fixture.close();
 	}
@@ -91,4 +126,20 @@ test("displayed session images survive the route handoff while idle snapshots ar
 	settle.forEach(release => release());
 	t.mock.timers.tick(10_000);
 	assert.equal(keys.filter(key => getSwrData(key)).length, 4, "idle image memory is bounded again");
+});
+
+test("a speculative tail response cannot replace the snapshot from the live route", async (t) => {
+	const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
+	t.after(() => Object.defineProperty(globalThis, "navigator", oldNavigator));
+	let respond!: (response: Response) => void;
+	const fetch = t.mock.method(globalThis, "fetch", () => new Promise<Response>(resolve => { respond = resolve; }));
+	prefetchChatTail("prefetch-race");
+	await Promise.resolve();
+	assert.equal(fetch.mock.callCount(), 1);
+	const live = { id: "prefetch-race", title: "Live", messages: [], turnInFlight: true };
+	cacheChatTail(live.id, live);
+	respond(Response.json({ title: "Speculative", messages: [], turnInFlight: false }));
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.equal(getCachedChatTail(live.id), live);
 });

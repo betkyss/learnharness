@@ -9,7 +9,7 @@ import {
   type JsonValue, type PluginQuestionEditorKey, type PluginQuestionOccurrence, type PluginQuestionValidationResult,
 } from "./plugin-questions.ts";
 import { checkPluginSchema, preparePluginSchema } from "./plugin-validation.ts";
-import { copyImmutableData, ImmutableReadCache } from "./immutable-data.ts";
+import { copyImmutableData, ImmutableReadCache, isOwnedImmutable } from "./immutable-data.ts";
 import { practiceProblemInputSchema } from "./practice-problems.ts";
 
 export interface PluginProblemInput<Q = JsonValue> {
@@ -246,11 +246,28 @@ export function pluginProblemById(messages: readonly LhMessage[], problemId: str
   return null;
 }
 
+// A practice scan examines every tool call, even on a teaching transcript.
+// Preserve findIndex's first-assistant rule, including duplicate message ids.
+// Unowned histories can change in place between reads and must never be cached.
+const assistantOwners = new WeakMap<readonly LhMessage[], Map<string, number>>();
+export function assistantOwnerIndex(messages: readonly LhMessage[], id: string): number {
+  if (!isOwnedImmutable(messages)) return messages.findIndex(m => m.id === id && m.role === "assistant");
+  let owners = assistantOwners.get(messages);
+  if (!owners) {
+    owners = new Map();
+    messages.forEach((m, i) => {
+      if (m?.role === "assistant" && !owners!.has(m.id)) owners!.set(m.id, i);
+    });
+    assistantOwners.set(messages, owners);
+  }
+  return owners.get(id) ?? -1;
+}
+
 /** Associate only the actual result batch belonging to this physical call occurrence.
  * Pose ACKs persist in practice, so no second annotation/stream-ledger protocol is needed.
  */
 export function pluginProblemForCall(messages: readonly LhMessage[], occurrence: PluginQuestionOccurrence): PluginProblemSnapshot | null {
-  const mi = messages.findIndex(message => message.id === occurrence.messageId && message.role === "assistant");
+  const mi = assistantOwnerIndex(messages, occurrence.messageId);
   if (mi < 0) return null;
   const owner = messages[mi] as { content: { type: string; id?: string; name?: string }[] };
   const call = owner.content[occurrence.contentIndex];

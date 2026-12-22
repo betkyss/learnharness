@@ -33,7 +33,31 @@
  *
  * Channel names are mirrored in Electron main handlers — keep them in sync.
  */
-const { contextBridge, ipcRenderer, webUtils } = require("electron");
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require("electron");
+
+// Private acknowledgement, never exposed through the renderer bridge.
+// A second animation frame leaves the first layout a paint opportunity.
+let confirmingZoom;
+ipcRenderer.on("lh:zoom", (_event, factor, id) => {
+	if (!Number.isSafeInteger(id) || confirmingZoom === id) return;
+	confirmingZoom = id;
+	let attempts = 0, lastWidth = 0, lastHeight = 0;
+	const confirm = () => {
+		if (confirmingZoom !== id) return;
+		const applied = Number(document.documentElement.style.getPropertyValue("--lh-zoom"));
+		const ready = !document.hidden && applied === factor && Math.abs(webFrame.getZoomFactor() - factor) < .001;
+		if (ready && lastWidth && lastWidth === window.innerWidth && lastHeight === window.innerHeight) {
+			confirmingZoom = undefined;
+			ipcRenderer.send("lh:zoom:shown", id);
+			return;
+		}
+		lastWidth = ready ? window.innerWidth : 0;
+		lastHeight = ready ? window.innerHeight : 0;
+		if (++attempts < 30) requestAnimationFrame(confirm);
+		else confirmingZoom = undefined;
+	};
+	requestAnimationFrame(confirm);
+});
 
 let openSettingsListener = null;
 let pendingOpenSettings = null;

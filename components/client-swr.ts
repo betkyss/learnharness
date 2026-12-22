@@ -329,7 +329,11 @@ export interface CachedChatTail {
 
 /** Cache a chat tail snapshot (from live Chat mount/reconcile OR speculative prefetch). */
 export function cacheChatTail(id: string, snapshot: CachedChatTail): void {
-	setSwrData(SWR_KEYS.chatTail(id), snapshot, { persist: true });
+	const key = SWR_KEYS.chatTail(id);
+	// The live route can win the race with a speculative GET. Do not let
+	// that older request replace the live snapshot and repaint the preview.
+	if (inflightMap.delete(key)) generations.set(key, keyGeneration(key) + 1);
+	setSwrData(key, snapshot, { persist: true });
 }
 
 export function getCachedChatTail(id: string): CachedChatTail | undefined {
