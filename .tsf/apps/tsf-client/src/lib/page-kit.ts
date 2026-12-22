@@ -242,6 +242,22 @@ function kitRuntime(pageId: string) {
         if (badge && badge.dataset.status !== status) {
           badge.dataset.status = status;
           badge.textContent = labels[status];
+          const linked = status !== "none" && status !== "deleted";
+          if (linked) {
+            badge.dataset.past = node.dataset.ticketKey;
+            badge.setAttribute("role", "link");
+            badge.setAttribute("aria-label", labels[status] + ". Перейти к тикету");
+            badge.tabIndex = 0;
+            badge.style.cursor = "pointer";
+            badge.style.textDecoration = "underline";
+          } else {
+            delete badge.dataset.past;
+            badge.removeAttribute("role");
+            badge.removeAttribute("aria-label");
+            badge.removeAttribute("tabindex");
+            badge.style.cursor = "";
+            badge.style.textDecoration = "";
+          }
         }
         node.querySelectorAll<HTMLButtonElement>("[data-past]").forEach(b => {
           if (event.data.states[b.dataset.past!] === "deleted") {
@@ -266,6 +282,13 @@ function kitRuntime(pageId: string) {
   // Hotkeys keep working after a click inside the page: keys that aren't typing go to the factory.
   document.addEventListener("keydown", (event) => {
     const t = event.target as HTMLElement;
+    if (event.isTrusted && event.key === "Enter" && t?.matches("[data-past][data-status]")) {
+      const group = t.closest<HTMLElement>("[data-group]");
+      const choice = t.dataset.past?.split(":").at(-1);
+      if (group && choice) parent.postMessage({ tsf: "group", text: ["past",group.dataset.group,choice].join("/") }, "*");
+      event.preventDefault();
+      return;
+    }
     if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
     parent.postMessage(
       { tsf: "key", key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey },
@@ -277,6 +300,7 @@ function kitRuntime(pageId: string) {
     if (action && event.isTrusted && pageId.startsWith("learning-friction-")) {
       const group = action.closest<HTMLElement>("[data-group]");
       if (!group) return;
+      if (action.dataset.past) event.preventDefault();
       const op = action.dataset.archiveGroup ?? (action.dataset.bind ? "bind" : action.dataset.past ? "past" : "create");
       const choice = action.dataset.bind ?? (action.dataset.past ?? group.dataset.ticketKey)?.split(":").at(-1);
       const run = group.closest<HTMLElement>("[data-run]")?.dataset.run;

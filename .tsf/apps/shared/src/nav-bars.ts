@@ -4,8 +4,8 @@
 // the items after it to the end of the bar, and a bar may hold several. settings.json `navBars` keeps the layout.
 export const NAV_BARS = [
   { id: "global", label: "Global Nav" },
-  { id: "pages", label: "Board" },
-  { id: "center", label: "Ticket" },
+  { id: "pages", label: "Pages" },
+  { id: "center", label: "Center" },
   { id: "agent", label: "Agent" },
 ] as const;
 export type NavBarId = (typeof NAV_BARS)[number]["id"];
@@ -34,6 +34,7 @@ export const NAV_ITEMS = [
   },
   { id: "compact", label: "Compact now", group: "Agent", home: "agent", description: "Summarizes the conversation now to free context, while the agent keeps working." },
   { id: "newSession", label: "New session", group: "Agent", home: "agent", description: "Starts a new context after you confirm. The conversation stays in traces." },
+  { id: "runJob", label: "Run a job", group: "Agent", home: "global", description: "Pick any member's job and run it now, after you confirm." },
 
   { id: "spend", label: "Spend today", group: "Usage", home: "global", description: "Today's spend, from traces." },
   { id: "spendTotal", label: "Spend all time", group: "Usage", home: "global", description: "Everything the factory has spent, from traces." },
@@ -50,6 +51,14 @@ export const NAV_ITEMS = [
   { id: "newTicket", label: "New ticket", group: "Panels and pages", home: "pages", description: "Adds a ticket to the board." },
   { id: "unselect", label: "Unselect item", group: "Panels and pages", home: "pages", description: "Closes the open ticket or page." },
   { id: "newFolder", label: "New folder", group: "Panels and pages", home: "pages", description: "Adds a folder in Pages mode." },
+  {
+    id: "conversationFilter",
+    label: "Conversation filter",
+    group: "Panels and pages",
+    home: "pages",
+    width: "full",
+    description: "The Lead's list: show all, open, waiting or done conversations, with how many of each.",
+  },
 
   { id: "settings", label: "Settings", group: "Settings", home: "global", description: "Opens Settings where you left it." },
   { id: "openAgent", label: "Agent settings", group: "Settings", home: "global", tab: "agent", description: "Opens Settings > Agent settings." },

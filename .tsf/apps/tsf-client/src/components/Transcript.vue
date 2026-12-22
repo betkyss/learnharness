@@ -2,13 +2,14 @@
 // The conversation: your messages, cron runs and page buttons as inputs; the agent's text, thinking and tool calls.
 // A compaction that starts shows as a divider where the conversation stood, until the compacted context replaces it.
 // Sticks to the bottom while new work streams in, unless you scrolled up to read.
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { ArrowDown, Brain, CalendarClock, ChevronRight, GitFork, LayoutDashboard, LoaderCircle, ShieldCheck, Workflow } from "@lucide/vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { ArrowDown, Brain, CalendarClock, ChevronRight, GitFork, LayoutDashboard, LoaderCircle, MessagesSquare, Workflow } from "@lucide/vue";
 import { sourceLabel, type InputSource, type ToolCallView, type ToolSummary } from "@tsf/shared";
 import ToolCall from "./ToolCall.vue";
 import ToolSummaryRow from "./ToolSummaryRow.vue";
 import { markdown } from "../lib/markdown";
-import { agent, factory, summaries } from "../lib/store";
+import { highlightMentions } from "../lib/mentions";
+import { accentOf, agent, factory, summaries, ui } from "../lib/store";
 
 const scroller = ref<HTMLElement>();
 const inner = ref<HTMLElement>();
@@ -17,9 +18,14 @@ const atBottom = ref(true);
 const items = computed(() => agent.value.items);
 const keyOf = (item: { kind: string; id: unknown }) => `${item.kind}:${item.id}`;
 
-const SOURCE_ICON = { cron: CalendarClock, page: LayoutDashboard, subagent: GitFork, job: Workflow, answer: ShieldCheck } as const;
-/** Inputs from a schedule, a job or a subagent carry long prompts: they start collapsed to their first line. */
-const collapses = (source?: InputSource) => !!source && source.type !== "page" && source.type !== "answer";
+const SOURCE_ICON = { answer: MessagesSquare, cron: CalendarClock, page: LayoutDashboard, subagent: GitFork, job: Workflow, team: MessagesSquare } as const;
+/** A team message's chip wears its sender's accent. */
+const teamAccent = (source: InputSource) => {
+  const accent = source.type === "team" && source.from ? accentOf(source.from) : undefined;
+  return accent ? { "--chip": accent } : {};
+};
+/** Inputs from a schedule, a job, a subagent or a teammate carry long prompts: they start collapsed to their first line. */
+const collapses = (source?: InputSource) => !!source && source.type !== "page";
 
 // Tool Summary: a finished summary stands in for the calls it covers, at the place of its first call.
 const summarizing = computed(() => factory.value?.extensions.some((e) => e.name === "tool-summary" && e.enabled) ?? false);
@@ -87,7 +93,7 @@ const cache = new Map<string, string>();
 function html(text: string): string {
   let out = cache.get(text);
   if (out === undefined) {
-    out = markdown(text);
+    out = highlightMentions(markdown(text));
     if (cache.size > 400) cache.delete(cache.keys().next().value!);
     cache.set(text, out);
   }
@@ -118,6 +124,16 @@ onMounted(() => {
   toBottom(false);
 });
 onUnmounted(() => observer?.disconnect());
+// A member switch swaps the whole conversation, so the scroll it causes is not the engineer scrolling up: open the new
+// member at its newest message and keep following it while its items load.
+watch(
+  () => ui.switched,
+  () => {
+    lastTop = 0;
+    atBottom.value = true;
+    void nextTick(() => toBottom(false));
+  },
+);
 </script>
 
 <template>
@@ -130,7 +146,7 @@ onUnmounted(() => observer?.disconnect());
       <template v-for="item in items" :key="`${item.kind}:${item.id}`">
         <div v-if="item.kind === 'user'" class="msg user" :class="{ 'from-source': item.source }">
           <div v-if="item.source" class="source">
-            <span class="chip accent">
+            <span class="chip accent" :class="{ 'role-chip': item.source.type === 'team' }" :style="teamAccent(item.source)">
               <component :is="SOURCE_ICON[item.source.type]" :size="13" />
               {{ sourceLabel(item.source) }}
             </span>

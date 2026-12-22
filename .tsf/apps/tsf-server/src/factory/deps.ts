@@ -24,9 +24,19 @@ import type { PreferenceService } from "./preferences.ts";
 import type { SubagentService } from "./subagents.ts";
 import type { ToolSummaryService } from "./summaries.ts";
 import type { TelegramService } from "./telegram.ts";
+import type { ListProvider } from "./lists.ts";
+import type { MemberContext, TeamHandle } from "../team/handle.ts";
 
 export interface FactoryDeps {
+  /** The team's config: one port, one token, the team data dir (generated images stay team-wide there). */
   config: Config;
+  /** Level 3: which member this factory is, and where its own files are. */
+  member: MemberContext;
+  /** Level 3: the team: conversations, team messages, status lines, and every other member read-only. */
+  team: TeamHandle;
+  learningSource(): { sshHost: string; probeIntervalSec: number };
+  /** Level 3: this member's list, read without knowing its kind. */
+  list: ListProvider;
   log: Logger;
   bus: Bus;
   catalog: ModelCatalog;

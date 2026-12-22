@@ -1,5 +1,6 @@
 // Typed client for one TSF server. Works in browsers (session cookie) and Node (bearer token).
 import type { Frame } from "./api.ts";
+import type { TeamFrame } from "./team.ts";
 import { ROUTES, routePath, type RouteId } from "./routes.ts";
 
 export class TsfError extends Error {
@@ -73,8 +74,17 @@ export class TsfClient {
   }
 
   /** Open GET /v1/stream and yield frames until it ends or `signal` aborts. */
-  async *stream(signal: AbortSignal, idleMs = 45_000): AsyncGenerator<Frame> {
-    const response = await fetch(this.baseUrl + ROUTES.stream.path, {
+  stream(signal: AbortSignal, idleMs = 45_000): AsyncGenerator<Frame> {
+    return this.frames<Frame>(ROUTES.stream.path, signal, idleMs);
+  }
+
+  /** Level 3: GET /v1/team/stream, the team's cards and conversations. */
+  teamStream(signal: AbortSignal, idleMs = 45_000): AsyncGenerator<TeamFrame> {
+    return this.frames<TeamFrame>(ROUTES.teamStream.path, signal, idleMs);
+  }
+
+  private async *frames<T>(path: string, signal: AbortSignal, idleMs: number): AsyncGenerator<T> {
+    const response = await fetch(this.baseUrl + path, {
       signal,
       credentials: "same-origin",
       headers: { ...this.headers(false), accept: "text/event-stream" },
@@ -82,7 +92,7 @@ export class TsfClient {
     if (!response.ok || !response.body) throw new TsfError(`http_${response.status}`, `Stream failed: ${response.status}`, response.status);
     for await (const message of readSse(response.body, idleMs)) {
       if (!message.data) continue;
-      yield JSON.parse(message.data) as Frame;
+      yield JSON.parse(message.data) as T;
     }
   }
 }

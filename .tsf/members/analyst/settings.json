@@ -1,0 +1,11 @@
+{
+  "name": "Analyst",
+  "agent": {
+    "model": "S",
+    "thinking": "high"
+  },
+  "cron": [],
+  "pages": {
+    "label": "Отчёты"
+  }
+}

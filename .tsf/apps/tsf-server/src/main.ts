@@ -1,7 +1,9 @@
-// tsf-server: load the root .env, open the factory (settings, agent, cron, pages, traces), then serve the API and the
-// client on one port.   node src/main.ts   (TSF_PORT, TSF_HOST, TSF_PROVIDER=faux)
+// tsf-server: load the root .env, open the team (the team settings, team.sqlite, then every member's factory: settings,
+// agent, cron, pages, traces), then serve the API and the client on one port.   node src/main.ts   (TSF_PORT, TSF_HOST,
+// TSF_PROVIDER=faux)
+import { createServer } from "node:http";
 import { loadConfig } from "./config.ts";
-import { openFactory } from "./factory/factory.ts";
+import { openTeam } from "./team/team.ts";
 import { createHttpApp } from "./http/app.ts";
 import { createLogger } from "./log.ts";
 
@@ -11,9 +13,14 @@ process.on("uncaughtException", (error) => log.error("process.uncaught_exception
 
 const config = loadConfig();
 for (const warning of config.warnings) log.warn("config.warning", { warning });
-const factory = await openFactory(config, log);
-const { http, hub } = createHttpApp(factory);
-const server = http.listen(config.port, config.host);
+// Reserve the address before opening any member files, provider or integration.
+const server = createServer();
+const starting = (_req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => {
+  res.statusCode = 503;
+  res.end();
+};
+server.on("request", starting);
+server.listen(config.port, config.host);
 await new Promise<void>((resolve) => {
   server.once("listening", resolve);
   // A taken port: exit, so the process does not hold the data dir without serving.
@@ -23,10 +30,15 @@ await new Promise<void>((resolve) => {
     process.exit(1);
   });
 });
+const team = await openTeam(config, log, { defer: true }).catch(error => { server.close(); throw error; });
+const { http, hub } = createHttpApp(team);
+server.off("request", starting);
+server.on("request", http);
+team.activate();
 server.keepAliveTimeout = 65_000;
 const url = `http://${config.host === "0.0.0.0" ? "localhost" : config.host}:${config.port}`;
 log.info("server.listening", { url, provider: config.provider, envFiles: config.envFiles });
-console.log(`\n  ${factory.settings.get().name} is running at ${url}\n  Open it with: just tsf open\n`);
+console.log(`\n  ${team.settings.get().name}, a small agent team of ${team.members().length}, is running at ${url}\n  Open it with: just tsf open\n`);
 
 let stopping = false;
 async function shutdown(signal: string) {
@@ -36,7 +48,7 @@ async function shutdown(signal: string) {
   hub.closeAll();
   server.closeIdleConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
-  await factory.close();
+  await team.close();
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));

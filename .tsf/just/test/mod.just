@@ -23,4 +23,4 @@ server:
 
 # Template UI in a browser (Playwright, free)
 ui:
-    cd {{apps}}/tsf-client && npm run build --silent && node tests/ui/run.mjs
+    cd {{apps}}/tsf-client && npm run build --silent && node tests/ui/run.mjs && TSF_UI_DOMAIN=1 node tests/ui/run.mjs

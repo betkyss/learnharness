@@ -21,7 +21,7 @@ const verdict = await job.classify("worth-a-look", { changes }, {
 if (verdict.answers.matters.type === "noul" && verdict.answers.matters.noul < 0.5) return { summary: "Nothing worth a look." };
 ```
 
-The step is saved like every job step, and its cost shows on the step. See `jobs/pulse.ts`.
+The step is saved like every job step, and its cost shows on the step. See `jobs/member-1/pulse.ts`.
 
 ## In code and gates: `deps.classifier.ask`
 

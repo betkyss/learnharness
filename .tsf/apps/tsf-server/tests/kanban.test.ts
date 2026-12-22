@@ -21,7 +21,7 @@ import type { DeployExecutor } from "../src/factory/deploy.ts";
 import { openDb } from "../src/factory/db.ts";
 import { TicketError } from "../src/factory/tickets.ts";
 import { createWorktree, git, mergePinnedCommit } from "../src/factory/worktree.ts";
-import { TOKEN, boot, tempDir } from "./boot.ts";
+import { TOKEN, boot, tempDir } from "./domain-boot.ts";
 
 test("kanban guard blocks mutations outside .worktrees and git push while allowing read-only commands and worktree edits", () => {
   const root = "/repo";

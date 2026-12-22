@@ -1,6 +1,6 @@
 // <Name>: <what one run produces and why it matters>. Code reads <the source> (free), the classifier model decides
 // <the judgment> (a fraction of a cent), subagents dig into <what> (budgeted), and the agent <writes what> only when
-// it matters. Copy to .tsf/apps/tsf-server/jobs/<id>.ts; the file name is the job id.
+// it matters. Copy to .tsf/apps/tsf-server/jobs/<member id>/<id>.ts; the file name is the job id.
 import { execSync } from "node:child_process";
 import { ago } from "@tsf/shared";
 import { defineJob } from "#jobs";

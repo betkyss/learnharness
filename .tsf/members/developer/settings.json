@@ -1,0 +1,8 @@
+{
+  "name": "Developer",
+  "agent": {
+    "model": "S",
+    "thinking": "high"
+  },
+  "cron": []
+}

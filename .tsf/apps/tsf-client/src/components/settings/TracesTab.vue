@@ -3,7 +3,8 @@
 // with its model and tool steps. Search and filter by time and source. Refreshes as the agent works.
 import { computed, onMounted, ref, watch } from "vue";
 import { Check, ChevronLeft, ChevronRight, CircleAlert, LoaderCircle, Search, Square, Wrench } from "@lucide/vue";
-import { ago, duration, gradeOf, modelLabel, relativeDates, tokens, usd, type TraceDetail, type TracesPage, type TraceSource } from "@tsf/shared";
+import { duration, gradeOf, modelLabel, relativeDates, tokens, usd, type TraceDetail, type TracesPage, type TraceSource } from "@tsf/shared";
+import { ago } from "../../lib/clock";
 import TierBadge from "../TierBadge.vue";
 import { factory, getTrace, getTraces } from "../../lib/store";
 
@@ -14,8 +15,8 @@ const RANGES = [
   { label: "30d", hours: 720 },
   { label: "All", hours: 0 },
 ];
-const SOURCE_LABEL: Record<TraceSource, string> = { chat: "Chat", cron: "Cron", answer: "Answer", page: "Page", job: "Job", subagent: "Subagent" };
-const SOURCES: { label: string; value?: TraceSource }[] = [{ label: "All" }, ...(["chat", "cron", "answer", "page", "job", "subagent"] as const).map((value) => ({ label: SOURCE_LABEL[value], value }))];
+const SOURCE_LABEL: Record<TraceSource, string> = { answer: "Answer", chat: "Chat", cron: "Cron", page: "Page", job: "Job", subagent: "Subagent", team: "Team" };
+const SOURCES: { label: string; value?: TraceSource }[] = [{ label: "All" }, ...(["chat", "answer", "cron", "page", "job", "subagent", "team"] as const).map((value) => ({ label: SOURCE_LABEL[value], value }))];
 
 const hours = ref(24);
 const source = ref<TraceSource>();

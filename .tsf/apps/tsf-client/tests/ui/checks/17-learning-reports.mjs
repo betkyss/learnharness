@@ -144,6 +144,19 @@ export async function run(t) {
   await expand.getByText("4 из 6 эпизодов").waitFor();
   if (await frame.locator(".episode:visible").count() !== 4) errors.push("lost filter or expansion on create");
   const [created] = await linked();
+  await expand.getByRole("link", { name: /Перейти к тикету/ }).click();
+  await p.locator(".member-role", { hasText: "Developer" }).waitFor();
+  await p.locator('.spec-body a[href*="-g-"]').first().click();
+  await p.locator(".member-role", { hasText: "Analyst" }).waitFor();
+  await expand.getByText("В очереди").waitFor();
+  await p.waitForURL(/open=learning-friction-\d+-g-[a-f0-9]{20}/);
+  const oldLink = new URL(p.url()).searchParams.get("open");
+  await p.reload();
+  await expand.getByText("В очереди").waitFor();
+  await p.goto(t.base + "/#" + oldLink);
+  await expand.getByText("В очереди").waitFor();
+  await p.waitForURL(/open=learning-friction-\d+-g-[a-f0-9]{20}/);
+  if ((await linked()).length !== 1) errors.push("navigation duplicated the ticket");
   const task = await t.api("GET", "/v1/tickets/" + created.id);
   if (!task.description.includes("Запросе к человеку") || task.status !== "queue") errors.push("missing fix request");
   await t.api("PATCH", "/v1/tickets/" + created.id, { status: "done" });
@@ -151,6 +164,8 @@ export async function run(t) {
   if (!task.description.includes("Основные эпизоды (6)") || task.description.match(/-e-[a-f0-9]{20}/g)?.length !== 6)
     errors.push("lost filtered episodes");
   for (const [decision, outcome] of [["Отклонить", "Анализ отклонён. Диалоги не переданы."], ["Разрешить анализ", "Анализ разрешён."]]) {
+    await t.api("POST","/v1/ui",{action:"member",id:"analyst"});
+    await p.locator(".member-role", {hasText:"Analyst"}).waitFor();
     await t.send("Test an unsolicited suggestion");
     await p.locator(".topbar").click({ position: { x: 5, y: 5 } });
     await p.keyboard.press("r");
@@ -164,6 +179,8 @@ export async function run(t) {
     await p.getByText(outcome, { exact: true }).waitFor();
     if (await ticket.getByRole("button", { name: decision, exact: true }).count()) errors.push("ticket can be answered twice");
   }
+  await t.api("POST","/v1/ui",{action:"member",id:"analyst"});
+  await p.locator(".member-role", {hasText:"Analyst"}).waitFor();
   const limited = await t.api("POST", "/v1/jobs/analyze-learning-friction/run", {
     input: { period: "all", source: "local", budget:0 }, waitMs:5000,
   });

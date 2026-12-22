@@ -110,9 +110,44 @@ export const ROUTES = {
   componentDelete: { method: "DELETE", path: "/v1/components/:name" },
 
   ui: { method: "POST", path: "/v1/ui" },
+
+  // Level 3: the team. These never take a /m/<id> prefix: one team, one set.
+  teamGet: { method: "GET", path: "/v1/team" },
+  teamPatch: { method: "PATCH", path: "/v1/team" },
+  teamStream: { method: "GET", path: "/v1/team/stream" },
+  conversationList: { method: "GET", path: "/v1/team/conversations" },
+  conversationCreate: { method: "POST", path: "/v1/team/conversations" },
+  conversationGet: { method: "GET", path: "/v1/team/conversations/:id" },
+  conversationUpdate: { method: "PATCH", path: "/v1/team/conversations/:id" },
+  conversationPost: { method: "POST", path: "/v1/team/conversations/:id/messages" },
+  /** The engineer answers a decision card. Agents ask with team_ask; no agent tool answers. */
+  conversationDecide: { method: "POST", path: "/v1/team/conversations/:id/messages/:mid/decision" },
+  decisionList: { method: "GET", path: "/v1/team/decisions" },
+  conversationPromptGet: { method: "GET", path: "/v1/team/conversation-prompt" },
+  conversationPromptSet: { method: "PUT", path: "/v1/team/conversation-prompt" },
 } as const satisfies Record<string, { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string; open?: boolean }>;
 
 export type RouteId = keyof typeof ROUTES;
+
+/** Routes that belong to the team, not to one member: mounted once, never under /m/<id>. */
+export const TEAM_ROUTES = [
+  "teamGet",
+  "teamPatch",
+  "teamStream",
+  "conversationList",
+  "conversationCreate",
+  "conversationGet",
+  "conversationUpdate",
+  "conversationPost",
+  "conversationDecide",
+  "decisionList",
+  "conversationPromptGet",
+  "conversationPromptSet",
+] as const satisfies readonly RouteId[];
+export const isTeamRoute = (id: RouteId): boolean => (TEAM_ROUTES as readonly RouteId[]).includes(id);
+
+/** The base path of one member's routes: /m/<id>. Unprefixed /v1 routes reach the Lead. */
+export const memberBase = (id: string): string => `/m/${encodeURIComponent(id)}`;
 
 export function routePath(
   id: RouteId,

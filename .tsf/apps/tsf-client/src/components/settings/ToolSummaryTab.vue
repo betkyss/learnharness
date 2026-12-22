@@ -4,7 +4,8 @@
 // one custom prompt, kept side by side. The agent changes the same fields with tsf_settings tool_summary.
 import { computed, onMounted, ref, watch } from "vue";
 import { Save } from "@lucide/vue";
-import { GRADES, TOOL_SUMMARY_LINES_MAX, TOOL_SUMMARY_PROMPT_MAX, ago, tierLabel, usd, type ToolSummary, type ToolSummaryTotal } from "@tsf/shared";
+import { GRADES, TOOL_SUMMARY_LINES_MAX, TOOL_SUMMARY_PROMPT_MAX, tierLabel, usd, type ToolSummary, type ToolSummaryTotal } from "@tsf/shared";
+import { ago } from "../../lib/clock";
 import { api, factory, patchSettings, setExtension, summaries } from "../../lib/store";
 
 const EVERY = [1, 2, 3, 5, 10];

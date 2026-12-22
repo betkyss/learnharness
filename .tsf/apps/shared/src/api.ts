@@ -9,6 +9,7 @@ import type { JobInfo, JobRunInfo } from "./jobs.ts";
 import type { Preference } from "./preferences.ts";
 import type { SubagentDefaults, SubagentInfo } from "./subagents.ts";
 import type { ToolSummary, ToolSummarySettings } from "./summaries.ts";
+import type { ListKind } from "./team.ts";
 import type { CustomTheme } from "./themes.ts";
 import type { WireAgentEvent, WireSnapshotEvent } from "./wire.ts";
 
@@ -95,6 +96,8 @@ export interface Settings {
   pages: PagesSettings;
   /** The product the factory works on: its icon next to the factory's mark, and the browser tab's icon. */
   brand: BrandSettings;
+  /** Level 3: this member's subtle variant of the team theme. Kept in the team settings, like the rest of the look. */
+  memberTheme: { accent: string; tint: number };
   /** Relay providers: OpenAI/Anthropic/Google-compatible endpoints the stack may name. Empty by default. */
   providers: ProviderConfig[];
   /** Kanban SDLC git worktree and MacBook deploy settings. */
@@ -114,6 +117,8 @@ export interface BrandSettings {
   icon: string;
   /** The browser tab's icon as SVG markup. Empty keeps the factory's own. */
   favicon: string;
+  /** The browser tab's title. Empty shows the factory's (or the team's) name. */
+  title?: string;
 }
 
 export const DEFAULT_PAGES: PagesSettings = { label: "Pages", folders: true };
@@ -174,6 +179,8 @@ export interface SettingsPatch {
   toolSummary?: Partial<ToolSummarySettings>;
   pages?: Partial<PagesSettings>;
   brand?: Partial<BrandSettings>;
+  /** Level 3: this member's accent (hex or slot-1 to slot-4) and tint (0 to 0.1), written to the team settings. */
+  memberTheme?: Partial<Settings["memberTheme"]>;
   /** Replaces the relay providers list; the stack rows that name one must still name a configured provider. */
   providers?: ProviderConfig[];
   kanban?: Partial<KanbanSettings>;
@@ -391,6 +398,8 @@ export interface AuthState {
 
 export interface FactoryState {
   name: string;
+  /** Level 3: which member of the team this factory is. */
+  member: { id: string; role: string; lead: boolean; list: ListKind; description: string };
   version: string;
   provider: ModelProvider | "faux";
   /** Configured providers and their auth status. */
@@ -491,7 +500,7 @@ export interface PromptInfo {
 
 // ------------------------------------------------------------------ traces
 
-export type TraceSource = "chat" | "cron" | "page" | "subagent" | "job" | "answer";
+export type TraceSource = "chat" | "cron" | "page" | "subagent" | "job" | "answer" | "team";
 export type TraceStatus = "running" | "done" | "error" | "aborted";
 
 /** Usage since midnight. Thinking tokens count inside output: traces do not record them apart. */
@@ -597,7 +606,9 @@ export type UiCommand =
   | { action: "mode"; mode: "board" | "pages" }
   | { action: "layout"; panels: Panel[] }
   | { action: "toast"; text: string; tone?: "info" | "ok" | "warn" | "bad" }
-  | { action: "settings"; tab?: string };
+  | { action: "settings"; tab?: string }
+  /** Level 3: bring a member of the team to the front. Travels on the team stream. */
+  | { action: "member"; id: string };
 
 export type Frame =
   | { type: "hello"; apiVersion: number; serverTime: number; conversationId: number }

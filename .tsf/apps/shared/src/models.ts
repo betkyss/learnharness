@@ -59,21 +59,21 @@ export const providerOf = (row: Pick<StackModel, "provider">): ModelProvider => 
 /** The stack a new factory starts with. */
 export const DEFAULT_STACK: readonly StackModel[] = [
   // model-stack:start
-  { grade: "S+", provider: "antigravity", model: "gemini-4-neon", thinking: "xhigh" },
-  { grade: "S", provider: "openai-codex", model: "gpt-6.2-astra", thinking: "xhigh" },
-  { grade: "S-", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "max" },
-  { grade: "A+", provider: "antigravity", model: "claude-opus-5-5", thinking: "high" },
-  { grade: "A", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" },
-  { grade: "A-", provider: "openai-codex", model: "gpt-6.1-terra", thinking: "max" },
-  { grade: "B+", provider: "antigravity", model: "claude-sonnet-5-5", thinking: "high" },
+  { grade: "S+", model: "anthropic/claude-opus-5.6", thinking: "high" },
+  { grade: "S", model: "openai/gpt-6.3-astra", thinking: "high" },
+  { grade: "S-", model: "anthropic/claude-sonnet-5.6", thinking: "high" },
+  { grade: "A+", model: "anthropic/claude-opus-5.5", thinking: "high" },
+  { grade: "A", model: "openai/gpt-6.2-sol", thinking: "high" },
+  { grade: "A-", model: "google/gemini-4-hydrogen", thinking: "high" },
+  { grade: "B+", model: "moonshotai/kimi-k3.1-pro", thinking: "high" },
   { grade: "B", model: "anthropic/claude-haiku-5.5", thinking: "high" },
   { grade: "B-", model: "deepseek/deepseek-v4.1-flash-1017", thinking: "high" },
-  { grade: "C+", provider: "openai-codex", model: "gpt-6-luna", thinking: "high" },
+  { grade: "C+", model: "minimax/minimax-m3.1-flash", thinking: "high" },
   { grade: "C", model: "z-ai/glm-5.3-flash", thinking: "high" },
   // model-stack:end
 ];
 
-/** The factory agent's grade: SOTA S. Subagents default to Workhorse A (subagents.ts), Tool Summary to Lightweight C+. */
+/** The factory agent's grade: SOTA S. Subagents default to Workhorse A (subagents.ts), Tool Summary to C. */
 export const DEFAULT_GRADE: Grade = "S";
 
 export const isGrade = (value: unknown): value is Grade => GRADES.includes(value as Grade);
@@ -99,7 +99,7 @@ export interface ModelView extends StackModel {
   cost: { input: number; output: number };
   /** Thinking levels this model accepts. */
   thinkingLevels: Thinking[];
-  /** False when the provider does not list the model. */
+  /** False when the provider doesn't list the model. */
   available: boolean;
   /** True when the model matched no built-in catalog entry and its numbers are the conservative defaults. */
   estimated?: boolean;

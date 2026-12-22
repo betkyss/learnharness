@@ -2,22 +2,22 @@
 
 The factory names models by tier and grade, never by vendor and version, so a course, a screenshot or a habit outlives the model of the month.
 
-Three tiers: SOTA (S+, S, S-), Workhorse (A+, A, A-, B+, B, B-) and Lightweight (C+, C). The default stack (`settings.json` `models.stack`, `DEFAULT_STACK` in `apps/shared/src/models.ts`) assigns each grade its own provider and default thinking level. The agent defaults to SOTA S at xhigh thinking, subagents to Workhorse A (medium) and Tool Summary to Lightweight C+ (low):
+Three tiers: SOTA (S+, S, S-), Workhorse (A+, A, A-, B+, B, B-) and Lightweight (C+, C). The default stack (settings.json `models.stack`, `DEFAULT_STACK` in `apps/shared/src/models.ts`) runs every grade at high thinking. The Lead defaults to SOTA S+ at medium thinking, a single factory's agent to SOTA S at high thinking, members and subagents to Workhorse A, and Tool Summary to Lightweight C:
 
 <!-- model-stack:start -->
-| Grade | Tier | Provider | Model ID | Thinking |
-| --- | --- | --- | --- | --- |
-| S+ | SOTA | `antigravity` | `gemini-4-neon` | `xhigh` |
-| S | SOTA | `openai-codex` | `gpt-6.2-astra` | `xhigh` |
-| S- | SOTA | `openai-codex` | `gpt-6.2-sol` | `max` |
-| A+ | Workhorse | `antigravity` | `claude-opus-5-5` | `high` |
-| A | Workhorse | `antigravity` | `gemini-4-hydrogen` | `xhigh` |
-| A- | Workhorse | `openai-codex` | `gpt-6.1-terra` | `max` |
-| B+ | Workhorse | `antigravity` | `claude-sonnet-5-5` | `high` |
-| B | Workhorse | `openrouter` | `anthropic/claude-haiku-5.5` | `high` |
-| B- | Workhorse | `openrouter` | `deepseek/deepseek-v4.1-flash-1017` | `high` |
-| C+ | Lightweight | `openai-codex` | `gpt-6-luna` | `high` |
-| C | Lightweight | `openrouter` | `z-ai/glm-5.3-flash` | `high` |
+| Tier | Model | OpenRouter id | $ in / out per 1M |
+| --- | --- | --- | --- |
+| S+ | Claude Opus 5.6 | `anthropic/claude-opus-5.6` | 4 / 20 |
+| S | GPT-6.3 Astra | `openai/gpt-6.3-astra` | 8 / 40 |
+| S- | Claude Sonnet 5.6 | `anthropic/claude-sonnet-5.6` | 2 / 10 |
+| A+ | Claude Opus 5.5 | `anthropic/claude-opus-5.5` | 4 / 20 |
+| A | GPT-6.2 Sol | `openai/gpt-6.2-sol` | 2 / 10 |
+| A- | Gemini 4 Hydrogen | `google/gemini-4-hydrogen` | 1.5 / 7.5 |
+| B+ | Kimi K3.1 Pro | `moonshotai/kimi-k3.1-pro` | 0.25 / 8.8 |
+| B | Claude Haiku 5.5 | `anthropic/claude-haiku-5.5` | 0.1 / 0.5 |
+| B- | DeepSeek V4.1 Flash 1017 | `deepseek/deepseek-v4.1-flash-1017` | 0.15 / 0.6 |
+| C+ | MiniMax M3.1 Flash | `minimax/minimax-m3.1-flash` | 0.07 / 0.3 |
+| C | GLM 5.3 Flash | `z-ai/glm-5.3-flash` | 0.15 / 0.5 |
 <!-- model-stack:end -->
 
 An OpenRouter stack row can pin one OpenRouter endpoint with `openrouterProvider`, its endpoint tag (`{ "grade": "B", "model": "<vendor>/<model>", "thinking": "high", "openrouterProvider": "azure/eu" }`): requests go there only, with no fallback. Use it when one endpoint matters, for example when an account requires zero data retention and OpenRouter's default routing would pick an endpoint that does not keep it. The endpoints and their tags: `https://openrouter.ai/api/v1/models/<model id>/endpoints`. Changing a row's model or switching its provider away from OpenRouter drops its pin.
@@ -36,13 +36,13 @@ UI: Settings > Agent settings (the Settings button under the message box, or `S`
 
 ## Remap a grade
 
-Edit `models.stack` in `.tsf/settings.json` (one line per grade) or turn tiers off and edit in Settings > Model:
+Edit `models.stack` in `.tsf/members/<id>/settings.json` (one line per grade) or turn tiers off and edit in Settings > Model:
 
 ```json
 { "grade": "B", "model": "<vendor>/<model>", "thinking": "high" }
 ```
 
-Any OpenRouter model id works. Models newer than pi-ai's built-in list are built from OpenRouter's live model list (cached in `.data/openrouter-models.json` for a day). An id OpenRouter does not list shows a warning banner and greys the grade out.
+Any OpenRouter model id works. Models newer than pi-ai's built-in list are built from OpenRouter's live model list (cached in `.data/members/<id>/openrouter-models.json` for a day). An id OpenRouter does not list shows a warning banner and greys the grade out.
 
 ## Context and compaction
 
@@ -58,17 +58,19 @@ Points that do not fit a smaller model's window are clamped automatically.
 
 ## Connect providers
 
+Select the member first. The Lead and each other member have separate provider lists, saved API keys, OAuth sessions and model assignments. Use `tsf -m member-1 auth status` for Member 1. Without `-m`, the CLI controls the Lead. The default stack uses OpenRouter. Change a grade under Full Model Names after connecting a subscription. For example, choose OpenAI Codex and GPT-6.3 Astra on the row for S.
+
 Use Settings > Model > Providers or run `tsf auth login openai-codex` for ChatGPT Plus/Pro (add `--device` for device-code sign-in) and `tsf auth login antigravity` for Google Antigravity (complete Google's callback). `tsf auth status` shows which accounts the factory can use.
 
 In Full Model Names, choose the provider on each row (`OpenRouter`, `Codex`, `Antigravity`, or a relay provider). Codex and Antigravity offer model lists; enter a `vendor/model` ID for OpenRouter; a relay offers the models it lists or declares. Settings files that omit `provider` use OpenRouter.
 
 Before the first Antigravity login, the factory shows bootstrap model metadata. Discovery replaces it with the account's catalog. A saved grade stays visible if its model disappears and shows as unavailable. Refresh in the Providers card or run `tsf auth refresh antigravity`.
 
-Subscriptions use the signed-in account (stored per factory in `.data/auth.json`). Traces and Spend show the estimated API-equivalent cost reported for each model call. OpenRouter grades, image tools, and the OpenRouter classifier route use `OPENROUTER_API_KEY` from the codebase root `.env`.
+Subscriptions use the signed-in account (stored per member in `.data/members/<id>/auth.json`). Traces and Spend show the estimated API-equivalent cost reported for each model call. OpenRouter grades use the member’s saved key first, then `OPENROUTER_API_KEY` from the codebase root `.env`. Image tools and the OpenRouter classifier route use the environment key.
 
 ## Relay providers
 
-A relay is any endpoint that speaks one of pi-ai's wire APIs: an OpenAI-compatible proxy, a Claude-compatible one, or Google's. Add it in Settings > Model > Providers (`+ Add provider`) or list it under `providers` in `.tsf/settings.json`. Its API key can live in `.env` (via `apiKeyEnv`) or be saved privately per factory in `.data/auth.json` (mode `0600`, never in `settings.json`); when both exist, the env variable wins. `providers` is optional: settings written before it existed stay valid.
+A relay is any endpoint that speaks one of pi-ai's wire APIs: an OpenAI-compatible proxy, a Claude-compatible one, or Google's. Add it in Settings > Model > Providers (`+ Add provider`) or list it under `providers` in `.tsf/members/<id>/settings.json`. Its API key can live in `.env` (via `apiKeyEnv`) or be saved privately per member in `.data/members/<id>/auth.json` (mode `0600`, never in `settings.json`); when both exist, the env variable wins. `providers` is optional: settings written before it existed stay valid.
 
 ```json
 {
@@ -86,7 +88,7 @@ A relay is any endpoint that speaks one of pi-ai's wire APIs: an OpenAI-compatib
 | `name` | 1 to 60 characters | What Settings > Providers, traces and warnings show |
 | `api` | `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai` | The wire format the endpoint expects: `/chat/completions`, `/responses`, `/v1/messages` with `x-api-key`, or `:generateContent` |
 | `baseUrl` | an http(s) URL | For `openai-*`, everything before `/chat/completions` or `/responses` (`https://relay.example/v1`). For `anthropic-messages`, the root (`https://relay.example`) or a `/v1` base |
-| `apiKeyEnv` | optional environment variable name | Where the key comes from in `.env` (`loadEnv` in `apps/shared/src/node/index.ts`). One variable may serve several providers. If omitted or unset, the factory reads the stored key for `id` from `.data/auth.json` (managed via Settings > Model > Providers or `PUT`/`DELETE /v1/auth/:provider/key`) |
+| `apiKeyEnv` | optional environment variable name | Where the key comes from in `.env` (`loadEnv` in `apps/shared/src/node/index.ts`). One variable may serve several providers. If omitted or unset, the factory reads the stored key for `id` from `.data/members/<id>/auth.json` (managed via Settings > Model > Providers or `PUT`/`DELETE /v1/auth/:provider/key`) |
 | `discoverModels` | true (default) or false | `GET {baseUrl}/models` for the model list. False keeps only the declared `models` |
 | `models[]` | `id`, `contextWindow`, `maxTokens`, `cost { input, output, cacheRead, cacheWrite }`, `reasoning`, `input ["text","image"]`, `thinkingLevelMap` | Metadata overrides for one model id, merged over whatever the built-in catalog matched. `cost` is dollars per million tokens. Declaring a model also puts it in the picker when discovery is off or the relay lists nothing |
 | `compat` | pi-ai compat flags | Extra wire quirks, merged over the relay defaults: `supportsStrictMode: false`, `maxTokensField: "max_tokens"`, `supportsReasoningEffort: true`, `supportsUsageInStreaming: true` |
@@ -105,7 +107,7 @@ At boot, and on every `tsf auth refresh <id>`, a free probe reads `GET {baseUrl}
 | `not_chat` | The chat route is missing (404/405): a website or a model directory, not a relay |
 | `no_models` | The chat route exists but the relay lists no models; declare them in `models` or refresh later |
 
-Discovery is cached per provider in `.data/relay-models/<id>.json` for a day. Boot reads the cache, never the network; a stale or missing cache refreshes in the background, and a manual refresh always fetches.
+Discovery is cached per provider in `.data/members/<id>/relay-models/<id>.json` for a day. Boot reads the cache, never the network; a stale or missing cache refreshes in the background, and a manual refresh always fetches.
 
 ### Model metadata
 
@@ -117,7 +119,7 @@ Each id a relay lists is matched against pi-ai's built-in catalog: exact id, the
 tsf auth status                  # built-in accounts and relays, with status, reason and model counts
 tsf auth refresh codekey         # re-probe and re-discover one relay (Antigravity and relays; always fetches)
 tsf auth test codekey            # one token through the chat route with the real key: proves key and route together
-tsf settings set models.stack='[...]'   # a stack row may name the relay id in provider
+tsf -m member-1 auth login openai-codex --device
 ```
 
-Settings > Providers lists every provider with its status badge, reason and models, and a Test button on each API-key provider (OpenRouter included). Adding and editing providers is still a `settings.json` edit; the UI only displays them.
+Settings > Model > Providers lets you add, edit and remove relays, save API keys, and check each provider's status and models. The Test button checks an API-key provider, including OpenRouter.

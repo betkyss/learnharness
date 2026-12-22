@@ -64,7 +64,7 @@ export interface SubagentDefaults {
 export const DEFAULT_SUBAGENTS: SubagentDefaults = { model: "A", thinking: "medium", maxSpend: 0.25, maxMinutes: 10, maxRunning: 4 };
 
 /** Extensions a subagent may never run: no subagents of their own, no factory control, no jobs. */
-export const SUBAGENT_BLOCKED_EXTENSIONS = ["factory", "subagents", "tsf", "jobs", "identity", "tool-summary"] as const;
+export const SUBAGENT_BLOCKED_EXTENSIONS = ["factory", "subagents", "tsf", "jobs", "identity", "tool-summary", "team"] as const;
 
 /** POST /v1/subagents, and subagent_run's arguments as the service takes them. */
 export interface SubagentSpec {

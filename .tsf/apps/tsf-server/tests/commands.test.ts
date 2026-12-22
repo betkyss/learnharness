@@ -5,7 +5,7 @@ import { test } from "node:test";
 import type { TracesPage } from "@tsf/shared";
 import { checkKanbanGuard } from "../harness_engineering/kanban/guard.ts";
 import { createWorktree, git } from "../src/factory/worktree.ts";
-import { boot, tempDir } from "./boot.ts";
+import { boot, tempDir } from "./domain-boot.ts";
 
 const id = "deploy-repair-67a227604";
 const installer = ".tsf/scripts/deploy.sh";

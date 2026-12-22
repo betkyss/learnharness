@@ -65,7 +65,7 @@ async function fromMac(host: string, window: LearningWindow, signal: AbortSignal
 
 export async function readSource(job: JobContext, window: LearningWindow, read = fromMac) {
   if (window.source === "local") return collect(job.rootDir, window.end, window.start);
-  const { sshHost, probeIntervalSec } = job.factory.settings.get().kanban;
+  const { sshHost, probeIntervalSec } = job.factory.learningSource();
   for (;;) {
     job.signal.throwIfAborted();
     const snapshot = await read(sshHost, window, job.signal);

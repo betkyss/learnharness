@@ -14,11 +14,11 @@ sync target:
 pull target:
     bash deploy.sh pull {{target}}
 
-# Stop here, move the factory's data there
+# Unsupported in LearnHarness. Fail before stopping services or transferring credentials.
 move target:
     bash deploy.sh move {{target}}
 
-# Service, health and the factory's status
+# Service, health and every member's status
 status target:
     bash deploy.sh status {{target}}
 
@@ -30,7 +30,7 @@ logs target:
 open target:
     bash deploy.sh open {{target}}
 
-# Run a tsf command on the device: cli exe:my-vm send "hi" --wait 60
+# Run a tsf command on the device: cli exe:my-vm send "hi" --wait 60, cli exe:my-vm -m member-1 status
 cli target *args:
     shift; bash deploy.sh cli {{target}} "$@"
 

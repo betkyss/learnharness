@@ -4,6 +4,7 @@
 // Saves to settings.json `navBars`; the agent does the same with tsf_settings.
 import { computed, ref } from "vue";
 import { ArrowLeft, ArrowRight, EyeOff, Plus, RotateCcw, Trash2 } from "@lucide/vue";
+import { barName } from "../../lib/lists";
 import { DEFAULT_NAV_BARS, MAX_SPACERS, NAV_BARS, NAV_WIDTHS, navItemInfo, type NavBarId, type NavBars, type NavItemId, type NavWidth } from "@tsf/shared";
 import CoreFourIcon from "../CoreFourIcon.vue";
 import NavAddModal from "../NavAddModal.vue";
@@ -25,7 +26,8 @@ const adding = ref<NavBarId>();
 const picked = computed(() => (selected.value ? bars.value[selected.value.bar][selected.value.index] : undefined));
 /** The pieces that show, with where they sit in the full list. */
 const pieces = (bar: NavBarId) => bars.value[bar].map((item, index) => ({ item, index })).filter((p) => p.item.visible);
-const barLabel = (id: NavBarId) => NAV_BARS.find((b) => b.id === id)!.label;
+/** The bars' names ask the member's list: the Lead's list bar is Conversations, a Running Factory's says Reports. */
+const barLabel = (id: NavBarId) => barName(id, factory.value);
 
 /** Apply one change to a copy of every bar and save all four. */
 function change(fn: (next: NavBars) => void) {
@@ -137,7 +139,7 @@ async function reset() {
     <div class="bar-editors">
       <section v-for="bar in NAV_BARS" :key="bar.id" class="bar-editor">
         <div class="bar-editor-head">
-          <h4 class="eyebrow">{{ bar.label }}</h4>
+          <h4 class="eyebrow">{{ barLabel(bar.id) }}</h4>
           <span class="spacer" />
           <button class="btn small ghost" @click="adding = bar.id"><Plus :size="13" />Add</button>
         </div>

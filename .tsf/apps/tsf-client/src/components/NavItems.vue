@@ -23,7 +23,9 @@ import { DEFAULT_NAV_BARS, duration, navItemInfo, navItemTab, tokens, until, usd
 import ContextBar from "./ContextBar.vue";
 import CountUp from "./CountUp.vue";
 import CoreFourIcon from "./CoreFourIcon.vue";
+import JobRunner from "./JobRunner.vue";
 import ModelPicker from "./ModelPicker.vue";
+import ConversationFilter from "./team/ConversationFilter.vue";
 import { keyLabel } from "../lib/hotkeys";
 import { settingsTab } from "../lib/settings-tabs";
 import {
@@ -43,7 +45,10 @@ import {
 } from "../lib/store";
 
 const props = defineProps<{ bar: NavBarId }>();
-const items = computed(() => (factory.value?.settings.navBars ?? DEFAULT_NAV_BARS)[props.bar].filter((n) => n.visible));
+// An item for another kind of list (the Lead's conversation filter on a pages list) takes no room.
+const items = computed(() =>
+  (factory.value?.settings.navBars ?? DEFAULT_NAV_BARS)[props.bar].filter((n) => n.visible && (factory.value?.member.list === "kanban" || !["macbookStatus","boardView","modeSwitch","newTicket"].includes(n.id)) && (n.id !== "conversationFilter" || factory.value?.member.list === "conversations")),
+);
 /** The top bar's buttons are full size; the panel heads use small ones. */
 const small = computed(() => props.bar !== "global");
 const size = computed(() => (small.value ? 16 : 18));
@@ -168,6 +173,7 @@ async function newSession() {
         <strong><CountUp :value="factory.spend.today" :format="usd" /></strong><span class="faint">today</span>
       </span>
 
+      <JobRunner v-else-if="item.id === 'runJob'" :small="small" :size="size" />
       <template v-else-if="item.id === 'panels'">
         <button class="icon-btn" :class="{ on: ui.layout.list, small, labeled }" :title="`List (${keyLabel('list')})`" aria-label="Toggle the list" @click="togglePanel('list')">
           <PanelLeft :size="size" /><span v-if="labeled" class="btn-label">List</span>
@@ -187,16 +193,17 @@ async function newSession() {
       <button
         v-else-if="item.id === 'unselect'"
         class="icon-btn"
-        :class="{ small }"
+        :class="{ small, labeled }"
         :title="`Unselect (${keyLabel('unfocus')})`"
-        aria-label="Unselect the open item"
-        :disabled="!hasActiveItem"
+        :aria-label="factory?.member.list === 'conversations' ? 'Close the open conversation' : 'Unselect the open page'"
+        :disabled="factory?.member.list === 'conversations' ? !ui.activeConversation : !ui.activePage"
         @click="closePage()"
       >
-        <SquareDashed :size="size" />
+        <SquareDashed :size="size" /><span v-if="labeled" class="btn-label">Unselect</span>
       </button>
 
-      <button v-else-if="item.id === 'newFolder' && ui.viewMode === 'pages' && factory?.settings.pages.folders !== false" class="icon-btn" :class="{ small, labeled }" title="New folder" aria-label="New folder" @click="requestNewFolder()">
+      <ConversationFilter v-else-if="item.id === 'conversationFilter' && factory?.member.list === 'conversations'" />
+      <button v-else-if="item.id === 'newFolder' && factory?.member.id !== 'analyst' && ui.viewMode === 'pages' && factory?.settings.pages.folders !== false" class="icon-btn" :class="{ small, labeled }" title="New folder" aria-label="New folder" @click="requestNewFolder()">
         <FolderPlus :size="size" /><span v-if="labeled" class="btn-label">New folder</span>
       </button>
 

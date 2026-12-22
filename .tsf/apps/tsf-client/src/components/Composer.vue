@@ -1,95 +1,20 @@
 <script setup lang="ts">
 // The message box. Enter sends, Shift Enter adds a line. While the agent works, a message queues after the run or steers
 // into it, as "When busy" says; Stop ends the run. Settings opens Settings > Agent settings. Images dropped on it upload
-// to the server and go with the next message, which the agent reads them from. Up and Down walk the prompt history.
+// to the server and go with the next message, which the agent reads them from. Up and Down walk the prompt history. @
+// opens the member picker: a mention tells this agent which member you mean.
 import { computed, nextTick, ref, watch } from "vue";
 import { ImagePlus, LoaderCircle, SendHorizontal, SlidersHorizontal, Square, X } from "@lucide/vue";
+import MentionMenu from "./team/MentionMenu.vue";
 import { keyLabel } from "../lib/hotkeys";
+import { useMentions } from "../lib/mentions";
+import { usePromptHistory } from "../lib/prompt-history";
 import { abort, agent, factory, openSettings, send, toast, ui, uploadImage } from "../lib/store";
 
-/** Prompt history: what you sent, and what you cleared without sending, newest last, kept in this browser. */
-const HISTORY_KEY = "tsf.promptHistory";
-const HISTORY_MAX = 100;
-const history: string[] = (() => {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((entry): entry is string => typeof entry === "string") : [];
-  } catch {
-    return [];
-  }
-})();
-/** Where Up and Down are: history.length is the draft being written. */
-let cursor = history.length;
-let draft = "";
-/** The fullest text since the box was last empty: what clearing it saves, not the last letter left. */
-let typed = "";
-
-function remember(entry: string) {
-  const prompt = entry.trim();
-  if (!prompt) return;
-  const seen = history.lastIndexOf(prompt);
-  if (seen >= 0) history.splice(seen, 1);
-  history.push(prompt);
-  if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX);
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
-  cursor = history.length;
-}
-
-/** Step through the history; past the newest entry the draft comes back. False when there is nowhere to go. The caret
- * lands where the next press in the same direction keeps walking: the start going back, the end going forward. */
-function recall(step: -1 | 1): boolean {
-  const next = cursor + step;
-  if (next < 0 || next > history.length) return false;
-  if (cursor === history.length) draft = text.value;
-  cursor = next;
-  text.value = cursor === history.length ? draft : history[cursor];
-  typed = text.value;
-  void nextTick(() => {
-    grow();
-    const el = box.value;
-    if (el) el.selectionStart = el.selectionEnd = step < 0 ? 0 : el.value.length;
-  });
-  return true;
-}
-
-/** Whether the caret is on the box's first or last line as shown, wrapped lines counted: a hidden copy of the box with
- * zero-width marks at the start, the caret and the end says which line each sits on. */
-function caretLines(el: HTMLTextAreaElement): { first: boolean; last: boolean } {
-  const style = getComputedStyle(el);
-  const mirror = document.createElement("div");
-  for (const key of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "wordSpacing", "lineHeight", "textTransform", "textIndent", "tabSize"] as const)
-    mirror.style[key] = style[key];
-  Object.assign(mirror.style, {
-    position: "absolute",
-    visibility: "hidden",
-    top: "0",
-    left: "-9999px",
-    whiteSpace: "pre-wrap",
-    overflowWrap: "break-word",
-    width: `${el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)}px`,
-  });
-  const mark = () => Object.assign(document.createElement("span"), { textContent: "\u200b" });
-  const [start, caret, end] = [mark(), mark(), mark()];
-  mirror.append(start, el.value.slice(0, el.selectionStart), caret, el.value.slice(el.selectionStart), end);
-  document.body.append(mirror);
-  const lines = { first: Math.abs(caret.offsetTop - start.offsetTop) < 2, last: Math.abs(caret.offsetTop - end.offsetTop) < 2 };
-  mirror.remove();
-  return lines;
-}
-
-/** Typing makes the text the draft again; emptying the box saves what it held. Editing a recalled prompt makes it the
- * draft, and the draft it replaces goes into the history, so Up still finds it. */
 function onInput() {
   grow();
-  if (cursor !== history.length) {
-    remember(draft);
-    draft = "";
-  }
-  cursor = history.length;
-  if (!text.value) {
-    remember(typed);
-    typed = "";
-  } else if (text.value.length >= typed.length) typed = text.value;
+  mentions.update();
+  prompts.onInput();
 }
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -126,6 +51,9 @@ async function drop(e: DragEvent) {
 
 const text = ref("");
 const box = ref<HTMLTextAreaElement>();
+const prompts = usePromptHistory("tsf.promptHistory", text, box, () => grow());
+/** Mentions in this agent's own box: every member but this one, and @all. */
+const mentions = useMentions(box, text, () => (factory.value ? [factory.value.member.id] : []));
 const busy = computed(() => agent.value.running);
 const mode = computed(() => factory.value?.settings.agent.whenBusy ?? "steer");
 
@@ -139,8 +67,7 @@ async function submit() {
   const content = text.value.trim();
   const images = attached.value;
   if ((!content && !images.length) || uploading.value) return;
-  remember(content);
-  typed = "";
+  prompts.sent(content);
   text.value = "";
   attached.value = [];
   await nextTick();
@@ -155,18 +82,14 @@ async function stop() {
   if (await abort()) toast("Stopped the agent");
 }
 function onKey(e: KeyboardEvent) {
+  if (mentions.onKey(e)) return;
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     void submit();
     return;
   }
   // Up on the first line and Down on the last walk the history, as in a shell. Anywhere else they move the caret.
-  const el = box.value;
-  if (!el || e.isComposing || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || el.selectionStart !== el.selectionEnd) return;
-  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-  const lines = caretLines(el);
-  if (e.key === "ArrowUp" && lines.first && recall(-1)) e.preventDefault();
-  else if (e.key === "ArrowDown" && lines.last && recall(1)) e.preventDefault();
+  prompts.onKey(e);
 }
 watch(
   () => ui.composerFocus,
@@ -188,14 +111,18 @@ watch(
       <span v-for="n in uploading" :key="`up-${n}`" class="attached-image pending"><LoaderCircle :size="16" class="spin" /></span>
     </div>
     <div class="composer-box">
+      <MentionMenu v-if="mentions.open.value" :options="mentions.options.value" :index="mentions.index.value" @pick="mentions.pick" />
       <textarea
         ref="box"
+        data-composer
         v-model="text"
         rows="1"
         :placeholder="busy ? (mode === 'steer' ? 'Steer the current run' : 'Queue a message for after this run') : `Message ${factory?.settings.agentName || 'the agent'}`"
         aria-label="Message the agent"
         @input="onInput"
         @keydown="onKey"
+        @click="mentions.update"
+        @blur="mentions.close"
       />
     </div>
     <div class="composer-actions">

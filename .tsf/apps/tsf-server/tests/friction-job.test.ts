@@ -7,7 +7,7 @@ import { LEARNING_FOLDER, LEARNING_SUMMARY, rangeTitle, type Ticket, type JobRun
 import { call, say, type FauxRule } from "#durable";
 import { ticketsTool } from "../harness_engineering/kanban/tools/tickets.ts";
 import { FAUX_RULES } from "../harness_engineering/index.ts";
-import { boot, send, tempDir } from "./boot.ts";
+import { boot, send, tempDir } from "./domain-boot.ts";
 import { DAY, JOB, defaults } from "../src/learning-friction/config.ts";
 import { hash, project, type Row } from "../src/learning-friction/history.ts";
 import { inspect, deduplicate, summarize, investigationPrompt, checkInvestigation, checkRepairs } from "../src/learning-friction/analysis.ts";

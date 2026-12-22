@@ -9,11 +9,13 @@ import { learningEpisodeTool, learningGroupArchiveTool } from "./tools/episode.t
 import { jobsListTool, jobsReadTool, jobsRunTool, jobsStopTool } from "./tools/jobs.ts";
 
 export function jobsExtension(deps: FactoryDeps): ExtensionEntry {
+  const reports = !["developer", "lead"].includes(deps.member.id);
   return {
     extension: defineExtension({
       name: "jobs",
-      tools: [jobsListTool(deps), jobsRunTool(deps), jobsReadTool(deps), jobsStopTool(deps), learningEpisodeTool(deps), learningGroupArchiveTool(deps)],
-      sections: [fileSection("jobs", join(deps.config.harnessDir, "jobs", "prompt.md"), deps)],
+      tools: [jobsListTool(deps), jobsRunTool(deps), jobsReadTool(deps), jobsStopTool(deps), ...(reports ? [learningEpisodeTool(deps), learningGroupArchiveTool(deps)] : [])],
+      sections: [fileSection("jobs", join(deps.config.harnessDir, "jobs", "prompt.md"), deps),
+        ...(reports ? [fileSection("learning", join(deps.config.harnessDir, "jobs", "learning.md"), deps)] : [])],
     }),
     title: "Durable jobs",
     description: "jobs_list, jobs_run, jobs_read and jobs_stop: start prebuilt workflows of code plus agents, get a run id, read the result any time after.",

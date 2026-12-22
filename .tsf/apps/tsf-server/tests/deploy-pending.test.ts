@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DEPLOY_PENDING_JOB_ID, type JobRunInfo } from "@tsf/shared";
 import { deployDiagnostic, type DeployExecutor, type PendingDeployOutcome } from "../src/factory/deploy.ts";
-import { boot, tempDir } from "./boot.ts";
+import { boot, tempDir } from "./domain-boot.ts";
 
 test("the deploy diagnostic keeps the compiler error even when stderr ends in a long warning", () => {
   const key = "synthetic-secret-0123";

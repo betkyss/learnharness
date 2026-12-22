@@ -35,6 +35,8 @@ export interface JobStep {
 }
 
 export interface JobRunInfo {
+  /** Before the split all job steps ran in Developer’s inherited context. */
+  traceMember?: string;
   id: number;
   jobId: string;
   jobName: string;

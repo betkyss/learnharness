@@ -5,9 +5,10 @@
 // A tick every 10 s fires whatever came due since the last tick, once: the run row is unique per (entry, scheduled
 // time) and the send carries a request id built from the same pair, so a restart or a retry never runs anything twice.
 // Runs missed while the server was down are skipped, not replayed.
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { Cron } from "croner";
-import { LEARNING_JOB, LEARNING_SCHEDULE, cronKind, describeCron, slug, type CronJob, type CronStatus, type JobInfo } from "@tsf/shared";
+import { LEARNING_BUDGET, type Settings, LEARNING_JOB, LEARNING_SCHEDULE, cronKind, describeCron, slug, type CronJob, type CronStatus, type JobInfo } from "@tsf/shared";
 import type { LoggerLike } from "#durable";
 import type { Bus } from "./bus.ts";
 import { cronError, SettingsError, validateJob, type SettingsStore } from "./settings.ts";
@@ -26,6 +27,13 @@ export type CronFired = { submissionId: number; queued: boolean; jobRunId?: numb
 
 const TICK_MS = 10_000;
 
+// Do not carry scheduled consent over to a different delivery route or budget.
+// Store only a digest in the Analyst's personal database, outside the legacy schema.
+const approvalKey = "learnharness.schedule.routing";
+export function learningRoute(s: Settings) {
+  return createHash("sha256").update(JSON.stringify([LEARNING_BUDGET, s.providers, s.models.stack])).digest("hex");
+}
+
 export class CronService {
   private readonly settings: SettingsStore;
   private readonly db: DatabaseSync;
@@ -37,7 +45,13 @@ export class CronService {
   private timer?: ReturnType<typeof setTimeout>;
   private cursor = Date.now();
 
-  constructor(settings: SettingsStore, db: DatabaseSync, bus: Bus, log: LoggerLike) {
+  private owner?: string;
+  private approvals?: DatabaseSync;
+  private importedRoute?: string;
+  constructor(settings: SettingsStore, db: DatabaseSync, bus: Bus, log: LoggerLike, owner?: string, personal?: DatabaseSync, importedRoute?: string) {
+    this.approvals = owner === "analyst" ? personal : undefined;
+    this.importedRoute = importedRoute;
+    this.owner = owner;
     this.settings = settings;
     this.db = db;
     this.bus = bus;
@@ -89,6 +103,10 @@ export class CronService {
 
   // Human permission belongs to this schedule only. Manual runs are authorized by the person starting them.
   private checkLearning(job: CronJob, consent: boolean, current?: CronJob) {
+    if (this.owner === "analyst" && (job.job !== LEARNING_JOB || job.id !== LEARNING_JOB))
+      throw new SettingsError("Analyst owns only the learning schedule.");
+    if (this.owner === "developer" && (job.job === LEARNING_JOB || job.id === LEARNING_JOB))
+      throw new SettingsError("Use Analyst for the learning schedule.");
     if (job.job !== LEARNING_JOB || !job.enabled) return;
     if (this.settings.get().cron.some(c => c.enabled && c.job === LEARNING_JOB && c.id !== job.id))
       throw new SettingsError("Ежедневный анализ уже включён в Cron.");
@@ -98,11 +116,15 @@ export class CronService {
   }
 
   learningAllowed(job: CronJob) {
-    return !!this.db.prepare("SELECT 1 FROM learning_schedules WHERE id = ? AND schedule = ?").get(job.id, job.schedule);
+    if (!this.db.prepare("SELECT 1 FROM learning_schedules WHERE id = ? AND schedule = ?").get(job.id, job.schedule)) return false;
+    if (this.owner !== "analyst") return true;
+    const saved = this.approvals?.prepare("SELECT value FROM meta WHERE key = ?").get(approvalKey)?.value;
+    return (saved ?? this.importedRoute) === learningRoute(this.settings.get());
   }
 
   private saveLearning(job: CronJob) {
     if (job.job === LEARNING_JOB && job.enabled) {
+      this.approvals?.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)").run(approvalKey, learningRoute(this.settings.get()));
       this.db.prepare("INSERT OR IGNORE INTO learning_schedules VALUES (?, ?, ?)").run(job.id, job.schedule, Date.now());
     } else this.db.prepare("DELETE FROM learning_schedules WHERE id = ?").run(job.id);
   }
@@ -163,9 +185,10 @@ export class CronService {
     this.gate = gate;
   }
 
-  start(send: CronSender, runJob?: CronJobRunner): void {
+  start(send: CronSender, runJob?: CronJobRunner, automatic = true): void {
     this.send = send;
     this.runJob = runJob;
+    if (!automatic) return;
     this.cursor = Date.now();
     const loop = () => {
       this.timer = setTimeout(() => {
@@ -185,6 +208,8 @@ export class CronService {
     this.cursor = now;
     for (const job of this.settings.get().cron) {
       if (!job.enabled || cronError(job.schedule)) continue;
+      if (this.owner === "analyst" && (job.job !== LEARNING_JOB || job.id !== LEARNING_JOB)) continue;
+      if (this.owner === "developer" && (job.job === LEARNING_JOB || job.id === LEARNING_JOB)) continue;
       const cron = new Cron(job.schedule, { paused: true, ...(job.job === LEARNING_JOB ? { timezone: "Europe/Moscow" } : {}) });
       let due: number | undefined;
       for (let at = cron.nextRun(new Date(since)), n = 0; at && at.getTime() <= now && n < 1000; at = cron.nextRun(at), n++) due = at.getTime();

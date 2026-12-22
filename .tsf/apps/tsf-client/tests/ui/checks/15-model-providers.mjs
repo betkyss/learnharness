@@ -5,7 +5,10 @@ export async function run(t) {
   const fails = [];
   try {
     // Start with subscriptions only. OpenRouter stays visible while any grade uses it.
-    const subscriptions = saved.models.stack.filter((row) => row.provider === "openai-codex" || row.provider === "antigravity");
+    const subscriptions = [
+      { grade: "S", provider: "openai-codex", model: "gpt-6.2-astra", thinking: "xhigh" },
+      { grade: "A", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "high" },
+    ];
     await t.api("PATCH", "/v1/settings", { models: { stack: subscriptions } });
     const p = await t.open({ width: 1440, height: 900 });
     await p.locator(".ticket-stage").click({ position: { x: 5, y: 5 } });

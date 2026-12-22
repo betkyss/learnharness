@@ -21,7 +21,9 @@ export async function run(t) {
     await card.waitFor();
     const made = (await frame.locator("#made").textContent())?.trim();
     const old = (await frame.locator("#old").textContent())?.trim();
-    if (made !== "3h ago") fails.push(`data-ago reads "${made}", not "3h ago"`);
+    // The page kit uses calendar days, including in the first three hours after midnight.
+    const expected = await p.evaluate((at) => new Date(at).toDateString() === new Date().toDateString() ? "3h ago" : "yesterday", now - 3 * 3600_000);
+    if (made !== expected) fails.push(`data-ago reads "${made}", expected "${expected}"`);
     if (!/^(yesterday|2 days ago)$/.test(old ?? "")) fails.push(`data-ago a day back reads "${old}"`);
     const labels = (await frame.locator(".chart svg text").allTextContents()).filter((s) => /ago|today/.test(s));
     if (!labels.includes("today") || !labels.some((l) => l === "6d ago")) fails.push(`ago chart labels: ${labels.join(", ")}`);

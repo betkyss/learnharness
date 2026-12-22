@@ -4,7 +4,8 @@
 // starts (a restart, a new context, a compaction) or when you load them now; lazy ones load when their condition applies.
 import { computed, ref } from "vue";
 import { Heart, RefreshCw, ThumbsDown, ThumbsUp, Trash2 } from "@lucide/vue";
-import { ago, nextWeight, weightLabel, type Preference } from "@tsf/shared";
+import { nextWeight, weightLabel, type Preference } from "@tsf/shared";
+import { ago } from "../../lib/clock";
 import { createPreference, deletePreference, factory, loadPreferences, openPage, toast, ui, updatePreference } from "../../lib/store";
 
 const list = computed(() => factory.value?.preferences ?? []);

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { FactoryDeps } from "../src/factory/deps.ts";
 import { duplicateProofWarning, validateSteps } from "../harness_engineering/kanban/tools/screenshot.ts";
 import { resolveExternalProof } from "../harness_engineering/kanban/tools/tickets.ts";
-import { tempDir } from "./boot.ts";
+import { tempDir } from "./domain-boot.ts";
 
 test("validateSteps rejects incomplete steps and accepts valid ones", () => {
   assert.equal(validateSteps(undefined), undefined);

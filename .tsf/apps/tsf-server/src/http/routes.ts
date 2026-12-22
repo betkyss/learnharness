@@ -4,8 +4,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { RequestHandler } from "express";
 import {
+  CONVERSATION_STATUSES,
+  ENGINEER,
+  TEAM_ROUTES,
   isGrade,
   isThinking,
+  type ConversationStatus,
+  type TeamRef,
+  type TeamSettingsPatch,
   toMarkdown,
   toTranscript,
   type AuthLoginMethod,
@@ -24,6 +30,7 @@ import {
 import { toQuestions } from "../../harness_engineering/classifier/tools/ask-classifier-model.ts";
 import { createLearningTicket } from "../learning-friction/ticket.ts";
 import type { Factory } from "../factory/factory.ts";
+import type { Team } from "../team/team.ts";
 import type { ThemeInput } from "../factory/themes.ts";
 import { IMAGE_FILE, ImageError, imagesDir, saveUpload } from "../images/index.ts";
 import { ApiFault, invalid, notFound } from "./errors.ts";
@@ -62,10 +69,14 @@ const themeInput = (b: Body): ThemeInput => ({
 /** A folder to move into: absent leaves it, null or "" is the top of the list. */
 const folderArg = (b: Body, key: string): string | null | undefined => (b[key] === null ? null : str(b, key, 48));
 
-export function routes(factory: Factory, hub: StreamHub): Record<RouteId, RequestHandler> {
+/** One member's routes: every route but the team's, mounted under /m/<id> (and unprefixed for the Lead). */
+export type MemberRouteId = Exclude<RouteId, TeamRouteId>;
+type TeamRouteId = (typeof TEAM_ROUTES)[number];
+
+export function routes(factory: Factory, hub: StreamHub): Record<MemberRouteId, RequestHandler> {
   const agent = () => factory.agent();
   return {
-    health: (_req, res) => res.json({ ok: true, name: factory.settings.get().name, version: factory.config.version }),
+    health: (_req, res) => res.json({ ok: true, name: factory.settings.get().name, member: factory.member.id, version: factory.config.version }),
     state: (_req, res) => res.json(factory.state()),
     stream: async (req, res) => {
       if (hub.closing) return res.status(503).end();
@@ -597,10 +608,108 @@ export function routes(factory: Factory, hub: StreamHub): Record<RouteId, Reques
 
     ui: (req, res) => {
       const command = body(req);
-      if (!["focus", "unfocus", "mode", "layout", "toast", "settings"].includes(String(command.action)))
-        throw invalid('action must be "focus", "unfocus", "mode", "layout", "toast" or "settings"');
-      factory.ui(command as never);
+      if (!["focus", "unfocus", "mode", "layout", "toast", "settings", "member"].includes(String(command.action)))
+        throw invalid('action must be "focus", "unfocus", "mode", "layout", "toast", "settings" or "member"');
+      // Bringing a member to the front is the team's: it reaches every screen, whichever member it shows.
+      if (command.action === "member") factory.team.ui({ action: "member", id: str(command, "id", 40) ?? "" });
+      else factory.ui(command as never);
       res.json({ ok: true });
+    },
+  };
+}
+
+/** The team's routes: mounted once, never under /m/<id>. The engineer posts in conversations from here. */
+export function teamRoutes(team: Team, hub: StreamHub): Record<TeamRouteId, RequestHandler> {
+  const list = (v: unknown, key: string): string[] | undefined => {
+    if (v === undefined) return undefined;
+    if (typeof v === "string") return v.split(",").map((x) => x.trim()).filter(Boolean);
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw invalid(`${key} is a list of member ids`);
+    return v as string[];
+  };
+  const refs = (v: unknown) => {
+    if (v === undefined) return undefined;
+    if (!Array.isArray(v)) throw invalid("refs is a list of { member, item }");
+    return v as TeamRef[];
+  };
+  return {
+    teamGet: (_req, res) => res.json(team.state()),
+    teamPatch: (req, res) => {
+      team.settings.patch(body(req) as TeamSettingsPatch);
+      res.json(team.state());
+    },
+    teamStream: async (req, res) => {
+      if (hub.closing) return res.status(503).end();
+      await hub.serveTeam(team, req, res);
+    },
+    conversationList: (req, res) => {
+      const status = typeof req.query.status === "string" && req.query.status ? req.query.status : undefined;
+      if (status && !(CONVERSATION_STATUSES as readonly string[]).includes(status)) throw invalid(`status is one of: ${CONVERSATION_STATUSES.join(", ")}`);
+      res.json(
+        team.service.list({
+          status: status as ConversationStatus | undefined,
+          q: typeof req.query.q === "string" ? req.query.q : undefined,
+          limit: int(req.query.limit, "limit"),
+          offset: int(req.query.offset, "offset"),
+          archived: req.query.archived === "include" || req.query.archived === "only" ? req.query.archived : "exclude",
+        }),
+      );
+    },
+    conversationGet: (req, res) => {
+      if (!team.service.get(param(req.params.id))) throw notFound(`No conversation ${req.params.id}`);
+      res.json(
+        team.service.read(param(req.params.id), {
+          after: typeof req.query.after === "string" ? req.query.after : undefined,
+          limit: int(req.query.limit, "limit"),
+          offset: int(req.query.offset, "offset"),
+        }),
+      );
+    },
+    conversationCreate: (req, res) => {
+      const b = body(req);
+      const sent = team.service.send({
+        from: ENGINEER,
+        to: list(b.to, "to") ?? [team.settings.get().lead],
+        text: str(b, "text", 8000) ?? "",
+        title: str(b, "title", 80) ?? "",
+        refs: refs(b.refs),
+        requestId: `engineer:${str(b, "requestId", 128) ?? crypto.randomUUID()}`,
+      });
+      res.status(201).json(sent);
+    },
+    conversationPost: (req, res) => {
+      const b = body(req);
+      if (!team.service.get(param(req.params.id))) throw notFound(`No conversation ${req.params.id}`);
+      const sent = team.service.send({
+        from: ENGINEER,
+        to: list(b.to, "to"),
+        text: str(b, "text", 8000) ?? "",
+        conversationId: param(req.params.id),
+        refs: refs(b.refs),
+        requestId: `engineer:${str(b, "requestId", 128) ?? crypto.randomUUID()}`,
+      });
+      res.status(201).json(sent);
+    },
+    conversationDecide: (req, res) => {
+      const b = body(req);
+      const msg = param(req.params.mid);
+      if (!team.service.get(param(req.params.id))) throw notFound(`No conversation ${req.params.id}`);
+      const value = Array.isArray(b.value) ? list(b.value, "value") : typeof b.value === "number" ? b.value : str(b, "value", 200);
+      if (b.ignored !== undefined && typeof b.ignored !== "boolean") throw invalid("ignored is true or false");
+      res.json(team.service.decide(msg, { value, other: str(b, "other", 2000), ignored: b.ignored === true }));
+    },
+    decisionList: (_req, res) => res.json(team.service.openDecisions()),
+    conversationPromptGet: (_req, res) => res.json(team.handle.conversationPrompt()),
+    conversationPromptSet: (req, res) => res.json(team.handle.setConversationPrompt(str(body(req), "template", 40_000) ?? "")),
+    conversationUpdate: (req, res) => {
+      const b = body(req);
+      const status = str(b, "status", 12);
+      if (status !== undefined && !(CONVERSATION_STATUSES as readonly string[]).includes(status)) throw invalid(`status is one of: ${CONVERSATION_STATUSES.join(", ")}`);
+      if (b.archived !== undefined && typeof b.archived !== "boolean") throw invalid("archived is true or false");
+      const id = param(req.params.id);
+      if (b.title !== undefined || status !== undefined || b.summary !== undefined)
+        team.service.update(id, { title: str(b, "title", 80), status: status as ConversationStatus | undefined, summary: str(b, "summary", 400) }, ENGINEER);
+      if (b.archived !== undefined) team.service.archive(id, b.archived as boolean, ENGINEER);
+      res.json(team.service.get(id));
     },
   };
 }

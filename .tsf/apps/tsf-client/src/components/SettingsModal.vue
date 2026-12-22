@@ -20,6 +20,9 @@ import PromptTab from "./settings/PromptTab.vue";
 import ThemeTab from "./settings/ThemeTab.vue";
 import ToolsTab from "./settings/ToolsTab.vue";
 import TracesTab from "./settings/TracesTab.vue";
+import CollaborationTab from "./settings/CollaborationTab.vue";
+import ConversationPromptTab from "./settings/ConversationPromptTab.vue";
+import LeadConversationsTab from "./settings/LeadConversationsTab.vue";
 import { keyLabel } from "../lib/hotkeys";
 import { SETTINGS_TABS } from "../lib/settings-tabs";
 import { factory, ui, type SettingsTab } from "../lib/store";
@@ -42,16 +45,20 @@ const VIEWS: Record<SettingsTab, Component> = {
   animations: AnimationsTab,
   navBars: NavBarsTab,
   hotkeys: HotkeysTab,
+  conversations: LeadConversationsTab,
+  conversationPrompt: ConversationPromptTab,
+  collaboration: CollaborationTab,
 };
-/** Menu sections in order (lib/settings-tabs.ts), each with its view. */
-const TABS = SETTINGS_TABS.map((t) => ({ ...t, view: VIEWS[t.id] }));
-const current = computed(() => TABS.find((t) => t.id === ui.settings.tab) ?? TABS[0]);
+/** Menu sections in order (lib/settings-tabs.ts), each with its view. The Lead's section shows while the Lead is in front. */
+const TABS = computed(() => SETTINGS_TABS.filter((t) => (!t.lead || factory.value?.member.lead) && (t.id !== "kanban" || factory.value?.member.list === "kanban")).map((t) => ({ ...t, view: VIEWS[t.id] })));
+const current = computed(() => TABS.value.find((t) => t.id === ui.settings.tab) ?? TABS.value[0]);
 </script>
 
 <template>
   <Transition name="modal">
     <div v-if="ui.settings.open && factory" class="backdrop" @mousedown.self="ui.settings.open = false">
       <section class="modal" role="dialog" aria-modal="true" aria-label="Settings">
+        <button class="icon-btn modal-close" aria-label="Close settings" @click="ui.settings.open = false"><X :size="18" /></button>
         <nav class="modal-nav">
           <h2>Settings</h2>
           <template v-for="(tab, i) in TABS" :key="tab.id">
@@ -67,9 +74,8 @@ const current = computed(() => TABS.find((t) => t.id === ui.settings.tab) ?? TAB
           </template>
         </nav>
         <div class="modal-body">
-          <button class="icon-btn modal-close" aria-label="Close settings" @click="ui.settings.open = false"><X :size="18" /></button>
           <Transition name="tab" mode="out-in">
-            <component :is="current.view" :key="current.id" />
+            <component :is="current.view" :key="current.id === 'models' ? `models-${factory.member.id}` : current.id" />
           </Transition>
         </div>
       </section>

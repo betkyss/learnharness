@@ -59,10 +59,29 @@ import {
   type TranscriptItem,
 } from "@tsf/shared";
 import { loadEnv, port, readToken, tsfPaths } from "@tsf/shared/node";
+import { decisionAnswerText, memberBase, senderRole, singular, type Conversation, type ConversationDetail, type MemberCard, type TeamMessage, type TeamState } from "@tsf/shared";
 
-const HELP = `tsf: operate this Tiny Software Factory
+const HELP = `tsf: operate this Tiny Software Factory, a small agent team
 
-  status                                 what the agent is doing, model, cron, pages, spend
+  -m, --member <id>                      every command below reaches this member (default: the Lead)
+
+  team                                   the roster: each member's role, status, list and spend
+  team send <to,to|all> "<text>" --title "<title>" | team send [<to>] "<text>" --conversation C-n
+                                         post as the engineer: a new conversation, or into one. @Member-1 or
+                                         @all in the text reaches who it mentions; with neither, everyone in it
+  team prompt | team prompt set --file CONVERSATION_PROMPT.md
+                                         the conversation prompt every member reads
+  team name ["<your name>"]              your name on the team: how the UI and the agents refer to you ("" clears it)
+  team colors [<primary> <secondary>]    your two colors when you are @mentioned or a decision waits on you (hex)
+  conversations [--status open|waiting|done] [--archived | --all] | conversations <C-n> [--limit 20]
+  conversations close <C-n> --summary "<one line>" | conversations rename <C-n> --title "<title>"
+  conversations wait <C-n> | conversations reopen <C-n> | conversations archive <C-n> | conversations unarchive <C-n>
+  decisions                              the decisions waiting on you: the cards the Lead asked with team_ask
+  decide <M-n> <answer> [--other "<text>"]  answer one: yes or no, an option (its text or number), options a,b, or an amount
+  decide <M-n> --ignore                  close it unanswered: whoever asked hears it only when it was waiting on you
+  ui member <id>                         bring a member to the front on every open screen
+
+  status                                 without -m, one block per member, the Lead first
   health [--wait 30]                     exit 0 once the factory answers
   send "<message>" [--wait 120] [--steer] [--page <id>] [--image a.png,b.png]
                                          message the agent; --wait prints the answer
@@ -133,6 +152,8 @@ const HELP = `tsf: operate this Tiny Software Factory
                                          subagents.max-minutes=10 subagents.max-running=4
                                          tool-summary.every=3 tool-summary.model=C+ tool-summary.lines=2
                                          tool-summary.custom=off (keeps the custom prompt, runs the default)
+                                         member-theme.accent=slot-3 member-theme.tint=0.06 (this member's look)
+                                         (theme, hotkeys, animations and brand are the team's: every member)
                                          (animations: sliding, caret, press, tool-pop, unread, count-up)
   auth | auth status                     connected model providers, with a relay's probe state and reason
   auth login [openai-codex|antigravity] [--device]
@@ -143,8 +164,8 @@ const HELP = `tsf: operate this Tiny Software Factory
   tools | tools on <name> | tools off <name>
   extensions | extensions on <name> | extensions off <name>
   prompt | prompt --rendered | prompt set --file SYSTEM_PROMPT.md
-  traces [--hours 24] [--source chat|cron|answer|page|subagent|job] [--q text] | traces <run id>
-  ui toast "<text>" | ui focus <ticket, page or folder id> | ui unfocus | ui mode <board|pages> | ui layout list,page,agent
+  traces [--hours 24] [--source chat|cron|page|subagent|job|team] [--q text] | traces <run id>
+  ui toast "<text>" | ui focus <page or folder id> | ui unfocus | ui layout list,page,agent
 
   --json prints the raw API response. TSF_URL and TSF_TOKEN reach a remote factory.`;
 
@@ -191,8 +212,16 @@ const { values: flags, positionals } = parseArgs({
     when: { type: "string" },
     state: { type: "string" },
     question: { type: "string", multiple: true },
-    device: { type: "boolean" },
+    member: { type: "string", short: "m" },
+    conversation: { type: "string" },
+    summary: { type: "string" },
     status: { type: "string" },
+    limit: { type: "string" },
+    archived: { type: "boolean" },
+    all: { type: "boolean" },
+    other: { type: "string" },
+    ignore: { type: "boolean" },
+    device: { type: "boolean" },
     priority: { type: "string" },
     description: { type: "string" },
     note: { type: "string" },
@@ -203,10 +232,14 @@ const { values: flags, positionals } = parseArgs({
 });
 
 const paths = tsfPaths();
-loadEnv(paths);
+if (process.env.TSF_ENV_FILE !== "none") loadEnv(paths);
 const baseUrl = (process.env.TSF_URL || `http://127.0.0.1:${port()}`).replace(/\/+$/, "");
 const token = readToken(paths.dataDir);
-const api = new TsfClient(baseUrl, token);
+/** -m reaches one member's routes (/m/<id>); without it, the Lead's. The team's routes are always unprefixed. */
+const member = typeof flags.member === "string" && flags.member ? flags.member : undefined;
+const memberUrl = member ? baseUrl + memberBase(member) : baseUrl;
+const api = new TsfClient(memberUrl, token);
+const team = new TsfClient(baseUrl, token);
 
 const out = (value: unknown, text: () => string) => console.log(flags.json ? JSON.stringify(value, null, 2) : text());
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -215,7 +248,7 @@ const fail = (message: string): never => {
   process.exit(1);
 };
 
-function stateLine(s: FactoryState): string {
+function stateLine(s: FactoryState, card?: MemberCard): string {
   const a = s.agent;
   const rawModel = qualifiedModelId(a.model.model, a.model.provider);
   const model = s.settings.models.showAsTiers ? tierLabel(a.model.grade) : rawModel;
@@ -225,9 +258,14 @@ function stateLine(s: FactoryState): string {
     `model      ${model}, thinking ${a.thinking}, context ${tokens(a.context.tokens)} of ${tokens(a.context.window)}`,
     `workspace  ${a.cwd}`,
     `spend      ${usd(s.spend.today)} today, ${usd(s.spend.total)} all time`,
+    ...(s.member.list === "kanban" ? [
     `tickets    ${s.tickets.length ? s.tickets.map((t) => `${t.id} [${t.status}]`).join(", ") : "none"}`,
     `macbook    ${s.deployTarget.host} (${s.deployTarget.reachable ? "online" : "offline"}, ${s.deployTarget.pendingCount} pending${s.deployTarget.lastDeployedCommit ? `, deployed ${s.deployTarget.lastDeployedCommit.slice(0, 7)}` : ""})`,
-    `pages      ${s.pages.map((p) => p.id).join(", ") || "none"}${s.folders.length ? ` in ${s.folders.length} ${s.folders.length === 1 ? "folder" : "folders"}` : ""}`,
+    ] : []),
+    s.member.list === "pages"
+      ? `${s.settings.pages.label.toLowerCase().padEnd(10)} ${s.pages.map((p) => p.id).join(", ") || "none"}${s.folders.length ? ` in ${s.folders.length} ${s.folders.length === 1 ? "folder" : "folders"}` : ""}`
+      : `list       ${card?.view.label ?? s.member.list}: ${card ? Object.entries(card.view.counts).map(([k, n]) => `${n} ${n === 1 ? singular(k) : k}`).join(", ") || "none" : "see tsf team"}`,
+    ...(card?.line ? [`team       ${card.line.state}: ${card.line.text}${card.line.conversationId ? ` (${card.line.conversationId})` : ""}`] : []),
     `cron       ${s.cron.map((j) => `${j.id}${j.kind === "job" ? " [job]" : ""} (${j.enabled ? `next ${until(j.nextRun)}` : "off"})`).join(", ") || "none"}`,
     `jobs       ${s.jobs.map((j) => j.id).join(", ") || "none"}${s.jobRuns.some((r) => r.status === "running") ? `, ${s.jobRuns.filter((r) => r.status === "running").length} running` : ""}`,
     `subagents  ${s.subagents.filter((x) => x.status === "running").length} running, ${s.subagents.length} recent`,
@@ -309,6 +347,8 @@ function settingsPatch(pairs: string[]): SettingsPatch {
     else if (key === "tool-summary.custom") patch.toolSummary = { ...patch.toolSummary, custom: v === "true" || v === "on" };
     else if (key === "pages.label") patch.pages = { ...patch.pages, label: v };
     else if (key === "pages.folders") patch.pages = { ...patch.pages, folders: v === "true" || v === "on" };
+    else if (key === "member-theme.accent") patch.memberTheme = { ...patch.memberTheme, accent: v };
+    else if (key === "member-theme.tint") patch.memberTheme = { ...patch.memberTheme, tint: Number(v) };
     else if (key === "brand.icon" || key === "brand.favicon")
       // A value starting with @ is a file: brand.icon=@apps/web/public/icon.svg
       patch.brand = { ...patch.brand, [key.slice(6)]: v.startsWith("@") ? readFileSync(v.slice(1), "utf8") : v };
@@ -482,8 +522,145 @@ async function main() {
       }
     }
     case "status": {
-      const s = await api.call<FactoryState>("state");
-      return out(s, () => stateLine(s));
+      if (member) {
+        const s = await api.call<FactoryState>("state");
+        return out(s, () => stateLine(s));
+      }
+      // One block per member, the Lead first.
+      const t = await team.call<TeamState>("teamGet");
+      const ids = [t.lead, ...t.members.map((m) => m.id).filter((id) => id !== t.lead)];
+      const states = await Promise.all(ids.map((id) => new TsfClient(baseUrl + memberBase(id), token).call<FactoryState>("state")));
+      return out(states, () =>
+        [
+          `${t.name}: a small agent team of ${t.members.length}, ${t.openConversations} open ${t.openConversations === 1 ? "conversation" : "conversations"}`,
+          ...states.map((s) => `\n[${s.member.role}] ${s.member.id}\n${stateLine(s, t.members.find((m) => m.id === s.member.id))}`),
+        ].join("\n"),
+      );
+    }
+    case "team": {
+      if (sub === "send") {
+        // Into a conversation the recipients may come from @mentions alone: tsf team send "@Member-2 how is it?" --conversation C-3
+        const [to, ...words] = str(flags.conversation) && rest.length === 1 ? [undefined, ...rest] : rest;
+        const text = words.join(" ").trim();
+        if (!text || (!to && !str(flags.conversation))) fail('Usage: tsf team send <member,member|all> "<text>" [--title "<title>"] | tsf team send [<to>] "<text>" --conversation C-n');
+        const body = { to: to ? to.split(",").map((x) => x.trim()) : undefined, text, title: str(flags.title), requestId: newRequestId() };
+        const conversation = str(flags.conversation);
+        if (!conversation && !body.title) fail("A new conversation needs --title. Continue one with --conversation C-n.");
+        const sent = await (conversation
+          ? team.call<{ conversation: Conversation; message: { id: string } }>("conversationPost", { params: { id: conversation }, body })
+          : team.call<{ conversation: Conversation; message: { id: string } }>("conversationCreate", { body }));
+        return out(sent, () => `Posted ${sent.message.id} in ${sent.conversation.id} "${sent.conversation.title}".`);
+      }
+      if (sub === "prompt") {
+        if (rest[0] === "set") {
+          if (!flags.file) fail("Usage: tsf team prompt set --file CONVERSATION_PROMPT.md");
+          const p = await team.call<{ path: string; template: string }>("conversationPromptSet", { body: { template: readFileSync(String(flags.file), "utf8") } });
+          return out(p, () => `Saved ${p.path}. Every member reads it from its next request.`);
+        }
+        const p = await team.call<{ path: string; template: string }>("conversationPromptGet");
+        return out(p, () => `${p.path}\n\n${p.template}`);
+      }
+      if (sub === "name") {
+        // The human engineer's name: how the team and the UI refer to you (Settings > Collaboration). "" clears it.
+        if (rest.length) {
+          const t = await team.call<TeamState>("teamPatch", { body: { engineerName: rest.join(" ") } });
+          return out(t.settings, () => (t.settings.engineerName ? `Your name on ${t.name} is ${t.settings.engineerName}.` : "Cleared your name: the team shows you as You."));
+        }
+        const t = await team.call<TeamState>("teamGet");
+        return out({ engineerName: t.settings.engineerName }, () => t.settings.engineerName || "(not set: the team shows you as You)");
+      }
+      if (sub === "colors") {
+        // Your two colors when you are @mentioned and when a decision waits on you (Settings > Collaboration).
+        if (rest.length) {
+          const [primary, secondary] = rest;
+          const t = await team.call<TeamState>("teamPatch", { body: { engineerColors: { primary, ...(secondary ? { secondary } : {}) } } });
+          return out(t.settings.engineerColors, () => `Your colors: ${t.settings.engineerColors.primary} and ${t.settings.engineerColors.secondary}.`);
+        }
+        const t = await team.call<TeamState>("teamGet");
+        return out(t.settings.engineerColors, () => `${t.settings.engineerColors.primary} ${t.settings.engineerColors.secondary}`);
+      }
+      if (sub) fail('Usage: tsf team | tsf team send <to> "<text>" | tsf team prompt [set --file f] | tsf team name ["<your name>"] | tsf team colors [<primary> <secondary>]');
+      const t = await team.call<TeamState>("teamGet");
+      return out(t, () =>
+        [
+          `${t.name}: ${t.members.length} members, ${t.openConversations} open ${t.openConversations === 1 ? "conversation" : "conversations"}`,
+          ...t.members.map((m) => {
+            const agent = m.agent.status === "idle" ? "idle" : `${m.agent.status}${m.agent.activity ? `: ${m.agent.activity}` : ""}`;
+            const counts = Object.entries(m.view.counts).map(([k, n]) => `${n} ${n === 1 ? singular(k) : k}`).join(", ") || "empty";
+            return [
+              `\n${m.id.padEnd(10)} ${m.role}${m.lead ? " (Lead)" : ""}  "${m.name}"${m.agentName ? `, agent ${m.agentName}` : ""}  ${agent}`,
+              `           ${m.description}`,
+              ...(m.line ? [`           status ${m.line.state}: ${m.line.text}${m.line.conversationId ? ` (${m.line.conversationId})` : ""}, ${ago(m.line.at)}`] : []),
+              `           ${m.view.label}: ${counts}  ${tierLabel(m.tier)}  ${m.cronOn} cron on  ${usd(m.spendToday)} today`,
+              ...m.view.preview.map((i) => `             ${i.id}  ${i.title}${i.status ? `  ${i.status}` : ""}  ${ago(i.updatedAt)}`),
+            ].join("\n");
+          }),
+          ...t.warnings.map((w) => `\nwarning    ${w}`),
+        ].join("\n"),
+      );
+    }
+    case "decisions": {
+      const open = await team.call<TeamMessage[]>("decisionList");
+      return out(open, () =>
+        open.length
+          ? open
+              .map((m) => {
+                const d = m.decision!;
+                const how = d.options ? d.options.map((o, i) => `${i + 1} ${o}`).join(", ") : d.kind === "amount" ? `${d.min} to ${d.max} by ${d.step}${d.unit ? ` ${d.unit}` : ""}, suggests ${d.default}` : "yes or no";
+                return `${m.id}  in ${m.conversationId}, ${d.kind} from ${m.from}, ${ago(m.at)}\n      ${d.question}\n      ${how}, or --other "<your words>"`;
+              })
+              .join("\n")
+          : "No decisions wait on you.",
+      );
+    }
+    case "decide": {
+      const id = sub;
+      const words = rest;
+      if (!id || (!words.length && !flags.other && !flags.ignore)) fail('Usage: tsf decide <M-n> <answer> [--other "<text>"] | tsf decide <M-n> --ignore');
+      const asked = (await team.call<TeamMessage[]>("decisionList")).find((m) => m.id.toUpperCase() === id.toUpperCase());
+      if (!asked) fail(`${id} is not a decision waiting on you. tsf decisions lists them.`);
+      const d = asked!.decision!;
+      const text = words.join(" ");
+      const value = d.kind === "multi" ? text.split(",").map((x) => x.trim()).filter(Boolean) : d.kind === "amount" ? Number(text) : text;
+      const r = await team.call<{ message: TeamMessage; answer?: TeamMessage }>("conversationDecide", { params: { id: asked!.conversationId, mid: asked!.id }, body: { ...(text ? { value } : {}), other: str(flags.other), ...(flags.ignore ? { ignored: true } : {}) } });
+      const t = await team.call<TeamState>("teamGet");
+      return out(r, () => `Decided ${r.message.id}: ${decisionAnswerText(d, r.message.decision!.answer!)}. ${r.answer ? `${senderRole(t.settings, asked!.from)} gets it as your message (${r.answer.id}).` : "Nobody was told: it did not block."}`);
+    }
+    case "conversations": {
+      const t = await team.call<TeamState>("teamGet");
+      const role = (id: string) => senderRole(t.settings, id);
+      const row = (c: Conversation) =>
+        `${c.id.padEnd(5)} ${c.status.padEnd(7)} ${c.kind.padEnd(6)} ${String(c.messageCount).padStart(3)} msgs  ${ago(c.updatedAt).padEnd(8)}  ${c.title}  (${c.participants.map(role).join(", ")})${c.archivedAt ? "  archived" : ""}${c.summary ? `\n      summary: ${c.summary}` : ""}`;
+      if (!sub) {
+        const list = await team.call<Conversation[]>("conversationList", { query: { status: str(flags.status), archived: flags.archived ? "only" : flags.all ? "include" : undefined } });
+        return out(list, () => (list.length ? list.map(row).join("\n") : "No conversations yet. Ask the Lead to get the team working."));
+      }
+      const id = /^C-\d+$/i.test(sub) ? sub : rest[0];
+      if (!id) fail(`Usage: tsf conversations ${sub} <C-n>`);
+      const change =
+        sub === "close"
+          ? { status: "done", summary: str(flags.summary) ?? fail('Closing takes a one-line summary: --summary "<where it landed>"') }
+          : sub === "rename"
+            ? { title: str(flags.title) ?? fail('Usage: tsf conversations rename <C-n> --title "<title>"') }
+            : sub === "wait"
+              ? { status: "waiting" }
+              : sub === "reopen"
+                ? { status: "open" }
+                : sub === "archive" || sub === "unarchive"
+                  ? { archived: sub === "archive" }
+                  : undefined;
+      if (change) {
+        const c = await team.call<Conversation>("conversationUpdate", { params: { id: id! }, body: change });
+        return out(c, () => row(c));
+      }
+      const d = await team.call<ConversationDetail>("conversationGet", { params: { id: id! }, query: { limit: str(flags.limit) ?? 20 } });
+      return out(d, () =>
+        [
+          row(d),
+          ...(d.earlier ? [`  (${d.earlier} earlier messages)`] : []),
+          ...d.messages.map((m) => `\n${m.id} ${role(m.from)} to ${m.to.map(role).join(", ")}, ${ago(m.at)}${m.refs.length ? `  refs ${m.refs.map((r) => `${r.member}:${r.item}`).join(", ")}` : ""}\n${m.text}`),
+        ].join("\n"),
+      );
     }
     case "send": {
       const content = [sub, ...rest].filter(Boolean).join(" ").trim();
@@ -516,7 +693,7 @@ async function main() {
     case "watch":
       return watch();
     case "transcript": {
-      const res = await fetch(`${baseUrl}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${token}` } });
+      const res = await fetch(`${memberUrl}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${token}` } });
       if (!res.ok) fail(`Transcript failed: ${res.status}`);
       return console.log(await res.text());
     }
@@ -800,13 +977,13 @@ async function main() {
       return fail(`Unknown folders command ${sub}`);
     }
     case "snippets": {
-      const txt = () => (flags.file ? readFileSync(String(flags.file), "utf8") : str(flags.text));
+      const text = () => (flags.file ? readFileSync(String(flags.file), "utf8") : str(flags.text));
       if (!sub || sub === "list") {
         const snippets = await api.call<Snippet[]>("snippetList");
         return out(snippets, () => snippets.map((s) => `${s.id}  ${s.enabled ? "on " : "off"}  ${s.title}\n    ${clip(s.text.replace(/\s+/g, " "), 140)}`).join("\n") || "No snippets.");
       }
       if (sub === "add") {
-        const s = await api.call<Snippet>("snippetCreate", { body: { title: str(flags.title), text: txt(), enabled: !flags.off } });
+        const s = await api.call<Snippet>("snippetCreate", { body: { title: str(flags.title), text: text(), enabled: !flags.off } });
         return out(s, () => `Created snippet ${s.id}, ${s.enabled ? "on" : "off"}.`);
       }
       const id = rest[0] ?? fail(`Usage: tsf snippets ${sub} <id>`);
@@ -817,7 +994,7 @@ async function main() {
       if (sub === "update") {
         const s = await api.call<Snippet>("snippetUpdate", {
           params: { id },
-          body: { title: str(flags.title), text: txt(), enabled: flags.on ? true : flags.off ? false : undefined },
+          body: { title: str(flags.title), text: text(), enabled: flags.on ? true : flags.off ? false : undefined },
         });
         return out(s, () => `Updated snippet ${s.id}, ${s.enabled ? "on" : "off"}.`);
       }
@@ -1098,6 +1275,7 @@ async function main() {
     }
     case "ui": {
       const command =
+        sub === "member" ? { action: "member", id: rest[0] ?? fail("Usage: tsf ui member <id>") } :
         sub === "toast"
           ? { action: "toast", text: rest.join(" ") }
           : sub === "focus"
@@ -1119,5 +1297,6 @@ async function main() {
 
 main().catch((error) => {
   if (error instanceof TsfError && error.code === "offline") fail(`The factory is not running at ${baseUrl}. Start it: just tsf up`);
+  if (error instanceof TsfError && error.status === 404 && member && /No member/.test(error.message)) fail(error.message);
   fail(error instanceof Error ? error.message : String(error));
 });

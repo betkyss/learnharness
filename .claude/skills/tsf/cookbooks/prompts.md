@@ -4,11 +4,12 @@ Every prompt is a file, never a string in code. All of them apply from the agent
 
 | Prompt | File | Role |
 |---|---|---|
-| System prompt | `.tsf/apps/tsf-server/prompt_engineering/agents/factory/SYSTEM_PROMPT.md` | Identity, **Mission**, workspace, how the agent works. The first section of every request |
-| Snippets | `snippets` in `.tsf/settings.json` | Pieces of markdown appended right after the system prompt while enabled, in order. Same variables |
+| System prompt | `.tsf/apps/tsf-server/prompt_engineering/members/<id>/SYSTEM_PROMPT.md`, one per member | Identity, **Mission**, workspace, how the agent works. The first section of every request. Takes `{{member_id}}`, `{{member_role}}` and `{{team_name}}` too |
+| Snippets | `snippets` in the member's `.tsf/members/<id>/settings.json` | Pieces of markdown appended right after the system prompt while enabled, in order. Same variables |
 | Cron wrapper | `prompt_engineering/agents/factory/USER_PROMPT_cron.md` | Frames each cron run: its purpose, the job's name, schedule and time as variables, the job's prompt under `## Job`, and the definition of done every run shares |
 | Page button wrapper | `prompt_engineering/agents/factory/USER_PROMPT_page_action.md` | Wraps text sent by a button in a page |
 | Images wrapper | `prompt_engineering/agents/factory/USER_PROMPT_chat_images.md` | Wraps a message sent with dropped images: the files' paths, opened with `read` before the answer |
+| Team message wrapper | `prompt_engineering/agents/factory/USER_PROMPT_team_message.md` | Wraps a team message: who sent it, the conversation and its participants, the last few messages, refs, and a definition of done that forbids bare acknowledgements ([team.md](team.md)) |
 | Extension sections | `.tsf/apps/tsf-server/harness_engineering/<extension>/prompt.md` | Teach that extension's tools; dropped when the extension is off |
 
 ## Variables

@@ -67,6 +67,68 @@ export const FAUX_RULES: FauxRule[] = [
     if (!/^# Scheduled Run:/m.test(turn.lastUser)) return undefined;
     return say("Cron run done. Nothing changed.");
   },
+  // Level 3: a team message. A member answers the Lead in the same conversation; anyone else's message is only noted,
+  // so a faux team never talks in circles.
+  (turn) => {
+    if (!/^# Team Message:/m.test(turn.lastUser)) return undefined;
+    if (turn.results.some((r) => r.name === "team_send")) return say("Answered in the conversation.");
+    // "reply-default": answer without naming anyone, so the reply goes back to whoever asked.
+    const asked = /`CONVERSATION`: (C-\d+)/.exec(turn.lastUser)?.[1];
+    const content = turn.lastUser.split(/^## Message$/m)[1]?.split(/^## Definition Of Done$/m)[0] ?? "";
+    if (content.includes("TSF_TEST_REQUEST_ANALYSIS")) {
+      if (turn.results.length) return say("Waiting for the engineer.");
+      return call("jobs_run", { id: "analyze-learning-friction", input: { period: "3w", source: "local", budget: 0 } });
+    }
+    if (/reply-default/.test(content) && asked) return call("team_send", { conversation: asked, text: "Faux default reply." });
+    const from = /`FROM`: (.+) \(([^)]+)\)/.exec(turn.lastUser);
+    const conversation = /`CONVERSATION`: (C-\d+)/.exec(turn.lastUser)?.[1];
+    if (from?.[1] !== "Lead" || !conversation || /^# Team Message: Settings for/m.test(turn.lastUser)) return say("Noted.");
+    return call("team_send", { conversation, to: [from[2]], text: "Faux answer: done, a one-card page is up." });
+  },
+  // "ask member-1 and member-2 to <task>": the Lead opens a conversation with them.
+  (turn) => {
+    const m = /^ask ((?:[a-z0-9-]+(?:,? and |, )?)+) to (.+)$/i.exec(turn.lastUser);
+    if (!m) return undefined;
+    if (turn.results.some((r) => r.name === "team_send")) return say(`Asked them: ${turn.results.find((r) => r.name === "team_send")!.text.slice(0, 160)}`);
+    const to = m[1].split(/,? and |, /).map((x) => x.trim()).filter(Boolean);
+    return call("team_send", { to, title: "Faux task", text: m[2] });
+  },
+  (turn) => {
+    const m = /^close (C-\d+)$/i.exec(turn.lastUser);
+    if (!m) return undefined;
+    if (turn.results.some((r) => r.name === "team_conversations")) return say("Closed it.");
+    return call("team_conversations", { action: "close", id: m[1], summary: "Faux summary: both answered." });
+  },
+  // "decide <kind> in C-3: <question> | A, B, C": the Lead asks the engineer with a decision card.
+  (turn) => {
+    const m = /^decide (yes-no|choice|multi|amount) in (C-\d+): (.+?)(?: \| (.+))?$/i.exec(turn.lastUser);
+    if (!m) return undefined;
+    const asked = turn.results.find((r) => r.name === "team_ask");
+    if (asked) return say(asked.text.slice(0, 300));
+    const options = m[4]?.split(",").map((o) => o.trim());
+    const amount = m[1] === "amount" ? { min: 0, max: 100, step: 5, default: 40, unit: "%" } : {};
+    return call("team_ask", { conversation: m[2], kind: m[1], question: m[3], text: "Faux context: the numbers say so.", ...(options ? { options } : {}), ...amount });
+  },
+  // "post in C-3: <text>": continue a conversation, and say what team_send answered.
+  (turn) => {
+    const m = /^post in (C-\d+): (.+)$/i.exec(turn.lastUser);
+    if (!m) return undefined;
+    const sent = turn.results.find((r) => r.name === "team_send");
+    if (sent) return say(sent.text.slice(0, 300));
+    return call("team_send", { conversation: m[1], text: m[2] });
+  },
+  (turn) => {
+    const m = /^put ([a-z0-9-]+) on ([SAB][+-]?|C\+?)$/i.exec(turn.lastUser);
+    if (!m) return undefined;
+    if (turn.results.some((r) => r.name === "team_settings")) return say(`Done: ${turn.results.find((r) => r.name === "team_settings")!.text.slice(0, 200)}`);
+    return call("team_settings", { member: m[1], model: m[2].toUpperCase(), reason: "the engineer wants it cheaper" });
+  },
+  (turn) => {
+    const m = /^status (idle|working|waiting|needs-engineer|done) (.+)$/i.exec(turn.lastUser);
+    if (!m) return undefined;
+    if (turn.results.some((r) => r.name === "team_status")) return say("Status set.");
+    return call("team_status", { state: m[1].toLowerCase(), text: m[2] });
+  },
   // A subagent's task: "Sleeper" runs past its time limit, anything else answers at once.
   (turn) => {
     const name = turn.lastUser.match(/^# Task: (.+)$/m)?.[1];
@@ -127,8 +189,8 @@ export const FAUX_RULES: FauxRule[] = [
   (turn) => {
     const command = turn.lastUser.match(/^run (.+)$/i)?.[1];
     if (!command) return undefined;
-    const result = turn.results.find((r) => r.name === "bash");
-    if (result) return say(`Ran it: ${result.text.trim().slice(0, 200)}`);
+    const out = turn.results.find((r) => r.name === "bash");
+    if (out) return say(`Ran it: ${out.text.trim().slice(0, 200)}`);
     return call("bash", { command });
   },
 ];

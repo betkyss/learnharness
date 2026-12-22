@@ -15,7 +15,7 @@ Ask only what changes the build:
 
 ## 2. Write the mission
 
-Edit `.tsf/apps/tsf-server/prompt_engineering/agents/factory/SYSTEM_PROMPT.md`. Replace the body of `## Mission`; keep the other sections and every `{{variable}}`.
+Edit the member's `.tsf/apps/tsf-server/prompt_engineering/members/<id>/SYSTEM_PROMPT.md` (the Lead's is `members/lead/`). Replace the body of `## Mission`; keep the other sections and every `{{variable}}`.
 
 ```markdown
 ## Mission

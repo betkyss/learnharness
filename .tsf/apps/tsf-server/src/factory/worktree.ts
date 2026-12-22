@@ -172,8 +172,8 @@ export async function verifyMergeSource(rootDir: string, opts: MergePinnedOption
   if (wtInfo.exists && wtInfo.head !== actualCommit) throw new TicketError("The ticket worktree changed. Verify it again before merging.");
 }
 
-export const LIVE_SETTINGS = ".tsf/settings.json";
-export const TRACKED_PATHS = ["--", ".", ":(exclude)" + LIVE_SETTINGS];
+export const LIVE_SETTINGS = [".tsf/settings.json", ...["lead", "developer", "analyst"].map(id => `.tsf/members/${id}/settings.json`)];
+export const TRACKED_PATHS = ["--", ".", ...LIVE_SETTINGS.map(file => ":(exclude)" + file)];
 
 export async function blockingFiles(rootDir: string): Promise<string[]> {
   const paths = ["--name-only", "--no-renames", "-z", ...TRACKED_PATHS];
@@ -185,7 +185,9 @@ export async function blockingFiles(rootDir: string): Promise<string[]> {
 // A staged settings edit also has to stay out of the merge commit. Give Git a clean index
 // for the merge, then put the user's original settings entry back alongside the merged files.
 async function mergeWithLocalSettings(root: string, commit: string, message: string): Promise<void> {
-  const staged = await git(root, ["diff", "--cached", "--name-only", "--", LIVE_SETTINGS]);
+  if (await git(root, ["diff", "--name-only", "HEAD..." + commit, "--", ...LIVE_SETTINGS]))
+    throw new TicketError("The ticket changes live TSF settings. Resolve the settings edit separately.");
+  const staged = await git(root, ["diff", "--cached", "--name-only", "--", ...LIVE_SETTINGS]);
   const index = join(await git(root, ["rev-parse", "--absolute-git-dir"]), "index");
   const lock = staged ? index + ".lock" : undefined;
   const run = (...args: string[]) => gitOutput(root, args, lock);
@@ -194,11 +196,8 @@ async function mergeWithLocalSettings(root: string, commit: string, message: str
   try {
     let original: string | undefined;
     if (lock) {
-      if (await git(root, ["diff", "--name-only", "HEAD..." + commit, "--", LIVE_SETTINGS])) {
-        throw new TicketError("The ticket changes staged .tsf/settings.json. Resolve the settings edit first.");
-      }
       original = (await run("write-tree")).trim();
-      await run("reset", "-q", "HEAD", "--", LIVE_SETTINGS);
+      await run("reset", "-q", "HEAD", "--", ...LIVE_SETTINGS);
     }
     try {
       await run("merge", "--no-ff", "--no-autostash", commit, "-m", message);
@@ -207,7 +206,7 @@ async function mergeWithLocalSettings(root: string, commit: string, message: str
       throw error;
     }
     if (lock && original) {
-      await run("reset", "-q", original, "--", LIVE_SETTINGS);
+      await run("reset", "-q", original, "--", ...LIVE_SETTINGS);
       await rename(lock, index);
       installed = true;
     }

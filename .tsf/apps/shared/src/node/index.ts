@@ -40,6 +40,32 @@ export function tsfPaths(env = process.env): TsfPaths {
   };
 }
 
+/** Level 3: where one member of the team keeps its own files. Every path derives from the team's settings file, data dir
+ * and the server's app dir, so TSF_SETTINGS and TSF_DATA_DIR keep meaning the team's. */
+export interface MemberPaths {
+  id: string;
+  /** .tsf/members/<id>/settings.json: the Level 2 settings schema. */
+  settingsFile: string;
+  /** .tsf/apps/tsf-server/.data/members/<id>/: agent.sqlite, tsf.sqlite, the model cache. */
+  dataDir: string;
+  /** apps/tsf-server/prompt_engineering/members/<id>/SYSTEM_PROMPT.md: its mission. */
+  missionFile: string;
+  /** apps/tsf-server/jobs/<id>/: its durable jobs. */
+  jobsDir: string;
+}
+
+/** `missionsDir` holds one dir per member with its SYSTEM_PROMPT.md: the app's prompt_engineering/members unless the
+ * server's TSF_MISSIONS_DIR moves it (the tests boot the Empty Factory's missions from a fixture). */
+export function memberPaths(paths: TsfPaths, appDir: string, id: string, missionsDir = join(appDir, "prompt_engineering", "members")): MemberPaths {
+  return {
+    id,
+    settingsFile: join(dirname(paths.settingsFile), "members", id, "settings.json"),
+    dataDir: join(paths.dataDir, "members", id),
+    missionFile: join(missionsDir, id, "SYSTEM_PROMPT.md"),
+    jobsDir: join(appDir, "jobs", id),
+  };
+}
+
 /** Parse a .env file. Quoted values keep everything inside the quotes; unquoted ones end at an inline comment. */
 export function parseEnv(text: string): Record<string, string> {
   const out: Record<string, string> = {};

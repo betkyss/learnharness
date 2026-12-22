@@ -2,11 +2,11 @@
 
 An extension is a pi-durable bundle: tools, a prompt section that teaches them, and optional hooks that watch or block tool calls. The factory agent runs the extensions listed in `harness_engineering/index.ts`; Settings > Harness turns each on or off (except the locked `factory` one).
 
-Shipped extensions:
+Shipped extensions, one catalog (`harness_engineering/index.ts`). Each member installs the ids its team entry lists in `.tsf/settings.json` (`["*"]` for all), and a new extension joins a member by adding its id there:
 
 | Extension | Folder | Gives the agent |
 |---|---|---|
-| `factory` (locked) | `factory/` | The system prompt from `prompt_engineering/agents/factory/SYSTEM_PROMPT.md` |
+| `factory` (locked) | `factory/` | The system prompt from the member's `prompt_engineering/members/<id>/SYSTEM_PROMPT.md` |
 | `identity` | `identity/` | `agent_identity`: its own name |
 | `coding-tools` | `coding/` | pi's default tools: `read`, `write`, `edit`, `bash` |
 | `pages` | `pages/` | `pages_read`, `pages_create`, `pages_update`, `pages_delete` and the page kit |
@@ -17,6 +17,7 @@ Shipped extensions:
 | `classifier` | `classifier/` | `ask_classifier_model` |
 | `tool-summary` | `tool-summary/` | No tools: a Lightweight model sums up tool calls in the agent panel, every N calls (settings in Settings > Harness) |
 | `tsf` | `tsf/` | `tsf_cron`, `tsf_settings`, `tsf_snippets`, `tsf_themes`, `tsf_context`, `tsf_ui`, `tsf_traces`: everything the UI can do |
+| `team` (locked) | `team/` | `team_members`, `team_send`, `team_conversations`, `team_status`, and on the Lead only `team_read`, `team_settings`, `team_interrupt` ([team.md](team.md)) |
 | `subagent` (subagents only) | `subagents/` | What every subagent runs with first: its basics, its budget, `check_spend`, `check_time`. Marked `subagentOnly`, so the factory agent never selects it and the UI never lists it |
 
 ## Steps

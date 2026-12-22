@@ -18,54 +18,73 @@ import { Bus } from "./bus.ts";
 import { CronService } from "./cron.ts";
 import { openDb } from "./db.ts";
 import { DeployService, type DeployExecutor } from "./deploy.ts";
-import type { FactoryDeps } from "./deps.ts";
+import type { ExtensionEntry, FactoryDeps } from "./deps.ts";
 import { SettingsStore } from "./settings.ts";
 import { SnippetService } from "./snippets.ts";
 import { ThemeService } from "./themes.ts";
 import { TicketStore } from "./tickets.ts";
 import { TraceStore } from "./traces.ts";
 import { ComponentStore, PageStore } from "./pages.ts";
-import { JobService, jobsDir } from "./jobs.ts";
+import { JobService } from "./jobs.ts";
 import { runText } from "../../harness_engineering/jobs/tools/jobs.ts";
 import { PreferenceService } from "./preferences.ts";
 import { SubagentService } from "./subagents.ts";
 import { ToolSummaryService } from "./summaries.ts";
 import { TelegramService, type TelegramApi } from "./telegram.ts";
 import { CommandService } from "./commands.ts";
+import { listProvider, type ListProvider } from "./lists.ts";
+import type { MemberContext, TeamHandle } from "../team/handle.ts";
 
 export interface Factory extends FactoryDeps {
   durable: DurableHarness;
+  activate(): void;
   close(): Promise<void>;
 }
 
-export async function openFactory(
-  config: Config,
-  log: Logger,
-  options: {
-    cron?: boolean;
-    jobsDir?: string;
-    deployMonitor?: boolean;
-    deployExecutor?: DeployExecutor;
-    telegramMonitor?: boolean;
-    telegramApi?: TelegramApi;
-    telegramToken?: string;
-  } = {},
-): Promise<Factory> {
-  const { dataDir } = config.paths;
+export interface FactoryOptions {
+  domain?: ReturnType<typeof openDb>;
+  owner?: Factory;
+  deployMonitor?: boolean;
+  deployExecutor?: DeployExecutor;
+  telegramMonitor?: boolean;
+  telegramApi?: TelegramApi;
+  telegramToken?: string;
+  member: MemberContext;
+  team: TeamHandle;
+  cron?: boolean;
+  jobsDir?: string;
+}
+
+/** Which catalog extensions a member installs: its team entry's ids in catalog order, or all of them for ["*"]. The
+ * factory and team extensions are always in, and the subagent base whenever subagents are. */
+export function selectExtensions(entries: ExtensionEntry[], wanted: readonly string[], log: Logger, member: string): ExtensionEntry[] {
+  const all = wanted.includes("*");
+  const names = new Set(entries.map((e) => e.extension.name));
+  const unknown = wanted.filter((w) => w !== "*" && !names.has(w));
+  if (unknown.length) log.warn("member.unknown_extensions", { member, unknown, catalog: [...names] });
+  return entries.filter((e) => all || e.subagentOnly || e.locked || e.extension.name === "team" || wanted.includes(e.extension.name));
+}
+
+export async function openFactory(config: Config, log: Logger, options: FactoryOptions): Promise<Factory> {
+  const { member, team } = options;
+  const { dataDir } = member.paths;
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const bus = new Bus();
-  const db = openDb(join(dataDir, "tsf.sqlite"));
-  const settings = new SettingsStore(config.paths.settingsFile, log);
-  const pages = new PageStore(db, bus);
+  const personal = openDb(join(dataDir, "tsf.sqlite"));
+  const db = options.domain ?? personal;
+  const owner = options.owner;
+  const monitor = member.entry().list === "kanban" && !owner;
+  const settings = new SettingsStore(member.paths.settingsFile, log, { look: member.look, defaults: member.defaults });
+  const pages = new PageStore(db, bus, options.domain ? member.id : undefined);
   const learning = new LearningStore(db, pages);
   const components = new ComponentStore(db, join(config.harnessDir, "pages", "components"), bus);
-  const tickets = new TicketStore(db, bus);
-  const commands = new CommandService(config, tickets, () => deps.agent());
-  const deploy = new DeployService(
-    { rootDir: config.paths.rootDir, tsfDir: config.paths.tsfDir, dataDir, settings, tickets, bus, log },
+  const tickets = owner?.tickets ?? new TicketStore(db, bus);
+  const commands = owner?.commands ?? new CommandService(config, tickets, () => deps.agent());
+  const deploy = owner?.deploy ?? new DeployService(
+    { rootDir: config.paths.rootDir, tsfDir: config.paths.tsfDir, dataDir: config.paths.dataDir, settings, tickets, bus, log },
     options.deployExecutor,
   );
-  const telegram = new TelegramService({
+  const telegram = owner?.telegram ?? new TelegramService({
     settings,
     tickets,
     commands,
@@ -73,18 +92,18 @@ export async function openFactory(
     db,
     bus,
     log,
-    dataDir,
+    dataDir: config.paths.dataDir,
     agent: () => deps.agent(),
     api: options.telegramApi,
     token: options.telegramToken,
   });
-  deploy.setOnReachability((status) => {
+  if (monitor) deploy.setOnReachability((status) => {
     void telegram.notifyReachability(status);
   });
-  const cron = new CronService(settings, db, bus, log);
-  const snippets = new SnippetService(settings, () => promptVars({ config, settings }));
+  const cron = new CronService(settings, db, bus, log, options.domain ? member.id : undefined, personal, config.importedRoute);
+  const snippets = new SnippetService(settings, () => promptVars({ config, settings, member, team }));
   const themes = new ThemeService(settings);
-  const traces = new TraceStore(db, log);
+  const traces = new TraceStore(personal, log);
   const credentials = new FileCredentialStore(join(dataDir, "auth.json"));
   const modelsStore = new FileModelsStore(join(dataDir, "models-cache.json"));
   const catalog = createModelCatalog({
@@ -106,7 +125,7 @@ export async function openFactory(
       bus.changed();
     },
   });
-  const preferences = new PreferenceService(db, bus, log);
+  const preferences = new PreferenceService(personal, bus, log);
 
   const lifecycle = new AbortController();
   let agent: AgentService | undefined;
@@ -124,8 +143,8 @@ export async function openFactory(
           const current = settings.get();
           await catalog.ensure(current.models.stack);
           await auth.refresh();
-          await deps.agent().apply(current);
-          if (config.provider !== "faux") {
+          if (config.mode !== "verify" && config.mode !== "connect") await deps.agent().apply(current);
+          if (config.mode === "active" && config.provider !== "faux") {
             for (const provider of current.providers) if (catalog.relayStale(provider.id)) discoverInBackground(provider.id);
           }
         }
@@ -160,15 +179,22 @@ export async function openFactory(
         if (!lifecycle.signal.aborted) log.warn("models.relay_refresh_failed", { provider, error: String(error) });
       });
   }
-  if (config.provider !== "faux") {
+  if (config.mode === "active" && config.provider !== "faux") {
     for (const provider of catalog.providers()) if (provider.relay && catalog.relayStale(provider.id)) discoverInBackground(provider.id);
   }
   traces.onModelError = (provider, message) => auth.providerError(provider, message);
   await catalog.ensure(settings.get().models.stack);
-  const subagents = new SubagentService({ config, log, bus, catalog, auth, settings, traces }, db);
+  const subagents = new SubagentService({ config, log, bus, catalog, auth, settings, traces }, personal);
 
   const deps: FactoryDeps = {
     config,
+    member,
+    team,
+    learningSource() {
+      const { sshHost, probeIntervalSec } = (owner?.settings ?? settings).get().kanban;
+      return { sshHost, probeIntervalSec };
+    },
+    list: undefined as unknown as ListProvider,
     log,
     bus,
     catalog,
@@ -209,15 +235,16 @@ export async function openFactory(
     ui: (command) => bus.emit({ type: "ui", command }),
   };
 
-  deps.jobs = new JobService(() => deps, db, options.jobsDir ?? jobsDir(config.appDir));
-  deps.summaries = new ToolSummaryService(() => deps, db);
+  deps.list = listProvider(member.entry().list, deps);
+  deps.jobs = new JobService(() => deps, db, options.jobsDir ?? member.paths.jobsDir);
+  deps.summaries = new ToolSummaryService(() => deps, personal);
   const jobs = deps.jobs;
   // A page shows what the run that wrote it cost: the whole job run when a job asked for it.
   pages.costOf = (origin) => (origin.jobRunId !== undefined ? (jobs.getRun(origin.jobRunId)?.cost ?? 0) : traces.runCost(origin.runId));
   await jobs.discover();
   cron.setJobs(jobs);
 
-  const entries = createExtensions(deps);
+  const entries = selectExtensions(createExtensions(deps), member.entry().extensions, log, member.id);
   const durable = await openHarness({
     dbPath: join(dataDir, "agent.sqlite"),
     catalog,
@@ -229,7 +256,7 @@ export async function openFactory(
   const stopTraces = traces.start(durable.harness, () => bus.changed());
   const root = await durable.harness.root(durable.ctx);
   agent = new AgentService(deps, durable, entries, root);
-  await agent.apply();
+  if (config.mode !== "verify" && config.mode !== "connect") await agent.apply();
   await agent.watch();
   // Eager preferences load into a context when it starts: a new context or a compaction refreshes the snapshot.
   const stopPreferences = durable.harness.subscribeCommits((publication) => {
@@ -237,19 +264,27 @@ export async function openFactory(
       if (change.type === "entry" && change.value.conversationId === root.id && (change.value.kind === "pi.compaction" || change.value.kind === "pi.reset"))
         preferences.load(change.value.kind === "pi.reset" ? "new context" : "compaction");
   });
-  const stopSummaries = deps.summaries.start(durable.harness, root.id as number);
-  subagents.attach(durable, entries, (info) => agent!.sendSubagentReport(info, subagents.reporting(info.id)));
-  const stopSubagentChecks = bus.onChange(() => subagents.check());
-  durable.harness.resume();
-  commands.recover();
-  jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
-  jobs.resume();
-  jobs.watch();
+  let stopSummaries = () => {};
+  let stopSubagentChecks = () => {};
+  let activated = false;
+  function activate() {
+    if (activated || config.mode === "verify" || config.mode === "connect") return;
+    activated = true;
+    stopSummaries = deps.summaries.start(durable.harness, root.id as number);
+    subagents.attach(durable, entries, (info) => agent!.sendSubagentReport(info, subagents.reporting(info.id)));
+    stopSubagentChecks = bus.onChange(() => subagents.check());
+    durable.harness.resume();
+    if (monitor) commands.recover();
+    jobs.onReport((run) => agent!.sendJobReport(run, runText(run)));
+    if (config.mode === "active" && !options.domain) jobs.resume();
+    jobs.watch();
+    startMonitors();
+  }
 
   const unsubscribe = settings.subscribe(() => {
     void applySettings().catch((error) => log.error("agent.apply_failed", { error: String(error) }));
   });
-  if (config.provider !== "faux" && auth.isConfigured("antigravity") && process.env.PI_OFFLINE === undefined) {
+  if (config.mode === "active" && config.provider !== "faux" && auth.isConfigured("antigravity") && process.env.PI_OFFLINE === undefined) {
     void applySettings(async () => {
       await catalog.refreshProvider("antigravity", { signal: lifecycle.signal });
       await auth.refresh();
@@ -257,8 +292,9 @@ export async function openFactory(
       if (!lifecycle.signal.aborted) log.warn("models.refresh_failed", { provider: "antigravity", error: String(error) });
     });
   }
-  settings.watch();
+  if (config.mode !== "verify") settings.watch();
   cron.setGate((job) => {
+    if (config.cronEnabled && !config.cronEnabled.includes(member.id + "/" + job.id)) return "Schedule paused for migration";
     if (job.id === WORK_BOARD_JOB_ID) {
       if (agent && agent.info().status !== "idle") return "the agent is busy";
       return tickets.actionable().length ? undefined : "the board has no actionable tickets";
@@ -272,22 +308,26 @@ export async function openFactory(
     }
     return undefined;
   });
-  if (options.deployMonitor !== false) deploy.start();
-  if (options.telegramMonitor !== false) telegram.start();
-  if (options.cron !== false)
-    cron.start(
-      (job, at, requestId) => agent!.sendCron(job, at, requestId),
-      (job, requestId, at) => {
-        if (job.job !== LEARNING_JOB) return { runId: jobs.run(job.job!, { trigger: "cron", request: requestId }).id };
-        if (requestId.includes(":manual:")) return { runId: jobs.run(LEARNING_JOB, { trigger: "user", request: requestId }).id };
-        if (!cron.learningAllowed(job)) throw new Error("Сначала подтверди расписание анализа в Cron.");
-        return { runId: jobs.run(LEARNING_JOB, { trigger: "cron", request: requestId, input: { scheduledFor: at, cronApproved: true } }).id };
-      },
-    );
+  function startMonitors() {
+    if (monitor && ["deploy","active"].includes(config.mode) && config.provider !== "faux" && options.deployMonitor !== false) deploy.start();
+    if (monitor && ["telegram","deploy","active"].includes(config.mode) && config.provider !== "faux" && options.telegramMonitor !== false) telegram.start();
+    if (options.cron !== false)
+      cron.start(
+        (job, at, requestId) => agent!.sendCron(job, at, requestId),
+        (job, requestId, at) => {
+          if (job.job !== LEARNING_JOB) return { runId: jobs.run(job.job!, { trigger: "cron", request: requestId }).id };
+          if (requestId.includes(":manual:")) return { runId: jobs.run(LEARNING_JOB, { trigger: "user", request: requestId }).id };
+          if (!cron.learningAllowed(job)) throw new Error("Подтверди расписание, получателя данных и бюджет анализа в Cron.");
+          return { runId: jobs.run(LEARNING_JOB, { trigger: "cron", request: requestId, input: { scheduledFor: at, cronApproved: true } }).id };
+        },
+        config.mode === "active",
+      );
+  }
 
   function state(): FactoryState {
     const s = settings.get();
     const a = deps.agent();
+    const entry = member.entry();
     const active = a.model(s);
     const authWarnings: string[] = [];
     const envFile = join(config.paths.rootDir, ".env");
@@ -326,6 +366,7 @@ export async function openFactory(
     const authLogin = auth.loginState();
     return {
       name: s.name,
+      member: { id: member.id, role: entry.role, lead: member.lead, list: entry.list, description: entry.description },
       version: config.version,
       provider: config.provider === "faux" ? "faux" : active.provider,
       providers,
@@ -352,6 +393,7 @@ export async function openFactory(
       today: traces.today(),
       warnings: [
         ...config.warnings,
+        ...team.warnings(),
         ...authWarnings,
         ...settings.warnings,
         ...models.filter((m) => !m.available).map((m) => {
@@ -364,6 +406,7 @@ export async function openFactory(
   }
 
   log.info("factory.opened", {
+    member: member.id,
     provider: config.provider === "faux" ? "faux" : agent.model().provider,
     model: agent.model().model,
     workspace: agent.info().cwd,
@@ -374,17 +417,18 @@ export async function openFactory(
   return {
     ...deps,
     durable,
+    activate,
     async close() {
       lifecycle.abort();
       cron.stop();
-      deploy.stop();
-      telegram.stop();
+      if (monitor) deploy.stop();
+      if (!owner) telegram.stop();
       settings.close();
       unsubscribe();
       await auth.close();
       await applied.catch(() => {});
-      await telegram.settle();
-      await commands.close();
+      if (!owner) await telegram.settle();
+      if (!owner) await commands.close();
       jobs.close();
       subagents.close();
       stopSubagentChecks();
@@ -394,7 +438,7 @@ export async function openFactory(
       await agent?.close();
       stopTraces();
       await durable.close();
-      db.close();
+      personal.close();
       log.info("factory.closed", {});
     },
   };

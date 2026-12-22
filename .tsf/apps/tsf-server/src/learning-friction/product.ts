@@ -14,6 +14,8 @@ export type Block = { id: number; path: string; start: number; lines: string[] }
 
 export async function productSources(rootDir: string) {
   const root = await realpath(rootDir);
+  const revision = async () => (await git("git", ["rev-parse","--verify","HEAD"], { cwd: root })).stdout.trim();
+  const head = await revision().catch(() => "unborn");
   const { stdout } = await git("git", ["ls-files", "-z", "--", "src", "app", "components", "lib", "electron",
     "desktop-ui", "mobile", "core-plugins", "plugins"], { cwd: root, encoding:"utf8", maxBuffer: 8 * 1024 * 1024 });
   const paths = stdout.split("\0").filter(p => source.test(p) && !exclude.test(p) && !p.includes("/.") && !sensitive(p) && !/[`\r\n]/.test(p));
@@ -39,7 +41,8 @@ export async function productSources(rootDir: string) {
       size += line.length + 1;
     }
   }
-  return { version: hash(blocks), blocks };
+  if (head !== await revision().catch(() => "unborn")) throw new Error("Смена ревизии во время проверки исходников. Повтори проверку.");
+  return { version: head + ":" + hash(blocks), blocks };
 }
 
 export function sourceIndex(blocks: Block[]) {

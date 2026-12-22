@@ -430,7 +430,7 @@ async function workNow() {
               <button class="btn primary" :disabled="gateBusy" @click="decideLearning(true)">Разрешить анализ</button>
               <button class="btn ghost" :disabled="gateBusy" @click="decideLearning(false)">Отклонить</button>
             </template>
-            <button class="btn small ghost" @click="openJobRun(active.learningRunId)">Открыть запуск №{{ active.learningRunId }}</button>
+            <button class="btn small ghost" @click="openLearning(`run-${active.learningRunId}`)">Открыть запуск №{{ active.learningRunId }}</button>
           </div>
         </section>
 

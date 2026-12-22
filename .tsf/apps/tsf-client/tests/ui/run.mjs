@@ -3,7 +3,7 @@
 // this folder (see README.md).
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -47,7 +47,14 @@ if (!chromium) {
 
 const tmp = mkdtempSync(join(tmpdir(), "tsf-ui-"));
 const settingsFile = join(tmp, "settings.json");
-writeFileSync(settingsFile, "{}\n");
+const domain = process.env.TSF_UI_DOMAIN === "1";
+if (domain) {
+  copyFileSync(join(tsfDir, "settings.json"), settingsFile);
+  for (const id of ["lead","developer","analyst"]) {
+    mkdirSync(join(tmp,"members",id),{recursive:true});
+    writeFileSync(join(tmp,"members",id,"settings.json"),JSON.stringify({cron:[],agent:{model:"S"},pages:{label:id==="analyst"?"Отчёты":"Pages"}}));
+  }
+} else writeFileSync(settingsFile, "{}\n");
 mkdirSync(join(tmp, "root"));
 const port = await freePort();
 const token = `ui-${randomBytes(12).toString("hex")}`;
@@ -56,6 +63,7 @@ const server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning",
   cwd: serverDir,
   env: {
     ...process.env,
+    TSF_MISSIONS_DIR: domain ? undefined : join(serverDir, "tests/fixtures/empty-factory/members"),
     TSF_SETTINGS: settingsFile,
     TSF_DATA_DIR: join(tmp, "data"),
     TSF_ROOT: join(tmp, "root"),
@@ -71,8 +79,12 @@ const server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning",
 let serverErr = "";
 server.stderr.on("data", (d) => (serverErr += d));
 
-const api = async (method, path, body) => {
-  const r = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
+/** The member a check works with unless it says otherwise. */
+let MEMBER = "member-1";
+/** A member's route: /v1/... becomes /m/<id>/v1/...; the team's own routes stay as they are. */
+const routed = (path, member = MEMBER) => domain && /^\/v1\/(tickets|deploy)/.test(path) ? path : (path.startsWith("/v1/") && !path.startsWith("/v1/team") && member ? `/m/${member}${path}` : path);
+const api = async (method, path, body, member) => {
+  const r = await fetch(base + routed(path, member), { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
   if (!r.ok) throw new Error(`${method} ${path} answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return r.status === 204 ? undefined : r.json();
 };
@@ -85,15 +97,22 @@ try {
     if (i > 80 || server.exitCode !== null) throw new Error(`The throwaway factory did not start.\n${serverErr.slice(-800)}`);
     await new Promise((r) => setTimeout(r, 250));
   }
-  browser = await chromium.launch({ executablePath: process.env.LH_TEST_CHROME || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+  browser = await chromium.launch(process.env.TSF_CHROME ? { executablePath: process.env.TSF_CHROME } : {});
   const contexts = [];
   const t = {
     base,
-    api,
     root: join(tmp, "root"),
-    /** A signed-in page in a fresh context, so localStorage starts empty. */
-    async open(viewport = { width: 1440, height: 900 }) {
+    /** member-1's API (or the team's, for /v1/team routes). */
+    api,
+    /** The Lead's API, or any member's: t.at("lead").api("GET", "/v1/state"). */
+    at: (member) => ({ api: (method, path, body) => api(method, path, body, member), send: (content) => api("POST", "/v1/agent/messages", { content, waitMs: 30_000 }, member) }),
+    /** A signed-in page in a fresh context, so localStorage starts empty but for the member in front (member-1 unless
+     * a check names another). */
+    async open(viewport = { width: 1440, height: 900 }, member = MEMBER) {
       const context = await browser.newContext({ viewport });
+      await context.addInitScript((m) => {
+        if (window === window.top && !localStorage.getItem("tsf.member")) localStorage.setItem("tsf.member", m);
+      }, member);
       contexts.push(context);
       const page = await context.newPage();
       await page.goto(`${base}/auth?token=${token}`, { waitUntil: "load" });
@@ -101,19 +120,21 @@ try {
       await page.waitForTimeout(400);
       return page;
     },
-    /** Message the agent and wait for its answer. */
+    /** Message member-1's agent and wait for its answer. */
     send: (content) => api("POST", "/v1/agent/messages", { content, waitMs: 30_000 }),
   };
   const only = process.env.TSF_UI_ONLY;
-  const files = readdirSync(join(here, "checks")).filter((f) => f.endsWith(".mjs") && (!only || f.includes(only))).sort();
+  const isDomain = (name) => /^(15-model-providers|16-command|17-learning-reports|18-option-origins|19-cancel-ticket|20-learnharness)/.test(name);
+  const files = readdirSync(join(here, "checks")).filter((f) => f.endsWith(".mjs") && isDomain(f) === domain && (!only || f.includes(only))).sort();
   for (const file of files) {
+    if (domain) MEMBER = file.includes("learning-reports") ? "analyst" : "developer";
     const check = await import(pathToFileURL(join(here, "checks", file)).href);
     const started = Date.now();
     let fails;
     try {
       fails = await check.run(t);
     } catch (error) {
-      fails = [String(error?.message ?? error).split("\n")[0].replaceAll(token, "<token>")];
+      fails = [String(error?.stack ?? error).split("\n").slice(0,8).join("\n").replaceAll(token, "<token>")];
     }
     const secs = ((Date.now() - started) / 1000).toFixed(1);
     if (fails.length) {

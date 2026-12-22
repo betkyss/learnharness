@@ -8,7 +8,7 @@ import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:f
 import type { DatabaseSync } from "node:sqlite";
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { clip, plainText, type JobInfo, type JobRunInfo, type JobRunStatus, type JobStep, type JobStepKind, type JobTrigger, type SubagentInfo } from "@tsf/shared";
+import { LEARNING_JOB, clip, plainText, type JobInfo, type JobRunInfo, type JobRunStatus, type JobStep, type JobStepKind, type JobTrigger, type SubagentInfo } from "@tsf/shared";
 import { loadPrompt, nestHeadings } from "#durable";
 import type { ClassifierQuestion, ClassifierResult } from "#classifier";
 import { isJobDefinition, type JobContext, type JobDefinition, type JobResult } from "#jobs";
@@ -82,6 +82,20 @@ export class JobService {
     this.dir = dir;
   }
 
+  private owns(job: string) {
+    const member = this.deps().member.id;
+    if (member === "analyst") return job === LEARNING_JOB;
+    if (member === "developer") return job !== LEARNING_JOB;
+    return true;
+  }
+
+  private scope() {
+    const member = this.deps().member.id;
+    if (member === "analyst") return `job_id = '${LEARNING_JOB}'`;
+    if (member === "developer") return `job_id <> '${LEARNING_JOB}'`;
+    return "1";
+  }
+
   /** How a finished run that asked to notify reaches the factory agent. */
   onReport(report: (run: JobRunInfo) => Promise<void>): void {
     this.report = report;
@@ -97,6 +111,7 @@ export class JobService {
     for (const file of files) {
       const filePath = join(this.dir, file);
       const id = basename(file, ".ts");
+      if (!this.owns(id)) continue;
       const base = { id, name: id, description: "", file: relative(tsfDir, filePath) };
       try {
         if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(id)) throw new Error("A job file name must be kebab-case: lowercase letters, digits and dashes.");
@@ -151,6 +166,7 @@ export class JobService {
     );
     return {
       id: row.id,
+      traceMember: this.deps().member.id === "analyst" && row.id <= (this.deps().config.lastLegacyRun ?? 0) ? "developer" : this.deps().member.id,
       jobId: row.job_id,
       jobName: row.job_name,
       trigger: row.trigger,
@@ -167,10 +183,11 @@ export class JobService {
   }
 
   runs(limit = 20, jobId?: string): JobRunInfo[] {
+    if (jobId && !this.owns(jobId)) return [];
     const items = (
       jobId
         ? this.db.prepare("SELECT * FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?").all(jobId, limit)
-        : this.db.prepare("SELECT * FROM job_runs ORDER BY id DESC LIMIT ?").all(limit)
+        : this.db.prepare(`SELECT * FROM job_runs WHERE ${this.scope()} ORDER BY id DESC LIMIT ?`).all(limit)
     ) as unknown as RunRow[];
     return items.map((r) => this.runInfo(r));
   }
@@ -180,11 +197,12 @@ export class JobService {
     const latest = this.runs();
     const pending = this.db.prepare("SELECT * FROM job_runs WHERE status = 'running' AND id < ? ORDER BY id DESC")
       .all(latest.at(-1)?.id ?? 0) as unknown as RunRow[];
-    return [...pending.map(row => this.runInfo(row)), ...latest];
+    return [...pending.filter(r => this.owns(r.job_id)).map(row => this.runInfo(row)), ...latest];
   }
 
   /** Read just the structured results, without loading every run's step list. */
   resultsSince(jobId: string, since: number): unknown[] {
+    if (!this.owns(jobId)) return [];
     const rows = this.db.prepare("SELECT result FROM job_runs WHERE job_id = ? AND status = 'done' AND started_at >= ? ORDER BY id")
       .all(jobId, since) as { result: string | null }[];
     return rows.map(r => parse(r.result));
@@ -192,7 +210,7 @@ export class JobService {
 
   getRun(id: number): JobRunInfo | undefined {
     const line = this.db.prepare("SELECT * FROM job_runs WHERE id = ?").get(id) as RunRow | undefined;
-    return line ? this.runInfo(line) : undefined;
+    return line && this.owns(line.job_id) ? this.runInfo(line) : undefined;
   }
 
   /** Start a run and return it at once, running. `request` makes it idempotent: a cron tick never runs a job twice. */
@@ -200,8 +218,12 @@ export class JobService {
     const job = this.jobs.get(jobId);
     if (!job) throw new JobError(`No job "${jobId}". Jobs: ${this.list().map((j) => j.id).join(", ") || "none"}. A job is a file in ${relative(this.deps().config.paths.tsfDir, this.dir)}/.`);
     if (!job.definition) throw new JobError(`Job "${jobId}" does not load: ${job.info.error}`);
+    if (options.request && this.deps().member.id === "analyst" && /^(learning:chat:|agent:)/.test(options.request)) {
+      options = { ...options, request: options.request + ":analyst" };
+    }
     if (options.request) {
       const existing = this.db.prepare("SELECT * FROM job_runs WHERE request = ?").get(options.request) as RunRow | undefined;
+      if (existing && existing.job_id !== jobId) throw new JobError("Request already belongs to a different job.");
       if (existing) return this.runInfo(existing);
     }
     const input = options.input && typeof options.input === "object" ? options.input : {};
@@ -216,8 +238,13 @@ export class JobService {
   }
 
   /** Runs the server was in the middle of when it stopped: continue each from its saved steps. */
+  resumeOne(id: number): void {
+    const run = this.getRun(id);
+    if (run?.status === "running" && !this.running.has(id)) this.execute(id);
+  }
+
   resume(): void {
-    for (const row of this.db.prepare("SELECT id FROM job_runs WHERE status = 'running'").all() as { id: number }[]) this.execute(row.id);
+    for (const row of this.db.prepare("SELECT id FROM job_runs WHERE status = 'running'").all() as { id: number }[]) this.resumeOne(row.id);
   }
 
   async stop(runId: number): Promise<JobRunInfo> {

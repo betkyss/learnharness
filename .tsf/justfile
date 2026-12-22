@@ -21,6 +21,10 @@ install:
     for app in shared tsf-server tsf-client tsf-cli; do (cd apps/$app && npm ci --no-audit --no-fund --loglevel=error); done
     just build
 
+# Inspect, snapshot, import, compare or prepare a rollback copy. Use absolute paths.
+migrate +args:
+    @node --disable-warning=ExperimentalWarning {{server}}/src/migrate.ts "$@"
+
 # Build the web client
 build:
     cd apps/tsf-client && npm run build --silent

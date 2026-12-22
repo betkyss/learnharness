@@ -968,3 +968,36 @@ test("relay keys read from auth.json when env is unset, env wins when set, setti
   await assert.rejects(auth.setApiKey("myrelay", "   "), /empty/i);
   await assert.rejects(auth.setApiKey("myrelay", "sk-line1\nsk-line2"), /single line/i);
 });
+
+test("a legacy endpoint pin survives loading and a stack with a different active grade can be reloaded", () => {
+  const agent = { model: "A" };
+  const models = { stack: [{ grade: "A", provider: "azure/eu", model: "vendor/model", thinking: "low" }] };
+  const settings = normalize({ agent, models }, (message) => assert.fail(message));
+  assert.deepEqual(settings.models.stack, [{ grade: "A", model: "vendor/model", thinking: "low", openrouterProvider: "azure/eu" }]);
+  assert.deepEqual(normalize(settings, (message) => assert.fail(message)).models, settings.models);
+});
+
+test("OpenRouter tests use the member's saved key before the team environment", async () => {
+  const dir = tempDir();
+  const credentials = new FileCredentialStore(join(dir, "auth.json"));
+  const used: string[] = [];
+  const catalog = createModelCatalog({
+    provider: "openrouter",
+    cacheFile: join(dir, "catalog.json"),
+    credentials,
+    log: silentLogger,
+    relay: {
+      cacheDir: dir,
+      env: { OPENROUTER_API_KEY: "team-fixture" },
+      fetch: async (_url, init) => {
+        used.push(new Headers(init?.headers).get("authorization") ?? "");
+        return Response.json({ choices: [] });
+      },
+    },
+  });
+  await credentials.modify("openrouter", async () => ({ type: "api_key", key: "member-fixture" }));
+  await catalog.testProvider("openrouter", "vendor/model");
+  await credentials.delete("openrouter");
+  await catalog.testProvider("openrouter", "vendor/model");
+  assert.deepEqual(used, ["Bearer member-fixture", "Bearer team-fixture"]);
+});

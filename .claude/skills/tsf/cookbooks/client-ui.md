@@ -7,7 +7,7 @@ Vue 3 and Vite in `.tsf/apps/tsf-client/`. The server serves the built `dist/` o
 | File | What it is |
 |---|---|
 | `src/App.vue` | The frame: top bar, the list, the open page, resize handle, agent pane, settings, toasts, lock screen |
-| `src/lib/store.ts` | The one store: stream connection, factory state, transcript reducer, page html, layout, toasts, every API action |
+| `src/lib/store.ts` | The one store: stream connection, factory state, transcript reducer, page html, layout, toasts, every API action. Each member's view (`MemberView`: layout, widths, open item, filter) is saved per member in localStorage `tsf.view.<id>`, and the URL names the member in front and its open item (`?m=lead&open=C-4`) |
 | `src/lib/hotkeys.ts` | The key handler: one function per action in `ACTIONS`, combos from `settings.hotkeys` over the defaults in `apps/shared/src/hotkeys.ts` |
 | `src/lib/page-kit.ts` | What every page gets: theme variables, the kit CSS (`PAGE_KIT_CSS` from `@tsf/shared`), charts, the button bridge (`tsf.send`, `tsf.page`), the `.tsf-page` wrapper, absolute `/images/` urls |
 | `src/lib/highlight.ts` | highlight.js for code blocks in pages, agent replies and the system prompt view; token colors are theme variables |
@@ -60,17 +60,18 @@ Add the action with its default combo to `HOTKEY_ACTIONS` in `apps/shared/src/ho
 
 ## Replace the list and the page
 
-A Running Factory usually swaps the list (pages and folders) and the center (the open page) for its own: the board and the ticket, the signals and the signal. `PagesList.vue` and `PageStage.vue` are only the visible part; everything below assumes pages too. [templates/specialize](../templates/specialize/README.md) has a list component and the store wiring to start from.
+Level 3: each member's `list` kind (team settings) picks its list and center from `LISTS` in `src/lib/lists.ts`; the Lead's is `conversations` (`components/team/ConversationsList.vue`, `ConversationStage.vue`). A Running Factory member usually brings its own kind: the board and the ticket, the signals and the signal. `PagesList.vue` and `PageStage.vue` are only the visible part; everything below assumes pages too. [templates/specialize](../templates/specialize/README.md) has a list component and the store wiring to start from.
 
 | What assumes pages | Where | Change it to |
 |---|---|---|
-| The two panels | `src/App.vue` | The list component and the center component |
+| The two panels | `LISTS` in `src/lib/lists.ts` (`App.vue` renders the member's entry) | The list component and the center component, under the member's list kind |
 | The list's title | The `<span class="title">` in the list component | The list's name |
-| The bars' names | `NAV_BARS` in `apps/shared/src/nav-bars.ts` | New labels (Board, Ticket). Keep the ids `pages` and `center`: `settings.json` `navBars` stores items under them |
+| The bars' names | The `bars` of the kind's `LISTS` entry (`NAV_BARS` in `apps/shared/src/nav-bars.ts` is the fallback) | New labels (Board, Ticket). Keep the ids `pages` and `center`: `navBars` stores items under them |
 | The list bar's buttons | `unselect` and `newFolder` in `DEFAULT_NAV_BARS` and `NAV_ITEMS` (`apps/shared/src/nav-bars.ts`), their buttons in `NavItems.vue`, their icons in `src/lib/nav-icons.ts` | The list's own buttons (the kanban board has `boardView` and `newTicket`) |
-| Keys 1 to 9 | `pagesInOrder` in `src/lib/store.ts`, read by the digit branch in `src/lib/hotkeys.ts`, and the "Open page 1 to 9" label in `FIXED_HOTKEYS` (`apps/shared/src/hotkeys.ts`) | The list's items, and a label that says so |
-| Focus and unfocus | `command()` and `closePage()` in `src/lib/store.ts`. The Unselect button, the unfocus hotkey and `tsf_ui` unfocus all reach `closePage()` | Open and close the list's items |
-| The agent's focus | `tsf_ui` in `harness_engineering/tsf/tools/ui.ts`: focus accepts only page and folder ids | Accept the items' ids too, or the agent loses parity |
+| Keys 1 to 9 | `listItems()` and `openItem()` in `src/lib/store.ts`, read by the digit branch in `src/lib/hotkeys.ts` | The kind's items, in list order |
+| The open item in the URL and the saved view | `openItemId()`, `MemberView` and the `linked` branch in `src/lib/store.ts` | The kind's open item, so `?open=<id>` opens it and each member keeps it |
+| Focus and unfocus | `command()` and `closePage()` in `src/lib/store.ts`. The Unselect button, the unfocus hotkey and `tsf_ui` unfocus all reach `closePage()` | Open and close the kind's items |
+| The agent's focus | `tsf_ui` in `harness_engineering/tsf/tools/ui.ts`: focus accepts page and folder ids and any id the member's `ListProvider` can `read` | Give the kind a `ListProvider` (`src/factory/lists.ts`, [team.md](team.md#lists-a-new-kind)) and focus works |
 | The first open | Nothing opens on its own: the center starts on its empty state, and `syncPages()` in `src/lib/store.ts` only replaces an open page that was deleted | Keep it, or open the first item |
 | The empty center | The empty states in `PageStage.vue` (EMPTY FACTORY, the first requests) | The center's own empty state |
 

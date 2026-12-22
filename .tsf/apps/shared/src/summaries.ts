@@ -30,7 +30,7 @@ export interface ToolSummarySettings {
   custom: boolean;
 }
 
-export const DEFAULT_TOOL_SUMMARY: ToolSummarySettings = { every: 1, model: "C+", thinking: "low", lines: 1, prompt: "", custom: false };
+export const DEFAULT_TOOL_SUMMARY: ToolSummarySettings = { every: 1, model: "C", thinking: "low", lines: 1, prompt: "", custom: false };
 export const TOOL_SUMMARY_PROMPT_MAX = 4000;
 export const TOOL_SUMMARY_LINES_MAX = 5;
 

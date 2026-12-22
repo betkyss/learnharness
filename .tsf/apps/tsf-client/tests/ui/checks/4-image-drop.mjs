@@ -21,7 +21,7 @@ export async function run(t) {
   await p.waitForSelector(".attached-image img", { timeout: 10_000 });
   if (await p.locator(".drop-zone").count()) fails.push("the drop zone stays after the drop");
   await p.locator("textarea[aria-label='Message the agent']").fill("What is in this picture?");
-  await p.locator("button", { hasText: "Send" }).click();
+  await p.getByRole("button", { name: "Send", exact: true }).click();
   await p.waitForSelector(".msg-images img", { timeout: 15_000 });
   if (await p.locator(".attached-image").count()) fails.push("the thumbnail stays above the box after sending");
   return fails;

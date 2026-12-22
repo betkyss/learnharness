@@ -9,7 +9,7 @@ just tsf deploy up exe:acme-factory                        # creates the VM if n
 just tsf deploy up you@mac-mini.local                      # a Mac mini on the LAN
 ```
 
-`up` runs, in order: create the VM (exe.dev), Node 24 (installed with nvm next to any older Node, never replacing the default) and just, the code in `~/tsf/<codebase-name>`, `npm ci` and the client build, a `.env` with only the factory's keys, the codebase's `.tsf/sandbox-setup.sh` when it has one, the service, a health wait, and on exe.dev the HTTPS share.
+`up` runs, in order: create the VM (exe.dev), Node 24 (installed with nvm next to any older Node, never replacing the default) and just, the code in `~/tsf/<codebase-name>`, `npm ci` and the client build, a `.env` with only the factory's keys, the codebase's `.tsf/sandbox-setup.sh` when it has one, the service, a health wait, and on exe.dev the HTTPS share. The whole team runs as one service on one port: the health wait checks the server, then each member (every dir in `.tsf/members/`) on its own routes, `/m/<id>/v1/health`.
 
 ## Code: rsync or git
 
@@ -29,7 +29,8 @@ In git mode the box is a real checkout with your git identity, so a factory that
 | Do | Command |
 |---|---|
 | Open it in a browser, signed in | `just tsf deploy open <target>` (exe.dev: `https://<vm>.exe.xyz` behind your exe.dev login; ssh boxes: a tunnel to `127.0.0.1:4910`) |
-| Run any tsf command on the device | `just tsf deploy cli <target> status`, `... send "check main" --wait 120` |
+| Run any tsf command on the device | `just tsf deploy cli <target> status`, `... send "check main" --wait 120`. `-m <id>` picks the member (the Lead by default): `... -m member-1 cron list` |
+| Service, health and every member's status, Lead first | `just tsf deploy status <target>` |
 | Ship code changes | `just tsf deploy sync <target>` (git mode: `git push` first) |
 | Bring the agent's commits on the box here (git mode) | `just tsf deploy pull <target>`, then `git push` |
 | Switch to the box for good: stop the factory here and move its data there | `just tsf deploy move <target>` |
@@ -41,12 +42,13 @@ In git mode the box is a real checkout with your git identity, so a factory that
 ## What travels, what stays
 
 - **Code**: rsync sends everything git would keep (`.gitignore` is respected), without `.git/`, `node_modules/`, `dist/`, `.data/` and `.env`. Git mode fast-forwards the box's checkout instead. If the box has its own commits or edits that conflict, the sync stops and changes nothing.
-- **Settings**: the device owns its `.tsf/settings.json`. The first deploy takes yours, and later syncs keep the device's (cron jobs and themes changed there survive). In git mode it stays out of commits made on the box. `TSF_DEPLOY_SETTINGS=push just tsf deploy sync <target>` takes yours again.
-
-On the box, connect subscriptions through Settings > Model after `just tsf deploy open <target>`. From a terminal, run `just tsf deploy cli <target> auth login openai-codex --device` or `just tsf deploy cli <target> auth login antigravity`. For Google, open the printed URL locally and paste the complete callback into the waiting terminal. Check the connection with `just tsf deploy cli <target> auth status`.
-
+- **Settings**: the device owns the team's `.tsf/settings.json` and every member's `.tsf/members/<id>/settings.json`. The first deploy takes yours, and later syncs keep the device's (cron jobs, themes and member changes made there survive). A member the device has no settings for yet gets yours. In git mode they all stay out of commits made on the box. `TSF_DEPLOY_SETTINGS=push just tsf deploy sync <target>` takes all of yours again, which is also how a renamed or removed member reaches the device.
 - **Secrets**: when supplied, the box's `.env` gets `OPENROUTER_API_KEY`, `TYPESAFE_API_KEY` and `TSF_CLASSIFIER_MODEL` from your shell, else the codebase root `.env` (the order the factory itself uses, so the box gets the keys your factory runs with), plus `TSF_HOST` and `TSF_PORT`. `up` stops before touching the box when OpenRouter rejects a supplied key. Add more with `TSF_DEPLOY_ENV_KEYS="GITHUB_TOKEN,SENTRY_TOKEN"`, set in the shell or the codebase root `.env` (`.env.example` only documents names, and deploy never reads it). Written over ssh stdin, mode 600. The git token goes only to the credential file, never to the `.env` or the remote URL.
-- **Data**: conversations, pages, traces and the device's own token stay on the device in `.tsf/apps/tsf-server/.data/`. A first `up` starts the device with empty data. `move` switches a factory you ran here to the device: it stops the factory here, then sends `tsf.sqlite` (pages, folders, traces, cron runs and the tables your extensions add, like a board's tickets) and `images/`. When present, it also moves `auth.json` and `models-cache.json` with mode 0600 (replaced provider files get a `.before-move-<time>` backup beside them). The device keeps its token, settings and its own conversation (`agent.sqlite` holds this machine's paths), and its previous `tsf.sqlite` stays beside the new one as `tsf.sqlite.before-move-<time>`. Do not start the factory here again while the device runs it.
+- **Data**: conversations, pages, traces and the device's own token stay on the device in `.tsf/apps/tsf-server/.data/`. A first `up` starts the device with empty data. `move` switches a team you ran here to the device: it stops the team here, then sends `team.sqlite` (conversations and team messages), every member's `members/<id>/tsf.sqlite` (pages, folders, traces, cron runs and the tables its extensions add, like a board's tickets) and the team-wide `images/`. The device keeps its token, settings and each member's own conversation (`members/<id>/agent.sqlite` holds this machine's paths), and each database it had stays beside the new one as `<name>.before-move-<time>`. Do not start the team here again while the device runs it.
+
+`move` also transfers each member's saved credentials and catalog from `.data/members/<id>/auth.json` and `models-cache.json` over SSH, with mode 0600. It backs up replaced files beside the originals. Ordinary `sync` leaves these files alone.
+
+On the box, connect subscriptions through Settings > Model after `just tsf deploy open <target>`. From a terminal, run `just tsf deploy cli <target> -m <id> auth login openai-codex --device` or `just tsf deploy cli <target> -m <id> auth login antigravity`. For Google, open the printed URL locally and paste the complete callback into the waiting terminal. Check the connection with `just tsf deploy cli <target> -m <id> auth status`.
 
 ## The application on the box
 

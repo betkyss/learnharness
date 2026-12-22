@@ -63,14 +63,20 @@ const folderOf = (r: FolderRow): Folder => ({
 });
 
 export class PageStore {
+  private owner?: string;
   private readonly db: DatabaseSync;
   private readonly bus: Bus;
   /** What a run cost, set by the factory once traces and jobs exist: a job run's total, else the run's own cost. */
   costOf: (origin: PageOrigin) => number = () => 0;
 
-  constructor(db: DatabaseSync, bus: Bus) {
+  constructor(db: DatabaseSync, bus: Bus, owner?: string) {
+    this.owner = owner;
     this.db = db;
     this.bus = bus;
+  }
+
+  private visible(folder: string | null) {
+    return !this.owner || (folder === "learning-friction") === (this.owner === "analyst");
   }
 
   private meta(r: PageRow): PageMeta {
@@ -95,21 +101,21 @@ export class PageStore {
   }
 
   pages(): PageMeta[] {
-    return (this.db.prepare("SELECT * FROM pages ORDER BY position, created_at").all() as unknown as PageRow[]).map((r) => this.meta(r));
+    return (this.db.prepare("SELECT * FROM pages ORDER BY position, created_at").all() as unknown as PageRow[]).filter(r => this.visible(r.folder)).map((r) => this.meta(r));
   }
 
   folders(): Folder[] {
-    return (this.db.prepare("SELECT * FROM folders ORDER BY position, created_at").all() as unknown as FolderRow[]).map(folderOf);
+    return (this.db.prepare("SELECT * FROM folders ORDER BY position, created_at").all() as unknown as FolderRow[]).filter(r => this.visible(r.id)).map(folderOf);
   }
 
   get(id: string): Page | undefined {
     const row = this.db.prepare("SELECT * FROM pages WHERE id = ?").get(id) as PageRow | undefined;
-    return row ? { ...this.meta(row), html: row.html } : undefined;
+    return row && this.visible(row.folder) ? { ...this.meta(row), html: row.html } : undefined;
   }
 
   folder(id: string): Folder | undefined {
     const row = this.db.prepare("SELECT * FROM folders WHERE id = ?").get(id) as FolderRow | undefined;
-    return row ? folderOf(row) : undefined;
+    return row && this.visible(row.id) ? folderOf(row) : undefined;
   }
 
   // ---------------------------------------------------------------- pages

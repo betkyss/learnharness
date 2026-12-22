@@ -12,7 +12,7 @@ A job file that suggests a schedule (`schedule` in `defineJob`) shows as a cron 
 ```bash
 tsf cron list
 tsf cron add --name "Morning commits" --schedule "0 9 * * 1-5" --prompt "..."     # a cron prompt, on by default; --off to add it paused
-tsf cron add --name "Pulse" --schedule "*/30 * * * *" --job pulse                 # a cron job: runs jobs/pulse.ts
+tsf -m member-1 cron add --name "Pulse" --schedule "*/30 * * * *" --job pulse     # a cron job: runs jobs/member-1/pulse.ts
 tsf cron update morning-commits --schedule "30 8 * * 1-5" --prompt "..." --on
 tsf cron run morning-commits --wait 300                                          # send it now, even when off, and print the answer
 tsf cron rm morning-commits

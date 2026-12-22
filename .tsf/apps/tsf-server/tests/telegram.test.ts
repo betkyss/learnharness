@@ -10,7 +10,7 @@ import type { DeployExecutor } from "../src/factory/deploy.ts";
 import { createWorktree, git, gitHead, mergePinnedCommit } from "../src/factory/worktree.ts";
 import { GATE_REFRESH_MS } from "../src/factory/telegram-gates.ts";
 import { createTelegramApi, type TelegramApi, type TelegramKeyboard, type TelegramSentMessage, type TelegramUpdate } from "../src/factory/telegram.ts";
-import { boot, tempDir, TOKEN } from "./boot.ts";
+import { boot, tempDir, TOKEN } from "./domain-boot.ts";
 
 const USER = 42;
 type Reply = Parameters<TelegramApi["sendMessage"]>[3];
@@ -125,6 +125,10 @@ async function localChangesFixture(id: string) {
   const write = (name: string, value: string) => fs.writeFileSync(join(root, name), value + "\n");
   fs.mkdirSync(join(root, ".tsf"));
   write(".tsf/settings.json", "{}");
+  for (const id of ["lead","developer","analyst"]) {
+    fs.mkdirSync(join(root, ".tsf","members",id),{recursive:true});
+    write(`.tsf/members/${id}/settings.json`,"{}");
+  }
   write("ticket.ts", "initial");
   write("local file.ts", "original");
   write("remove.ts", "old");
@@ -264,6 +268,12 @@ test("upstream waits for a separate Telegram decision, honours deferral and rech
   try {
     const { deploy, telegram, tickets } = f.factory;
     await git(root, ["add", ".tsf/settings.json"]);
+    for (const id of ["lead","developer","analyst"]) {
+      const path = `.tsf/members/${id}/settings.json`;
+      fs.writeFileSync(join(root,path),"staged profile");
+      await git(root, ["add",path]);
+      fs.writeFileSync(join(root,path),"live profile");
+    }
     const run = () => deploy.autoMergeAndDeployUpstream(id, { upstreamCommit: head });
     assert.equal((await run()).status, "blocked");
     await telegram.settle();
@@ -295,6 +305,12 @@ test("upstream waits for a separate Telegram decision, honours deferral and rech
     assert.equal(await git(root, ["rev-parse", "HEAD^2"]), head);
     assert.equal(await git(root, ["show", "HEAD:.tsf/settings.json"]), "{}");
     assert.equal(await git(root, ["show", ":.tsf/settings.json"]), "live settings");
+    for (const id of ["lead","developer","analyst"]) {
+      const path = `.tsf/members/${id}/settings.json`;
+      assert.equal(await git(root, ["show", "HEAD:"+path]), "{}");
+      assert.equal(await git(root, ["show", ":"+path]), "staged profile");
+      assert.equal(fs.readFileSync(join(root,path),"utf8"), "live profile");
+    }
     assert.ok(fake.deleted.includes(request.message_id));
   } finally {
     await f.close();

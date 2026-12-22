@@ -3,16 +3,16 @@
 // their text here, and it goes to the agent as a message from this page. Thumbs on data-rate elements post their weight
 // here, and it is saved as a user preference; the page's ratings go back in whenever they change.
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { themeById, weightLabel, type Page, type TicketStatus } from "@tsf/shared";
+import { weightLabel, type Page, type TicketStatus } from "@tsf/shared";
 import { highlightHtml } from "../lib/highlight";
 import { pageDocument, type PageRatings } from "../lib/page-kit";
-import { groupAction, factory, openLearning, ratePage, send, toast } from "../lib/store";
+import { activeTheme, groupAction, factory, openLearning, ratePage, send, toast } from "../lib/store";
 
 // Anything with an id, a title and page-kit HTML: a page, or what a configured factory shows instead (a report).
 const props = defineProps<{ page: Pick<Page, "id" | "title" | "html"> }>();
 const frame = ref<HTMLIFrameElement>();
 
-const doc = computed(() => pageDocument(props.page.id, highlightHtml(props.page.html), themeById(factory.value?.settings.theme, factory.value?.settings.customThemes), location.origin));
+const doc = computed(() => pageDocument(props.page.id, highlightHtml(props.page.html), activeTheme(), location.origin));
 
 // A focused group is the same report scrolled to one card.
 const ratingPage = computed(() => props.page.id.replace(/^(learning-friction-\d+)-(?:g-[a-f0-9]{20}|archived)$/, "$1"));

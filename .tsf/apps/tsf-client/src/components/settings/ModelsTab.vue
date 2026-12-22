@@ -24,18 +24,21 @@ import CoreFourIcon from "../CoreFourIcon.vue";
 import TierBadge from "../TierBadge.vue";
 import {
   factory,
-  patchSettings,
+  providerActions,
   toast,
+} from "../../lib/store";
+
+const {
+  patchSettings,
   startAuthLogin,
-  cancelAuthLogin,
   submitAuthCode,
+  cancelAuthLogin,
   refreshProviderModels,
   logoutProvider,
   testProvider,
   setProviderKey,
   deleteProviderKey,
-} from "../../lib/store";
-
+} = providerActions();
 const state = computed(() => factory.value!);
 const s = computed(() => state.value.settings);
 const THINKING_DISPLAY_LABELS: { id: ThinkingDisplay; label: string }[] = [
@@ -292,12 +295,13 @@ function deleteProvider(id: string) {
       toast(`Cannot delete ${providerName(id)} while it is assigned to a model grade.`, "bad");
       return;
     }
+    const providers = s.value.providers.filter((p) => p.id !== id);
     const hadStoredKey = providerInfo.value.get(id)?.hasStoredKey;
     if (hadStoredKey) {
       const keyRemoved = await deleteProviderKey(id);
       if (!keyRemoved) return;
     }
-    const ok = await patchSettings({ providers: s.value.providers.filter((p) => p.id !== id) });
+    const ok = await patchSettings({ providers });
     if (!ok) return;
     if (editingId.value === id) closeForm();
     if (keyEditId.value === id) closeRowKey();
@@ -450,7 +454,7 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
                   <Eye v-else :size="13" />
                 </button>
               </div>
-              <span class="faint provider-hint">Saved privately in .data/auth.json (or set <span class="mono">OPENROUTER_API_KEY</span> in .env).</span>
+              <span class="faint provider-hint">Saved privately for this member (or set <span class="mono">OPENROUTER_API_KEY</span> in .env).</span>
             </label>
           </div>
 
@@ -519,9 +523,9 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
               </div>
               <span class="faint provider-hint">
                 <template v-if="formKeyMode === 'env'">Reads <span class="mono">{{ form.keyInput.trim() }}</span> from .env.</template>
-                <template v-else-if="formKeyMode === 'secret'">Saved privately in .data/auth.json.</template>
+                <template v-else-if="formKeyMode === 'secret'">Saved privately for this member.</template>
                 <template v-else-if="editingId && providerInfo.get(editingId)?.hasStoredKey">Leave blank to keep stored key.</template>
-                <template v-else>Paste a token (saved to .data/auth.json) or an env var name.</template>
+                <template v-else>Enter a key for this member or an environment variable name.</template>
               </span>
             </label>
           </div>
@@ -659,7 +663,7 @@ const use = (row: StackModel) => patchSettings({ agent: { model: row.grade, thin
                   autocomplete="off"
                   spellcheck="false"
                   :aria-label="`New API key for ${p.id}`"
-                  placeholder="Paste API token (stored in .data/auth.json)"
+                  placeholder="API key for this member"
                 />
                 <button type="button" class="btn small ghost" :aria-label="showRowKey ? 'Hide key' : 'Show key'" @click="showRowKey = !showRowKey">
                   <EyeOff v-if="showRowKey" :size="13" />

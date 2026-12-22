@@ -56,9 +56,9 @@ export async function prepareLocalCommit(
   try {
     const blocking = await blockingFiles(root);
     if (!blocking.length) throw new TicketError("Блокирующих правок больше нет. Повторите слияние в тикете.");
-    const stagedSettings = await run("diff", "--cached", "--name-only", "--", LIVE_SETTINGS);
+    const stagedSettings = await run("diff", "--cached", "--name-only", "--", ...LIVE_SETTINGS);
     const original = stagedSettings ? await run("write-tree") : undefined;
-    if (original) await run("reset", "-q", base, "--", LIVE_SETTINGS);
+    if (original) await run("reset", "-q", base, "--", ...LIVE_SETTINGS);
     const indexTree = await run("write-tree");
     await run("add", "-u", ...TRACKED_PATHS);
     const tree = await run("write-tree");
@@ -79,7 +79,7 @@ export async function prepareLocalCommit(
     }
 
     // Keep any staged settings in the user's index, outside the tree being committed.
-    if (original) await run("reset", "-q", original, "--", LIVE_SETTINGS);
+    if (original) await run("reset", "-q", original, "--", ...LIVE_SETTINGS);
     const commit = await run("commit-tree", tree, "-p", base, "-m", accepted.message);
     await verifyMergeSource(root, opts);
     approval.assertCurrent();

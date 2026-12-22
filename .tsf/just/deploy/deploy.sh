@@ -7,14 +7,15 @@
 #   deploy.sh up      <target>   create (exe.dev), provision Node 24 and just, code, install, env, setup, service, share
 #   deploy.sh sync    <target>   ship code changes (rsync, or pull the pushed branch) and restart
 #   deploy.sh pull    <target>   git mode: fast-forward this checkout to the commits made on the box
-#   deploy.sh status  <target>   service, health and the factory's status
+#   deploy.sh status  <target>   service, health and every member's status
 #   deploy.sh logs    <target>   follow the server log
 #   deploy.sh restart|stop|start <target>
 #   deploy.sh open    <target>   open the remote factory in a browser, signed in
 #   deploy.sh tunnel  <target>   forward 127.0.0.1:4910 to the device (for a box that serves on localhost)
-#   deploy.sh cli     <target> <tsf args>   run the tsf CLI on the device: cli exe:my-vm status
+#   deploy.sh cli     <target> <tsf args>   run the tsf CLI on the device: cli exe:my-vm status, cli exe:my-vm -m member-1 status
 #   deploy.sh remove  <target>   remove the service and the box's git credential (keeps the code and data)
-#   deploy.sh move    <target>   stop the factory here and move its data (tsf.sqlite, images, provider files) to the device
+#   deploy.sh move is disabled in LearnHarness. See .tsf/MIGRATION.md.
+#                                to the device
 #
 # A target is exe:<vm-name> for an exe.dev VM, or user@host for anything over ssh.
 # TSF_DEPLOY_GIT_URL    https clone URL with a username and no token: https://reader@git.example.com/team/repo.git
@@ -26,6 +27,10 @@
 set -euo pipefail
 
 cmd="${1:-}"
+if [ "$cmd" = move ]; then
+  echo "LearnHarness requires its shared database and all member histories. Use the local migration guide (.tsf/MIGRATION.md)." >&2
+  exit 1
+fi
 target="${2:-}"
 [ -n "$cmd" ] && [ -n "$target" ] || { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 1; }
 shift 2 || true
@@ -155,9 +160,9 @@ git_credential() {
     ssh "${SSH_OPTS[@]}" "$HOST" "umask 077; mkdir -p ~/.config/tsf && cat > ~/.config/tsf/$CRED.tmp && mv ~/.config/tsf/$CRED.tmp ~/.config/tsf/$CRED && chmod 600 ~/.config/tsf/$CRED"
 }
 
-# The box checks out origin/<branch>, with this checkout's git identity so the agent can commit there. Its
-# .tsf/settings.json wins over the repo's (TSF_DEPLOY_SETTINGS=push takes the repo's) and stays out of the box's
-# commits. A box with its own commits or conflicting edits stops the pull.
+# The box checks out origin/<branch>, with this checkout's git identity so the agent can commit there. Its settings
+# (the team's .tsf/settings.json and every .tsf/members/<id>/settings.json) win over the repo's (TSF_DEPLOY_SETTINGS=push
+# takes the repo's) and stay out of the box's commits. A box with its own commits or conflicting edits stops the pull.
 pull_code() {
   git_credential
   say "pulling $BRANCH from $GIT_HOST on $HOST"
@@ -167,7 +172,6 @@ pull_code() {
   out="$({ cat <<EOF
 set -euo pipefail
 CODE="\$HOME/$REMOTE_DIR"
-S=.tsf/settings.json
 mkdir -p "\$CODE" && cd "\$CODE"
 [ -d .git ] || git init -q
 git config --unset-all credential.helper >/dev/null 2>&1 || true
@@ -179,12 +183,31 @@ EOF
     [ -z "$email" ] || printf '[ -n "$(git config user.email)" ] || git config user.email %q\n' "$email"
     cat <<EOF
 GIT_TERMINAL_PROMPT=0 git fetch -q origin "$BRANCH"
+# The settings files: one for the team and one per member. Tracked ones skip the worktree, untracked ones are never added.
+tracked() { git ls-files -- .tsf/settings.json '.tsf/members/*/settings.json' 2>/dev/null || true; }
+mkdir -p .git/info
+grep -qxF '.tsf/members/*/settings.json' .git/info/exclude 2>/dev/null || printf '%s\n' .tsf/settings.json '.tsf/members/*/settings.json' >> .git/info/exclude
 keep=""
-if [ "${TSF_DEPLOY_SETTINGS:-}" != push ] && [ -f "\$S" ]; then keep="\$(mktemp)"; cp "\$S" "\$keep"; fi
-restore() { if [ -n "\$keep" ]; then cp "\$keep" "\$S"; rm -f "\$keep"; fi; git update-index --skip-worktree "\$S" 2>/dev/null || true; }
-git update-index --no-skip-worktree "\$S" 2>/dev/null || true
+if [ "${TSF_DEPLOY_SETTINGS:-}" != push ]; then
+  keep="\$(mktemp -d)"
+  for f in .tsf/settings.json .tsf/members/*/settings.json; do
+    if [ -f "\$f" ]; then mkdir -p "\$keep/\$(dirname "\$f")"; cp "\$f" "\$keep/\$f"; fi
+  done
+fi
+restore() {
+  if [ -n "\$keep" ]; then
+    (cd "\$keep" && find . -type f -name settings.json) | while read -r f; do mkdir -p "\$(dirname "\$f")"; cp "\$keep/\$f" "\$f"; done
+    rm -rf "\$keep"
+  fi
+  tracked | while read -r f; do git update-index --skip-worktree "\$f" 2>/dev/null || true; done
+}
+tracked | while read -r f; do git update-index --no-skip-worktree "\$f" 2>/dev/null || true; done
 if git rev-parse -q --verify HEAD >/dev/null; then
-  git checkout -q -- "\$S" 2>/dev/null || true
+  tracked | while read -r f; do git checkout -q -- "\$f" 2>/dev/null || true; done
+  # A settings file only the box has, that the branch now adds, would stop the merge: it is kept above and restored.
+  for f in .tsf/settings.json .tsf/members/*/settings.json; do
+    if [ -f "\$f" ] && ! git ls-files --error-unmatch -- "\$f" >/dev/null 2>&1 && git cat-file -e "origin/$BRANCH:\$f" 2>/dev/null; then rm -f "\$f"; fi
+  done
   git checkout -q "$BRANCH" 2>/dev/null || git checkout -q -b "$BRANCH" "origin/$BRANCH"
   if ! git merge -q --ff-only "origin/$BRANCH" >&2; then
     restore
@@ -239,10 +262,10 @@ sync_code() {
   fi
   say "syncing $ROOT to $HOST:~/$REMOTE_DIR"
   ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p ~/$REMOTE_DIR"
-  local keep_settings=()
-  if ssh "${SSH_OPTS[@]}" "$HOST" "test -f ~/$REMOTE_DIR/.tsf/settings.json"; then
-    keep_settings=(--exclude /.tsf/settings.json)
-    [ "${TSF_DEPLOY_SETTINGS:-}" = push ] && keep_settings=()
+  # The device owns every settings file it already has: the team's and each member's. A member new here gets yours.
+  local keep_settings=() f
+  if [ "${TSF_DEPLOY_SETTINGS:-}" != push ]; then
+    while read -r f; do [ -z "$f" ] || keep_settings+=(--exclude "/$f"); done < <(ssh "${SSH_OPTS[@]}" "$HOST" "cd ~/$REMOTE_DIR && for f in .tsf/settings.json .tsf/members/*/settings.json; do [ ! -f \"\$f\" ] || echo \"\$f\"; done")
   fi
   rsync -az --delete -e "ssh ${SSH_OPTS[*]}" \
     --exclude .git/ --exclude node_modules/ --exclude .data/ --exclude dist/ --exclude /.env --exclude /.tsf/.env \
@@ -330,13 +353,35 @@ service_action() {
   fi
 }
 
+# Each member on the box (a dir in .tsf/members/ with its settings.json) answering on its own routes: "ok <id>" or
+# "down <id>", one line each.
+members_health() {
+  { cat <<EOF
+cd ~/$REMOTE_DIR/.tsf 2>/dev/null || exit 0
+for d in members/*/; do
+  [ -f "\${d}settings.json" ] || continue
+  id="\$(basename "\$d")"
+  if curl -fsS "http://127.0.0.1:$PORT/m/\$id/v1/health" >/dev/null 2>&1; then echo "ok \$id"; else echo "down \$id"; fi
+done
+EOF
+  } | remote
+}
+
 wait_healthy() {
   say "waiting for the factory to answer"
+  local out ok down
   for _ in $(seq 1 60); do
-    if ssh "${SSH_OPTS[@]}" "$HOST" "curl -fsS http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then say "healthy"; return 0; fi
+    if ssh "${SSH_OPTS[@]}" "$HOST" "curl -fsS http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then
+      out="$(members_health)" || true
+      ok="$(awk '$1 == "ok" { printf "%s%s", sep, $2; sep = ", " }' <<<"$out")"
+      down="$(awk '$1 == "down" { printf "%s%s", sep, $2; sep = ", " }' <<<"$out")"
+      if [ -z "$down" ]; then say "healthy${ok:+: $ok}"; return 0; fi
+      echo "The factory answers on $HOST:$PORT, but these members do not: $down. Last log lines:" >&2
+      break
+    fi
     sleep 2
   done
-  echo "The factory did not answer on $HOST:$PORT. Last log lines:" >&2
+  [ -n "${down:-}" ] || echo "The factory did not answer on $HOST:$PORT. Last log lines:" >&2
   ssh "${SSH_OPTS[@]}" "$HOST" "tail -30 ~/$REMOTE_DIR/.tsf/apps/tsf-server/.data/logs/server.log" >&2 || true
   exit 1
 }
@@ -356,49 +401,6 @@ open_url() {
   if [[ "$off" =~ ^(off|0|false|no)$ ]]; then say "browser opening is off (TSF_OPEN=off): the factory is at $base"; return 0; fi
   if command -v open >/dev/null 2>&1; then open "$url"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url"; else say "no browser here: the factory is at $base"; return 0; fi
   say "opened $base"
-}
-
-# Switch to the device: stop the factory here and send its tsf.sqlite (pages, traces, cron runs and the tables its
-# extensions add) and images/ there. The device keeps its token, settings and conversation (agent.sqlite holds this
-# machine's paths), and its previous tsf.sqlite stays beside the new one. This machine's data stays as it was.
-move_data() {
-  local data="$ROOT/.tsf/apps/tsf-server/.data" pid snap file remote_data="$REMOTE_DIR/.tsf/apps/tsf-server/.data"
-  [ -f "$data/tsf.sqlite" ] || { echo "No factory data here ($data/tsf.sqlite)." >&2; exit 1; }
-  ssh "${SSH_OPTS[@]}" "$HOST" "test -d ~/$REMOTE_DIR/.tsf/apps/tsf-server" || { echo "Deploy the factory first: just tsf deploy up $target" >&2; exit 1; }
-  pid="$data/server.pid"
-  if [ -f "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; then
-    say "stopping the factory here (pid $(cat "$pid")); do not start it again while the device runs"
-    kill "$(cat "$pid")"
-    for _ in $(seq 1 40); do kill -0 "$(cat "$pid")" 2>/dev/null || break; sleep 0.25; done
-    if kill -0 "$(cat "$pid")" 2>/dev/null; then echo "Local factory is still running. Stop it before moving data." >&2; exit 1; fi
-    rm -f "$pid"
-  fi
-  snap="$(mktemp -d)"
-  SRC="$data/tsf.sqlite" DST="$snap/tsf.sqlite" node --no-warnings --input-type=module <<'EOF'
-import { DatabaseSync } from "node:sqlite";
-new DatabaseSync(process.env.SRC, { readOnly: true }).exec(`VACUUM INTO '${process.env.DST.replaceAll("'", "''")}'`);
-EOF
-  say "moving tsf.sqlite and images/ to $HOST"
-  service_action stop
-  ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p ~/$remote_data/images && cd ~/$remote_data && ts=\$(date +%Y%m%d-%H%M%S) && for f in tsf.sqlite tsf.sqlite-wal tsf.sqlite-shm; do [ ! -f \$f ] || mv \$f \$f.before-move-\$ts; done"
-  scp -q "${SSH_OPTS[@]}" "$snap/tsf.sqlite" "$HOST:$remote_data/tsf.sqlite"
-  rm -rf "$snap"
-  [ ! -d "$data/images" ] || rsync -az -e "ssh ${SSH_OPTS[*]}" "$data/images/" "$HOST:$remote_data/images/"
-  for file in auth.json models-cache.json; do
-    [ -f "$data/$file" ] || continue
-    ssh "${SSH_OPTS[@]}" "$HOST" "set -e; umask 077; cd ~/$remote_data
-      tmp=\$(mktemp .$file.XXXXXX); trap 'rm -f \"\$tmp\"' EXIT
-      cat > \"\$tmp\"
-      chmod 600 \"\$tmp\"
-      if [ -f $file ]; then cp $file $file.before-move-\$(date +%Y%m%d-%H%M%S); fi
-      mv \"\$tmp\" $file" < "$data/$file"
-  done
-  if [ -f "$data/auth.json" ] && [ ! -f "$data/models-cache.json" ]; then
-    ssh "${SSH_OPTS[@]}" "$HOST" "cd ~/$remote_data && [ ! -f models-cache.json ] || mv models-cache.json models-cache.json.before-move-\$(date +%Y%m%d-%H%M%S)"
-  fi
-  service_action start
-  wait_healthy
-  say "the factory runs on $HOST now; its previous data is in $remote_data/tsf.sqlite.before-move-*"
 }
 
 case "$cmd" in
@@ -424,8 +426,9 @@ case "$cmd" in
     wait_healthy
     ;;
   pull) pull_commits ;;
-  move) move_data ;;
+  move) exit 1 ;;
   status)
+    # One block per member, Lead first.
     service_action status
     { prelude; echo 'cd "$TSF" && node --disable-warning=ExperimentalWarning apps/tsf-cli/src/main.ts status'; } | remote
     ;;
@@ -438,12 +441,13 @@ case "$cmd" in
     fi
     ;;
   cli)
+    # Every argument travels quoted, flags too: cli exe:my-vm -m member-1 send "hi" --wait 60
     args="$(printf '%q ' "$@")"
     # Send the command separately so the OAuth CLI can read a pasted callback from stdin.
     cli_script="$(prelude)
 cd \"\$TSF\" && exec node --disable-warning=ExperimentalWarning apps/tsf-cli/src/main.ts $args"
     tty_opts=()
-    if [ "${1:-}" = auth ] && [ "${2:-}" = login ] && [ -t 0 ]; then tty_opts=(-t); fi
+    if [[ " $* " == *" auth login "* ]] && [ -t 0 ]; then tty_opts=(-t); fi
     cli_quoted="$(printf '%s' "$cli_script" | sed "s/'/'\\\\''/g")"
     ssh "${SSH_OPTS[@]}" ${tty_opts[@]+"${tty_opts[@]}"} "$HOST" "bash -c '$cli_quoted'"
     ;;

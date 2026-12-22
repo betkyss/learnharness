@@ -15,7 +15,7 @@ import {
 import type { DeployExecutor } from "../src/factory/deploy.ts";
 import type { TelegramApi, TelegramKeyboard, TelegramUpdate } from "../src/factory/telegram.ts";
 import { TicketError } from "../src/factory/tickets.ts";
-import { boot, tempDir } from "./boot.ts";
+import { boot, tempDir } from "./domain-boot.ts";
 
 const REAL_JOBS_DIR = join(import.meta.dirname, "../jobs");
 

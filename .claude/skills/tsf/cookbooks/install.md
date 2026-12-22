@@ -24,7 +24,7 @@ grep -qE '^\s*(export\s+)?OPENROUTER_API_KEY\s*=\s*\S' .env 2>/dev/null && echo 
 ```
 
 - Node older than 24: stop and tell the user (`nvm install 24`). The server runs TypeScript natively on Node 24.
-- Key missing: no problem if the engineer plans to use OpenAI Codex and/or Google Antigravity subscriptions (connected in step 6). `OPENROUTER_API_KEY` in the codebase root `.env` is needed only for OpenRouter grades (`B`, `B-`, `C`), image tools, and the OpenRouter classifier (the classifier also accepts `TYPESAFE_API_KEY`). Never ask the user to paste any key into the chat.
+- Key missing: no problem if the engineer plans to use OpenAI Codex and/or Google Antigravity subscriptions (connected in step 6). `OPENROUTER_API_KEY` in the codebase root `.env` is needed only for OpenRouter grades, image tools, and the OpenRouter classifier (the classifier also accepts `TYPESAFE_API_KEY`). Never ask the user to paste any key into the chat.
 - Optional keys in the same `.env`: `TSF_PORT` (default 4900), `TZ` (cron time zone, default the machine's).
 - A key exported in the shell wins over `.env`. When `echo ${OPENROUTER_API_KEY:+set}` prints `set`, compare the two by fingerprint ([init.md](init.md#1-init-copy-the-template)) and start with `env -u OPENROUTER_API_KEY just tsf up` when they differ.
 
@@ -83,7 +83,7 @@ On a headless box, or when the user is busy on this machine, add `TSF_OPEN=off` 
 
 Without just: `cd .tsf/apps/tsf-server && mkdir -p .data/logs && nohup node --disable-warning=ExperimentalWarning src/main.ts >> .data/logs/server.log 2>&1 < /dev/null &`, then `node .tsf/apps/tsf-cli/src/main.ts open`.
 
-Check `tsf auth status` after boot. Have the engineer sign in under Settings > Model > Providers, or run `tsf auth login openai-codex` for ChatGPT and `tsf auth login antigravity` for Google. SOTA `S` (agent) and Lightweight `C+` (Tool Summary) use Codex by default while Workhorse `A` (subagents) uses Antigravity. With only Antigravity connected, switch both agent and Tool Summary to Antigravity grades (for example `tsf settings set model=S+ tool-summary.model=B+`, or `tsf extensions off tool-summary`) or remap rows under Full Model Names; with only Codex connected, point `subagents.model` to `A-` or remap `A`.
+Check `tsf auth status` for the Lead and `tsf -m <id> auth status` for each member. The default grades use OpenRouter. To use subscriptions or relays, connect them under Settings > Model > Providers for each relevant member and remap grades under Full Model Names. Include the active agent, subagents and Tool Summary. For terminal login, use `tsf -m <id> auth login openai-codex --device` or `tsf -m <id> auth login antigravity`.
 
 The agent works at the codebase root by default (`workspace: "root"`). To keep it inside `.tsf/`, run `tsf settings set workspace=tsf`.
 

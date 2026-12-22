@@ -10,6 +10,7 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import {
   DEFAULT_STACK,
   ROUTES,
+  isTeamRoute,
   TsfClient,
   TsfError,
   type AuthLoginState,
@@ -54,14 +55,32 @@ const toolNames = async (factory: Factory) => (await factory.agent().conversatio
 
 test("every route in ROUTES has a handler, so mounting the app never passes express an undefined", () => {
   const handlers = routes({} as Factory, {} as StreamHub);
-  assert.deepEqual(Object.keys(handlers).sort(), Object.keys(ROUTES).sort());
+  assert.deepEqual(Object.keys(handlers).sort(), Object.keys(ROUTES).filter((id) => !isTeamRoute(id as keyof typeof ROUTES)).sort());
 });
 
+// Give the provider fixtures a private member directory and a full team around it.
+function providerDir(prefix: string) {
+  const root = tempDir(prefix);
+  const dir = join(root, "members", "member-1");
+  // No network access for the remaining members when a test uses a real provider with mocked HTTP.
+  for (const id of ["lead", "member-1", "member-2", "member-3"]) {
+    const member = join(root, "members", id);
+    fs.mkdirSync(member, { recursive: true });
+    writeFileSync(join(member, "openrouter-models.json"), JSON.stringify({
+      fetchedAt: Date.now(), data: DEFAULT_STACK.map(({ model }) => ({ id: model, name: model })),
+    }));
+  }
+  writeFileSync(join(root, "settings.json"), "{}");
+  return dir;
+}
+const bootProvider = (dir: string) => boot(join(dir, "../.."), { provider: "openrouter", fresh: true });
+
 test("a relay from settings.json is probed, tested, and refused in the stack when it is not a chat relay", async (t) => {
-  const dir = tempDir("tsf-relay-test-");
+  const dir = providerDir("tsf-relay-test-");
   writeFileSync(
     join(dir, "settings.json"),
     JSON.stringify({
+      agent: { model: "S" },
       models: { stack: [{ grade: "S", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "xhigh" }] },
       providers: [
         { id: "codekey", name: "Code Key", api: "openai-completions", baseUrl: "https://codekey.test/v1", apiKeyEnv: "CODEKEY_API_KEY" },
@@ -81,7 +100,7 @@ test("a relay from settings.json is probed, tested, and refused in the stack whe
     if (href === "https://site.test/v1/chat/completions") return new Response("not found", { status: 404 });
     throw new Error("Unexpected request " + href);
   });
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   try {
     // The probe runs off the boot path; the API's auth status shows it as soon as it lands.
     const settled = async (): Promise<AuthState> => {
@@ -124,7 +143,7 @@ test("a relay from settings.json is probed, tested, and refused in the stack whe
 });
 
 test("relay background discovery respects PI_OFFLINE and re-applies the active agent once metadata lands", async (t) => {
-  const dir = tempDir("tsf-relay-offline-");
+  const dir = providerDir("tsf-relay-offline-");
   writeFileSync(
     join(dir, "settings.json"),
     JSON.stringify({
@@ -147,7 +166,7 @@ test("relay background discovery respects PI_OFFLINE and re-applies the active a
     if (href === "https://codekey.test/v1/chat/completions") return new Response("unauthorized", { status: 401 });
     throw new Error("Unexpected request " + href);
   });
-  const offline = await boot(dir, { provider: "openrouter" });
+  const offline = await bootProvider(dir);
   try {
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(relayHits, 0, "PI_OFFLINE skips background relay discovery");
@@ -156,7 +175,7 @@ test("relay background discovery respects PI_OFFLINE and re-applies the active a
   }
 
   delete process.env.PI_OFFLINE;
-  const online = await boot(dir, { provider: "openrouter" });
+  const online = await bootProvider(dir);
   try {
     for (let i = 0; i < 100; i++) {
       const s = await online.api.call<FactoryState>("state");
@@ -176,7 +195,7 @@ test("relay background discovery respects PI_OFFLINE and re-applies the active a
 });
 
 test("relay key HTTP API saves only to auth.json, never settings.json or responses, and powers probe and test", async (t) => {
-  const dir = tempDir("tsf-relay-key-api-");
+  const dir = providerDir("tsf-relay-key-api-");
   const secret = "sk-http-stored-secret-424242";
   const fetchImpl = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
@@ -196,7 +215,7 @@ test("relay key HTTP API saves only to auth.json, never settings.json or respons
     return new Response("not found", { status: 404 });
   });
 
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   try {
     // 1. Add relay without apiKeyEnv via settings PATCH.
     await f.api.call<Settings>("settingsPatch", {
@@ -217,6 +236,10 @@ test("relay key HTTP API saves only to auth.json, never settings.json or respons
     const entry = setRes.providers.find((p) => p.id === "storedrelay");
     assert.equal(entry?.configured, true);
     assert.equal(entry?.hasStoredKey, true);
+    for (const sibling of [f.root, f.client("member-2")]) {
+      const other = await sibling.call<AuthState>("authStatus");
+      assert.ok(!other.providers.some((p) => p.id === "storedrelay"));
+    }
     assert.equal(entry?.source, "auth.json");
 
     // Verify disk files: key in .data/auth.json, NEVER in settings.json.
@@ -328,7 +351,7 @@ test("images: a dropped image uploads, goes with a message, shows in the transcr
     await assert.rejects(f.api.call("send", { body: { content: "x", images: ["chat-0000000000000000.png"] } }), (e: TsfError) => e.status === 400 && /No uploaded image/.test(e.message));
     assert.equal((await f.api.call<SendResult>("send", { body: { content: "What is in this picture?", images: [up.file], waitMs: 10_000 } })).status, "done");
     assert.equal((await f.api.call<SendResult>("send", { body: { content: "", images: [up.file], waitMs: 10_000 } })).status, "done", "images alone are a message");
-    const transcript = await (await fetch(`${f.url}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
+    const transcript = await (await fetch(`${f.api.baseUrl}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
     assert.match(transcript, /What is in this picture\?\n\n!\[image\]\(\/images\/chat-[0-9a-f]{16}\.png\)/);
     const agents = join(import.meta.dirname, "../prompt_engineering/agents");
     const wrapped = loadPrompt(agents, "factory", "USER_PROMPT_chat_images.md", { text: "What is in this picture?", images: `\`${up.path}\`` });
@@ -372,7 +395,7 @@ test("cron: the agent schedules a job, a due tick sends its prompt once, and the
     assert.equal(traces.runs.length, 1, "the same due time ran once");
     assert.equal(traces.runs[0].label, "Faux check");
     assert.equal(traces.runs[0].status, "done");
-    const transcript = await (await fetch(`${f.url}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
+    const transcript = await (await fetch(`${f.api.baseUrl}/v1/agent/transcript?format=markdown`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
     assert.match(transcript, /### Cron: Faux check/);
     const manual = await f.api.call<SendResult>("cronRun", { params: { id: "faux-check" }, body: { waitMs: 10_000 } });
     assert.equal(manual.status, "done", "cron run waits for the answer");
@@ -386,8 +409,6 @@ test("cron: the agent schedules a job, a due tick sends its prompt once, and the
 test("cron: a gate's skips are counted on the job until a run fires, and Show Cron Runs is a setting", async () => {
   const f = await boot();
   try {
-    // Isolate from the live factory's own cron jobs copied from settings.json.
-    for (const existing of await f.api.call<CronStatus[]>("cronList")) await f.api.call("cronDelete", { params: { id: existing.id } });
     await f.api.call("cronCreate", { body: { id: "gated", name: "Gated", schedule: "* * * * *", prompt: "Say that the check ran." } });
     let open = false;
     f.factory.cron.setGate((job) => (job.id === "gated" && !open ? "nothing to do" : undefined));
@@ -420,13 +441,14 @@ test("cron: a gate's skips are counted on the job until a run fires, and Show Cr
 });
 
 test("settings: invalid values are refused, model and thinking reach the agent, tools turn off in one call", async () => {
-  const f = await boot();
-  await templateDefaults(f);
+  // The Empty Factory's member: every extension installed, whatever this factory's members install.
+  const f = await boot(undefined, { fresh: true });
   try {
+    await templateDefaults(f);
     await assert.rejects(f.api.call("settingsPatch", { body: { theme: "neon" } }), (e: TsfError) => e.status === 400 && /theme must be one of/.test(e.message));
     await f.api.call<Settings>("settingsPatch", { body: { agent: { model: "S", thinking: "low" } } });
     const agent = await f.factory.agent().conversation.agent(f.factory.durable.ctx);
-    assert.equal(agent.model?.modelId, f.factory.settings.get().models.stack.find((m) => m.grade === "S")?.model);
+    assert.equal(agent.model?.modelId, DEFAULT_STACK.find((m) => m.grade === "S")?.model);
     assert.equal(agent.thinkingLevel, "low");
     assert.ok((await toolNames(f.factory)).includes("bash"));
     for (const tool of ["pages_read", "pages_create", "pages_update", "pages_delete", "tsf_context", "tsf_snippets", "tsf_themes", "image_create", "image_edit"]) assert.ok((await toolNames(f.factory)).includes(tool), tool);
@@ -437,7 +459,7 @@ test("settings: invalid values are refused, model and thinking reach the agent, 
     await assert.rejects(f.api.call("extensionSet", { params: { name: "factory" }, body: { enabled: false } }), (e: TsfError) => e.status === 400);
     const state = await f.api.call<FactoryState>("state");
     assert.equal(state.tools.find((t) => t.name === "bash")?.enabled, false);
-    const file = JSON.parse(readFileSync(join(f.data, "settings.json"), "utf8")) as Settings;
+    const file = JSON.parse(readFileSync(f.settingsFile, "utf8")) as Settings;
     assert.deepEqual(file.agent.disabledTools, ["bash"]);
     await f.api.call("settingsPatch", { body: { hotkeys: { cron: "shift+c" } } });
     await assert.rejects(f.api.call("settingsPatch", { body: { hotkeys: { traces: "shift+c" } } }), (e: TsfError) => e.status === 400 && /both/.test(e.message));
@@ -448,11 +470,7 @@ test("settings: invalid values are refused, model and thinking reach the agent, 
     assert.equal((await f.api.call<Settings>("settingsPatch", { body: { animations: { barPulse: "sweep" } } })).animations.barPulse, "sweep");
     await assert.rejects(f.api.call("settingsPatch", { body: { animations: { barPulse: "explode" } } }), (e: TsfError) => e.status === 400);
     const navBars = async () => (await f.api.call<Settings>("settingsGet")).navBars;
-    assert.deepEqual(
-      (await navBars()).pages.map((n) => n.id),
-      ["modeSwitch", "spacer", "boardView", "unselect", "newTicket", "newFolder"],
-      "the board's buttons by default",
-    );
+    assert.deepEqual((await navBars()).pages.filter((n) => n.visible).map((n) => n.id), ["spacer", "unselect", "newFolder"], "the list's buttons by default");
     await f.api.call("settingsPatch", { body: { navBars: { center: [{ id: "spend", width: "half" }] } } });
     let bars = await navBars();
     assert.deepEqual(bars.center, [{ id: "spend", width: "half", visible: true }], "an item placed in a bar leaves the bar it was in");
@@ -503,8 +521,8 @@ test("models: every OpenRouter grade asks for at most 64K output tokens, so a ca
 });
 
 test("the system prompt renders every section and only takes known variables", async () => {
-  const f = await boot();
-  const file = join(import.meta.dirname, "../prompt_engineering/agents/factory/SYSTEM_PROMPT.md");
+  const f = await boot(undefined, { fresh: true });
+  const file = f.missionFile;
   const original = readFileSync(file, "utf8");
   try {
     // The test copies the live settings.json: start without the engineer's snippets, every extension on.
@@ -563,23 +581,29 @@ test("a restart keeps the conversation, pages and settings", async () => {
 test("a hand edit of settings.json applies without a restart", async () => {
   const f = await boot();
   try {
-    const path = join(f.data, "settings.json");
+    const path = f.settingsFile;
     // A factory made by init starts from {}, so the file may have no cron list yet.
     const settings = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
-    settings.theme = "paper";
     settings.cron = [...(settings.cron ?? []), { id: "hand-made", name: "Hand made", schedule: "0 * * * *", prompt: "Say hi.", enabled: false }];
     writeFileSync(path, JSON.stringify(settings, null, 2));
-    let state: FactoryState | undefined;
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      state = await f.api.call<FactoryState>("state");
-      if (state.settings.theme === "paper") break;
-    }
-    assert.equal(state?.settings.theme, "paper");
-    assert.ok(state?.cron.some((j) => j.id === "hand-made"));
+    // The theme is the team's: a hand edit of the team settings' look reaches every member.
+    const teamFile = join(f.data, "settings.json");
+    const team = JSON.parse(readFileSync(teamFile, "utf8")) as { look?: Record<string, unknown> };
+    writeFileSync(teamFile, JSON.stringify({ ...team, look: { ...team.look, theme: "paper" } }, null, 2));
+    // The watcher waits 200 ms after the last change; a loaded machine (the whole suite at once) takes longer, so poll.
+    const until = async (done: (s: FactoryState) => boolean): Promise<FactoryState> => {
+      let state = await f.api.call<FactoryState>("state");
+      for (let i = 0; i < 100 && !done(state); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        state = await f.api.call<FactoryState>("state");
+      }
+      return state;
+    };
+    let state = await until((s) => s.settings.theme === "paper" && s.cron.some((j) => j.id === "hand-made"));
+    assert.equal(state.settings.theme, "paper");
+    assert.ok(state.cron.some((j) => j.id === "hand-made"));
     writeFileSync(path, "{ not json");
-    await new Promise((r) => setTimeout(r, 600));
-    state = await f.api.call<FactoryState>("state");
+    state = await until((s) => s.warnings.some((w) => /not valid JSON/.test(w)));
     assert.ok(state.warnings.some((w) => /not valid JSON/.test(w)));
   } finally {
     await f.close();
@@ -587,7 +611,7 @@ test("a hand edit of settings.json applies without a restart", async () => {
 });
 
 function liveDir() {
-  const dir = tempDir("tsf-live-test-");
+  const dir = providerDir("tsf-live-test-");
   writeFileSync(
     join(dir, "settings.json"),
     JSON.stringify({
@@ -600,7 +624,7 @@ function liveDir() {
 }
 
 test("settings PATCH waits for slow discovery and commits concurrent provider switches in order", async (t) => {
-  const f = await boot(liveDir(), { provider: "openrouter" });
+  const f = await bootProvider(liveDir());
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const fetchImpl = globalThis.fetch;
@@ -641,7 +665,7 @@ test("settings PATCH waits for slow discovery and commits concurrent provider sw
 
 test("Antigravity OAuth discovers the account catalog, tsf_settings refreshes it, and logout clears it", async (t) => {
   const dir = liveDir();
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   const dispatcher = getGlobalDispatcher();
   const mock = new MockAgent();
   mock.disableNetConnect();
@@ -793,7 +817,7 @@ test("Codex browser login cancels, device login connects, and warnings follow le
   const dir = liveDir();
   const previous = process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   const fetchImpl = globalThis.fetch;
   const approve = Promise.withResolvers<void>();
   t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
@@ -883,12 +907,14 @@ test("factory credential writes serialize even when a refresh awaits a response"
 });
 
 test("the running agent can change its own provider and thinking through tsf_settings", async () => {
-  const f = await boot();
+  const f = await boot(undefined, { fresh: true });
   try {
-    await f.api.call("settingsPatch", { body: { models: { stack: DEFAULT_STACK } } });
+    // Register the new id up front so the faux catalog keeps our custom script on the second turn.
+    const extra = "gpt-6.2-sol";
+    await f.factory.catalog.ensure([{ provider: "openai-codex", model: extra }]);
     installScriptedFaux(
       f.factory.catalog.models,
-      DEFAULT_STACK.map((row) => ({ id: row.model, name: row.model, contextWindow: 1_000_000 })),
+      [...DEFAULT_STACK, { model: extra }].map((row) => ({ id: row.model, name: row.model, contextWindow: 1_000_000 })),
       [
         (turn) =>
           turn.results.length
@@ -937,7 +963,7 @@ test("Codex extra specs carry only their own cost without leaking template tiers
 });
 
 test("Antigravity post-login refresh failure after reset still re-applies the durable agent against the reset catalog", async (t) => {
-  const dir = tempDir("tsf-ag-reset-");
+  const dir = providerDir("tsf-ag-reset-");
   writeFileSync(
     join(dir, "settings.json"),
     JSON.stringify({
@@ -946,7 +972,7 @@ test("Antigravity post-login refresh failure after reset still re-applies the du
       models: { stack: [{ grade: "S", provider: "antigravity", model: "claude-sonnet-5-5", thinking: "high" }] },
     }),
   );
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   const dispatcher = getGlobalDispatcher();
   const mock = new MockAgent();
   mock.disableNetConnect();
@@ -1013,7 +1039,7 @@ test("Antigravity post-login refresh failure after reset still re-applies the du
 
 test("concurrent settings PATCH during a slow catalog refresh is never overwritten by a stale snapshot", async (t) => {
   const dir = liveDir();
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   await new FileCredentialStore(join(dir, "auth.json")).modify("antigravity", async () => ({
     type: "oauth",
     access: "factory-token",
@@ -1081,7 +1107,7 @@ test("concurrent settings PATCH during a slow catalog refresh is never overwritt
 });
 
 test("openrouterProvider pins OpenRouter endpoints, rejects non-OpenRouter rows, and drops on provider change", async () => {
-  const dir = tempDir("tsf-or-pin-");
+  const dir = providerDir("tsf-or-pin-");
   writeFileSync(
     join(dir, "openrouter-models.json"),
     JSON.stringify({
@@ -1102,7 +1128,7 @@ test("openrouterProvider pins OpenRouter endpoints, rejects non-OpenRouter rows,
       },
     }),
   );
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   const tool = settingsTool(f.factory);
   const run = (args: Parameters<typeof tool.execute>[0]) => tool.execute(args, {} as never, f.factory.durable.ctx);
   try {
@@ -1148,7 +1174,7 @@ test("openrouterProvider pins OpenRouter endpoints, rejects non-OpenRouter rows,
 });
 
 test("Level 2 warnings cover enabled Tool Summary and subagents fail fast when their provider is disconnected", async () => {
-  const dir = tempDir("tsf-l2-auth-");
+  const dir = providerDir("tsf-l2-auth-");
   const previous = process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
   writeFileSync(
@@ -1174,7 +1200,7 @@ test("Level 2 warnings cover enabled Tool Summary and subagents fail fast when t
       },
     }),
   );
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   try {
     // Active agent (Codex) and enabled Tool Summary (OpenRouter) both warn; disconnected subagents (Antigravity) do not spam startup warnings.
     let warnings = f.factory.state().warnings.join("\n");
@@ -1205,7 +1231,7 @@ test("Level 2 warnings cover enabled Tool Summary and subagents fail fast when t
 });
 
 test("Level 2 live mode: SubagentService fails fast on unavailable models and ToolSummary falls back or uses Codex cleanly", async (t) => {
-  const dir = tempDir("tsf-l2-live-");
+  const dir = providerDir("tsf-l2-live-");
   const previous = process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
   await new FileCredentialStore(join(dir, "auth.json")).modify("antigravity", async () => ({
@@ -1233,7 +1259,7 @@ test("Level 2 live mode: SubagentService fails fast on unavailable models and To
   );
   const prevOffline = process.env.PI_OFFLINE;
   process.env.PI_OFFLINE = "1";
-  const f = await boot(dir, { provider: "openrouter" });
+  const f = await bootProvider(dir);
   const fetchImpl = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
     if (String(url).startsWith(f.url + "/")) return fetchImpl(url, opts);

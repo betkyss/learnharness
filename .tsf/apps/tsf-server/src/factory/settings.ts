@@ -1,7 +1,7 @@
 // .tsf/settings.json: the factory's whole configuration (agent core four, model stack, theme, cron). The UI, the agent's
 // tsf tools, the CLI and a person with an editor all change the same file. The server writes it atomically and watches
 // it, so a hand edit applies within a second.
-import { existsSync, readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import { Cron } from "croner";
 import {
@@ -35,15 +35,20 @@ import {
   THINKING_DISPLAYS,
   allThemes,
   completeNavBars,
+  memberAccentError,
+  DEFAULT_MEMBER_TINT,
+  MAX_MEMBER_TINT,
   customThemeError,
   hotkeyError,
   hotkeyMap,
+  hotkeyScope,
   isGrade,
   isHotkeyId,
   isNavBarId,
   isNavItemId,
   isThinking,
   providerLabel,
+  isModelProvider,
   navItemInfo,
   type CronJob,
   type CustomTheme,
@@ -77,7 +82,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: DEFAULT_THEME,
   agent: {
     model: DEFAULT_GRADE,
-    thinking: "xhigh",
+    thinking: "high",
     whenBusy: "steer",
     disabledTools: [],
     disabledExtensions: [],
@@ -96,10 +101,25 @@ export const DEFAULT_SETTINGS: Settings = {
   toolSummary: { ...DEFAULT_TOOL_SUMMARY },
   pages: { ...DEFAULT_PAGES },
   brand: { ...DEFAULT_BRAND },
+  memberTheme: { accent: "slot-1", tint: DEFAULT_MEMBER_TINT },
   providers: [],
   kanban: { ...DEFAULT_KANBAN_SETTINGS },
   telegram: { ...DEFAULT_TELEGRAM_SETTINGS },
 };
+
+/** Level 3: the look is team-wide. A member's settings file never holds these; its store reads and writes them through
+ * the team settings (a LookSource), along with the member's own theme variant. */
+export const LOOK_KEYS = ["theme", "customThemes", "brand", "animations", "hotkeys", "memberTheme"] as const;
+export type LookKey = (typeof LOOK_KEYS)[number];
+export type Look = Pick<Settings, LookKey>;
+
+export interface LookSource {
+  get(): Look;
+  /** Save values the member store already validated. */
+  set(change: Partial<Look>): void;
+  /** The look changed: the team settings, or a hand edit of them. */
+  subscribe(fn: () => void): () => void;
+}
 
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -110,8 +130,8 @@ export function cronError(schedule: string): string | undefined {
   try {
     new Cron(schedule, { paused: true });
     return undefined;
-  } catch (exc) {
-    return `Invalid schedule "${schedule}": ${(exc as Error).message}`;
+  } catch (error) {
+    return `Invalid schedule "${schedule}": ${(error as Error).message}`;
   }
 }
 
@@ -301,16 +321,21 @@ function validateHotkeys(current: Record<string, string>, change: unknown): Reco
     if (combo === null || combo === "" || combo === fallback) delete next[id];
     else if (typeof combo !== "string") throw new SettingsError(`hotkeys.${id} must be a combo string.`);
     else {
-      const problem = hotkeyError(combo);
+      const problem = hotkeyError(combo, hotkeyScope(id));
       if (problem) throw new SettingsError(problem);
       next[id] = combo;
     }
   }
-  const seen = new Map<string, string>();
-  for (const [id, combo] of Object.entries(hotkeyMap(next))) {
-    const other = seen.get(combo);
-    if (other) throw new SettingsError(`"${combo}" is the hotkey for both ${other} and ${id}. Change one of them first.`);
-    seen.set(combo, id);
+  // A combo is one action's in each place it works: everywhere, and inside the switcher (where its own hotkey also works).
+  const map = hotkeyMap(next);
+  for (const scope of ["global", "switcher"] as const) {
+    const seen = new Map<string, string>();
+    for (const [id, combo] of Object.entries(map)) {
+      if (scope === "global" ? hotkeyScope(id) !== "global" : hotkeyScope(id) !== "switcher" && id !== "switcher") continue;
+      const other = seen.get(combo);
+      if (other) throw new SettingsError(`"${combo}" is the hotkey for both ${other} and ${id}. Change one of them first.`);
+      seen.set(combo, id);
+    }
   }
   return next;
 }
@@ -472,10 +497,10 @@ export function applyPatch(current: Settings, patch: SettingsPatch, options?: Pa
   if (patch.animations !== undefined) {
     if (!isObject(patch.animations)) throw new SettingsError(`animations is an object: { ${ANIMATION_SWITCHES.map((a) => a.id).join(", ")}, barPulse }.`);
     for (const { id } of ANIMATION_SWITCHES) {
-      const v = patch.animations[id];
-      if (v === undefined) continue;
-      if (typeof v !== "boolean") throw new SettingsError(`animations.${id} must be true or false.`);
-      next.animations[id] = v;
+      const value = patch.animations[id];
+      if (value === undefined) continue;
+      if (typeof value !== "boolean") throw new SettingsError(`animations.${id} must be true or false.`);
+      next.animations[id] = value;
     }
     const { barPulse } = patch.animations;
     if (barPulse !== undefined) {
@@ -563,14 +588,33 @@ export function applyPatch(current: Settings, patch: SettingsPatch, options?: Pa
   }
   if (patch.brand !== undefined) {
     const b = patch.brand;
-    if (!isObject(b)) throw new SettingsError("brand is an object: { icon, favicon }.");
-    for (const k of ["icon", "favicon"] as const) {
-      const value = b[k];
+    if (!isObject(b)) throw new SettingsError("brand is an object: { icon, favicon, title }.");
+    if (b.title !== undefined) {
+      const title = typeof b.title === "string" ? b.title.trim().replace(/\s+/g, " ") : null;
+      if (title === null || title.length > 80 || /[|·]/.test(title)) throw new SettingsError('brand.title is the tab title, up to 80 characters with no | or ·; "" shows the name.');
+      next.brand.title = title;
+    }
+    for (const key of ["icon", "favicon"] as const) {
+      const value = b[key];
       if (value === undefined) continue;
       const svg = typeof value === "string" ? value.trim() : null;
       if (svg === null || svg.length > 20_000 || (svg && !/^<svg[\s>]/i.test(svg)) || /<script|\son\w+\s*=/i.test(svg))
-        throw new SettingsError(`brand.${k} is SVG markup starting with <svg, up to 20,000 characters, with no scripts; "" removes it.`);
-      next.brand[k] = svg;
+        throw new SettingsError(`brand.${key} is SVG markup starting with <svg, up to 20,000 characters, with no scripts; "" removes it.`);
+      next.brand[key] = svg;
+    }
+  }
+  if (patch.memberTheme !== undefined) {
+    const t = patch.memberTheme;
+    if (!isObject(t)) throw new SettingsError('memberTheme is an object: { accent, tint }, such as { "accent": "slot-3", "tint": 0.06 }.');
+    if (t.accent !== undefined) {
+      const problem = typeof t.accent === "string" ? memberAccentError(t.accent.trim()) : "memberTheme.accent is a hex color or slot-1 to slot-4.";
+      if (problem) throw new SettingsError(problem);
+      next.memberTheme.accent = (t.accent as string).trim().toLowerCase();
+    }
+    if (t.tint !== undefined) {
+      if (typeof t.tint !== "number" || !(t.tint >= 0 && t.tint <= MAX_MEMBER_TINT))
+        throw new SettingsError(`memberTheme.tint is how far the surfaces lean toward the accent, 0 to ${MAX_MEMBER_TINT}.`);
+      next.memberTheme.tint = Math.round(t.tint * 1000) / 1000;
     }
   }
   if (!next.models.stack.some((s) => s.grade === next.agent.model))
@@ -579,17 +623,17 @@ export function applyPatch(current: Settings, patch: SettingsPatch, options?: Pa
 }
 
 /** Lenient: read a file a person may have edited by hand; anything invalid falls back to the default with a warning. */
-export function normalize(raw: unknown, warn: (message: string) => void): Settings {
-  const res: Settings = structuredClone(DEFAULT_SETTINGS);
+export function normalize(raw: unknown, warn: (message: string) => void, base: Settings = DEFAULT_SETTINGS): Settings {
+  const out: Settings = structuredClone(base);
   if (!isObject(raw)) {
     warn("settings.json is not an object; using defaults.");
-    return res;
+    return out;
   }
   const attempt = (label: string, patch: SettingsPatch) => {
     try {
-      Object.assign(res, applyPatch(res, patch));
-    } catch (exc) {
-      warn(`settings.json ${label}: ${(exc as Error).message} Using the previous value.`);
+      Object.assign(out, applyPatch(out, patch));
+    } catch (error) {
+      warn(`settings.json ${label}: ${(error as Error).message} Using the previous value.`);
     }
   };
   // Custom themes first: `theme` may name one.
@@ -600,7 +644,7 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
     if (problem) warn(`settings.json custom theme ${t?.id ?? "?"}: ${problem}`);
     else {
       themeIds.add(t.id);
-      res.customThemes.push({ id: t.id, name: t.name.trim().slice(0, 40), mode: t.mode, colors: { ...t.colors }, radius: t.radius, font: t.font });
+      out.customThemes.push({ id: t.id, name: t.name.trim().slice(0, 40), mode: t.mode, colors: { ...t.colors }, radius: t.radius, font: t.font });
     }
   }
   // Relay providers before the stack: a stack row may name one of them.
@@ -610,7 +654,7 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
       const seen = new Set<string>();
       for (const entry of raw.providers) {
         try {
-          res.providers.push(validateProvider(entry, seen));
+          out.providers.push(validateProvider(entry, seen));
         } catch (error) {
           warn(`settings.json ${(error as Error).message} Using the previous value.`);
         }
@@ -618,7 +662,18 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
     }
   }
   const models = isObject(raw.models) ? raw.models : {};
-  attempt("models", { models: { showAsTiers: models.showAsTiers as boolean | undefined, stack: models.stack as StackModel[] | undefined } });
+  // A member's saved stack can omit the template grade when the saved agent uses another grade.
+  const selected = isObject(raw.agent) && isGrade(raw.agent.model) ? raw.agent.model : undefined;
+  const stack = Array.isArray(models.stack) ? models.stack.map((row) => {
+    // Older files used provider for OpenRouter endpoint tags, before relay ids existed.
+    if (!isObject(row) || typeof row.provider !== "string" || typeof row.model !== "string" || !row.model.includes("/") ||
+        isModelProvider(row.provider) || out.providers.some((p) => p.id === row.provider) || row.openrouterProvider !== undefined) return row;
+    return { ...row, provider: "openrouter", openrouterProvider: row.provider };
+  }) : models.stack;
+  attempt("models", {
+    models: { showAsTiers: models.showAsTiers as boolean | undefined, stack: stack as StackModel[] | undefined },
+    ...(selected && Array.isArray(stack) && stack.some((row) => row?.grade === selected) ? { agent: { model: selected } } : {}),
+  });
   if (models.thinkingDisplay !== undefined) attempt("models.thinkingDisplay", { models: { thinkingDisplay: models.thinkingDisplay as ThinkingDisplay } });
   attempt("name", { name: raw.name as string | undefined });
   attempt("workspace", { workspace: raw.workspace as Settings["workspace"] | undefined });
@@ -662,32 +717,36 @@ export function normalize(raw: unknown, warn: (message: string) => void): Settin
     for (const [key, value] of Object.entries(raw.toolSummary)) attempt(`toolSummary.${key}`, { toolSummary: { [key]: value } as SettingsPatch["toolSummary"] });
   if (isObject(raw.pages)) for (const [key, value] of Object.entries(raw.pages)) attempt(`pages.${key}`, { pages: { [key]: value } as SettingsPatch["pages"] });
   if (isObject(raw.brand)) for (const [key, value] of Object.entries(raw.brand)) attempt(`brand.${key}`, { brand: { [key]: value } as SettingsPatch["brand"] });
+  if (isObject(raw.memberTheme)) attempt("memberTheme", { memberTheme: raw.memberTheme as SettingsPatch["memberTheme"] });
   const agent = isObject(raw.agent) ? raw.agent : {};
-  for (const k of ["model", "thinking", "whenBusy", "disabledTools", "disabledExtensions", "compaction"] as const)
-    if (agent[k] !== undefined) attempt(`agent.${k}`, { agent: { [k]: agent[k] } as SettingsPatch["agent"] });
+  for (const key of ["model", "thinking", "whenBusy", "disabledTools", "disabledExtensions", "compaction"] as const)
+    if (agent[key] !== undefined) attempt(`agent.${key}`, { agent: { [key]: agent[key] } as SettingsPatch["agent"] });
   const ids = new Set<string>();
+  // A file that lists cron entries replaces the defaults (a Lead's catch-up job is on by default).
+  if (Array.isArray(raw.cron)) out.cron = [];
   for (const job of Array.isArray(raw.cron) ? raw.cron : []) {
     try {
       const valid = validateJob(job as CronJob);
       if (ids.has(valid.id)) throw new SettingsError(`Cron id ${valid.id} is used twice.`);
       ids.add(valid.id);
-      res.cron.push(valid);
+      out.cron.push(valid);
     } catch (error) {
       warn(`settings.json cron ${(job as CronJob)?.id ?? "?"}: ${(error as Error).message}`);
     }
   }
   const snippetIds = new Set<string>();
+  if (Array.isArray(raw.snippets)) out.snippets = [];
   for (const snippet of Array.isArray(raw.snippets) ? raw.snippets : []) {
     try {
       const valid = validateSnippet(snippet as Snippet);
       if (snippetIds.has(valid.id)) throw new SettingsError(`Snippet id ${valid.id} is used twice.`);
       snippetIds.add(valid.id);
-      res.snippets.push(valid);
+      out.snippets.push(valid);
     } catch (error) {
       warn(`settings.json snippet ${(snippet as Snippet)?.id ?? "?"}: ${(error as Error).message}`);
     }
   }
-  return res;
+  return out;
 }
 
 /** settings.json with each stack row on one line, so the file stays easy to read and diff. */
@@ -703,25 +762,45 @@ export function formatSettings(settings: Settings): string {
   );
 }
 
+export interface SettingsStoreOptions {
+  /** Level 3: the team's look. Its keys are read from and saved to the team settings, never this file. */
+  look?: LookSource;
+  /** What an empty file reads as: a member's defaults (its name, the Lead's catch-up job). */
+  defaults?: Settings;
+}
+
 export class SettingsStore {
   private current: Settings;
   private lastText = "";
   private listeners = new Set<(settings: Settings, previous: Settings) => void>();
   private watcher?: FSWatcher;
   private timer?: ReturnType<typeof setTimeout>;
+  private emitted: Settings;
+  private stopLook?: () => void;
   readonly warnings: string[] = [];
   readonly file: string;
   private readonly log: LoggerLike;
+  private readonly look?: LookSource;
+  private readonly defaults: Settings;
 
-  constructor(file: string, log: LoggerLike) {
+  constructor(file: string, log: LoggerLike, options: SettingsStoreOptions = {}) {
     this.file = file;
     this.log = log;
+    this.look = options.look;
+    this.defaults = options.defaults ?? DEFAULT_SETTINGS;
     this.current = this.read();
-    if (!existsSync(file)) this.write(this.current);
+    if (!existsSync(file)) {
+      mkdirSync(dirname(file), { recursive: true });
+      this.write(this.current);
+    }
+    this.emitted = this.get();
+    // A change to the team's look is a change to every member's settings.
+    this.stopLook = this.look?.subscribe(() => this.emit());
   }
 
   get(): Settings {
-    return structuredClone(this.current);
+    const own = structuredClone(this.current);
+    return this.look ? { ...own, ...structuredClone(this.look.get()) } : own;
   }
 
   subscribe(fn: (settings: Settings, previous: Settings) => void): () => void {
@@ -730,23 +809,23 @@ export class SettingsStore {
   }
 
   patch(patch: SettingsPatch, options?: PatchOptions): Settings {
-    return this.commit(applyPatch(this.current, patch, options));
+    return this.commit(applyPatch(this.get(), patch, options));
   }
 
   /** Replace the cron list (the cron service validates each job first). */
   setCron(jobs: CronJob[]): Settings {
-    return this.commit({ ...structuredClone(this.current), cron: jobs.map(validateJob) });
+    return this.commit({ ...this.get(), cron: jobs.map(validateJob) });
   }
 
   /** Replace the snippet list (the snippet service validates each one first). */
   setSnippets(snippets: Snippet[]): Settings {
-    return this.commit({ ...structuredClone(this.current), snippets: snippets.map(validateSnippet) });
+    return this.commit({ ...this.get(), snippets: snippets.map(validateSnippet) });
   }
 
-  /** Replace the custom themes (the theme service validates each one first). An active theme that's gone falls back to
+  /** Replace the custom themes (the theme service validates each one first). An active theme that is gone falls back to
    * the default. */
   setCustomThemes(themes: CustomTheme[]): Settings {
-    const next = { ...structuredClone(this.current), customThemes: themes };
+    const next = { ...this.get(), customThemes: themes };
     if (!allThemes(themes).some((t) => t.id === next.theme)) next.theme = DEFAULT_THEME;
     return this.commit(next);
   }
@@ -763,6 +842,13 @@ export class SettingsStore {
   close(): void {
     clearTimeout(this.timer);
     this.watcher?.close();
+    this.stopLook?.();
+  }
+
+  private emit() {
+    const previous = this.emitted;
+    this.emitted = this.get();
+    for (const fn of this.listeners) fn(this.get(), previous);
   }
 
   private reload() {
@@ -774,10 +860,9 @@ export class SettingsStore {
     }
     if (text === this.lastText) return;
     this.lastText = text;
-    const previous = this.current;
     this.current = this.read(text);
     this.log.info("settings.reloaded", { file: this.file });
-    for (const fn of this.listeners) fn(this.get(), previous);
+    this.emit();
   }
 
   private read(text?: string): Settings {
@@ -787,27 +872,31 @@ export class SettingsStore {
       text ??= existsSync(this.file) ? readFileSync(this.file, "utf8") : "{}";
       this.lastText = text;
       raw = JSON.parse(text);
-    } catch (err) {
-      this.warnings.push(`settings.json is not valid JSON (${(err as Error).message}); using defaults until it is fixed.`);
+    } catch (error) {
+      this.warnings.push(`${basename(this.file)} is not valid JSON (${(error as Error).message}); using defaults until it is fixed.`);
     }
-    const conf = normalize(raw, (message) => this.warnings.push(message));
-    for (const message of this.warnings) this.log.warn("settings.invalid", { message });
-    return conf;
+    const settings = normalize(raw, (message) => this.warnings.push(message), this.defaults);
+    for (const message of this.warnings) this.log.warn("settings.invalid", { message, file: this.file });
+    return settings;
   }
 
   private commit(next: Settings): Settings {
-    const previous = this.current;
+    const before = this.get();
     this.current = next;
     this.write(next);
-    for (const fn of this.listeners) fn(this.get(), previous);
+    const change = this.look ? Object.fromEntries(LOOK_KEYS.filter((k) => JSON.stringify(before[k]) !== JSON.stringify(next[k])).map((k) => [k, next[k]])) : {};
+    // A look change goes to the team settings, which tells every member (this one included).
+    if (Object.keys(change).length) this.look!.set(change as Partial<Look>);
+    else this.emit();
     return this.get();
   }
 
   private write(settings: Settings) {
-    const text = formatSettings(settings);
+    const own = this.look ? Object.fromEntries(Object.entries(settings).filter(([k]) => !(LOOK_KEYS as readonly string[]).includes(k))) : settings;
+    const text = formatSettings(own as Settings);
     this.lastText = text;
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, text);
-    renameSync(temp, this.file);
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, text);
+    renameSync(tmp, this.file);
   }
 }

@@ -4,7 +4,8 @@
 // read its task, its answer and its whole run. Start one here to try a specialization by hand.
 import { computed, ref, watch } from "vue";
 import { Bot, Briefcase, GitFork, LoaderCircle, Play, Square, User, X } from "@lucide/vue";
-import { GRADES, ago, duration, usd, type Grade, type SubagentInfo, type TranscriptItem } from "@tsf/shared";
+import { GRADES, duration, usd, type Grade, type SubagentInfo, type TranscriptItem } from "@tsf/shared";
+import { ago } from "../../lib/clock";
 import TierBadge from "../TierBadge.vue";
 import ToolCall from "../ToolCall.vue";
 import { markdown } from "../../lib/markdown";

@@ -6,11 +6,16 @@ import { renderTemplate } from "#durable";
 import { promptVars } from "../src/factory/agent.ts";
 import type { FactoryDeps } from "../src/factory/deps.ts";
 
-/** Each file-backed section's file, by key: where the prompt view says a section comes from. */
-export const SECTION_FILES = new Map<string, string>();
+/** Each file-backed section's file, by key, per factory: where the prompt view says a section comes from. Kept per
+ * member, since each member's mission is its own file. */
+const SECTION_FILES = new WeakMap<FactoryDeps, Map<string, string>>();
+export const sectionFiles = (deps: FactoryDeps): Map<string, string> => {
+  if (!SECTION_FILES.has(deps)) SECTION_FILES.set(deps, new Map());
+  return SECTION_FILES.get(deps)!;
+};
 
 export function fileSection(key: string, file: string, deps: FactoryDeps, extra?: (conversationId: number) => Record<string, string> | undefined): PromptSection {
-  SECTION_FILES.set(key, file);
+  sectionFiles(deps).set(key, file);
   return section(
     key,
     (input) => {

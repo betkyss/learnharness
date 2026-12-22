@@ -20,3 +20,4 @@ export * from "./summaries.ts";
 export * from "./kanban.ts";
 export * from "./telegram.ts";
 export * from "./learning.ts";
+export * from "./team.ts";

@@ -7,7 +7,7 @@ import { Bot, Braces, Check, CircleAlert, GitFork, LoaderCircle, Play, Square, T
 import LearningDiagnostics from "./LearningDiagnostics.vue";
 import LearningRun from "./LearningRun.vue";
 import { LEARNING_JOB, ago, clip, describeCron, duration, relativeDates, usd, type JobRunInfo, type JobStepKind } from "@tsf/shared";
-import { factory, getJobRun, openLearning, openSettings, openTicket, runJob, stopJobRun, toast, ui } from "../../lib/store";
+import { switchMember, factory, getJobRun, openLearning, openSettings, openTicket, runJob, stopJobRun, toast, ui } from "../../lib/store";
 
 const jobs = computed(() => factory.value?.jobs ?? []);
 const extra = ref<JobRunInfo>();
@@ -57,7 +57,8 @@ async function start(id: string, name: string) {
 async function stop(run: JobRunInfo) {
   if (await stopJobRun(run.id)) toast(`Stopped run ${run.id}`);
 }
-function openSubagent(id: string) {
+function openSubagent(id: string, member?: string) {
+  if (member && member !== ui.member) switchMember(member);
   ui.focusSubagent = id;
   openSettings("subagents");
 }
@@ -137,7 +138,7 @@ const took = (run: { startedAt: number; endedAt?: number }) => duration((run.end
                     <component :is="KIND[step.kind].icon" v-else :size="14" :class="step.status === 'failed' ? 'bad' : 'accent'" />
                   </span>
                   <span class="what">{{ step.key }}<br /><span class="faint">{{ KIND[step.kind].label }}</span></span>
-                  <span class="preview">{{ step.note ? relativeDates(clip(step.note, 400)) : step.status === "running" ? "Working" : "" }}<template v-if="step.subagentId">&ensp;<button class="btn small ghost" @click.stop="openSubagent(step.subagentId)">{{ step.subagentId }}</button></template></span>
+                  <span class="preview">{{ step.note ? relativeDates(clip(step.note, 400)) : step.status === "running" ? "Working" : "" }}<template v-if="step.subagentId">&ensp;<button class="btn small ghost" @click.stop="openSubagent(step.subagentId, shown.traceMember)">{{ step.subagentId }}</button></template></span>
                   <span class="figures">{{ step.cost ? usd(step.cost) : "" }}<br />{{ took(step) }}</span>
                 </div>
                 <div v-if="!shown.steps.length" class="muted" style="padding: 12px 0">No steps yet.</div>

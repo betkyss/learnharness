@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A durable job is a prebuilt workflow of code plus agents: one TypeScript file in `.tsf/apps/tsf-server/jobs/` that the in-loop agent (you) writes and the factory runs. It answers the cost trade-off of cron prompts. A cron prompt wakes the whole agent on every run, even when there is nothing to do. A job does the deterministic part in code for free, asks the classifier model the small questions for a fraction of a cent, and spends on subagents and the agent only where the work needs them.
+A durable job is a prebuilt workflow of code plus agents: one TypeScript file in a member's `.tsf/apps/tsf-server/jobs/<member id>/` that the in-loop agent (you) writes and that member runs. It answers the cost trade-off of cron prompts. A cron prompt wakes the whole agent on every run, even when there is nothing to do. A job does the deterministic part in code for free, asks the classifier model the small questions for a fraction of a cent, and spends on subagents and the agent only where the work needs them.
 
 ## The four kinds of step
 
@@ -54,7 +54,7 @@ Every step's result is saved in `tsf.sqlite` (`job_steps`) when it finishes. A r
 
 ## Add one
 
-1. Copy [../templates/job.ts](../templates/job.ts) to `.tsf/apps/tsf-server/jobs/<id>.ts`. The file name is the id (kebab-case). It loads without a restart: the factory watches the folder.
+1. Copy [../templates/job.ts](../templates/job.ts) to `.tsf/apps/tsf-server/jobs/<member id>/<id>.ts`. The file name is the id (kebab-case). It loads without a restart: the factory watches the folder.
 2. Test it free: a test in `tsf-server/tests/` that boots with `boot(undefined, { jobsDir })` on the faux model (the classifier answers with its mock, subagents and the agent with scripted replies). See `tests/level2.test.ts`.
 3. `just tsf test all`, then one real run: `tsf jobs run <id> --wait 600`. Read `tsf jobs show <run id>` and report the cost.
 4. Schedule it: `tsf cron add --name "<Name>" --schedule "<cron>" --job <id>`, or turn on the schedule the file suggests in Settings > Cron.

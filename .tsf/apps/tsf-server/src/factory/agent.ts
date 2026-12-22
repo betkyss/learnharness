@@ -1,7 +1,7 @@
 // The factory agent: the harness's root conversation. Settings become its pi.agent (model, thinking, extensions, tools,
 // cwd), chat messages and cron prompts become submissions, and its live status feeds the top bar.
-import { readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import {
   AssistantEntry,
   watchEvents,
@@ -16,6 +16,8 @@ import {
   COMMAND_OUTCOMES,
   PAGE_KIT_CSS,
   THINKING_LEVELS,
+  engineerName,
+  mentionHandle,
   TIER_OF,
   describeCron,
   formatGateAnswers,
@@ -43,22 +45,29 @@ import {
 } from "@tsf/shared";
 import { loadPrompt, nestHeadings, renderSections, renderTemplate, signatureOf, type DurableHarness } from "#durable";
 import { imagesDir } from "../images/index.ts";
-import { SECTION_FILES } from "../../harness_engineering/section.ts";
+import { sectionFiles } from "../../harness_engineering/section.ts";
+import type { Delivery } from "../team/service.ts";
 import type { ExtensionEntry, FactoryDeps } from "./deps.ts";
 
 export const SYSTEM_PROMPT_FILE = "SYSTEM_PROMPT.md";
 
 /** The variables SYSTEM_PROMPT.md may use. */
-export function promptVars(deps: Pick<FactoryDeps, "config" | "settings">): Record<string, string> {
-  const cfg = deps.settings.get();
+export function promptVars(deps: Pick<FactoryDeps, "config" | "settings"> & Partial<Pick<FactoryDeps, "member" | "team">>): Record<string, string> {
+  const settings = deps.settings.get();
+  const entry = deps.member?.entry();
   return {
-    factory_name: cfg.name,
-    workspace: cfg.workspace === "root" ? deps.config.paths.rootDir : deps.config.paths.tsfDir,
+    member_id: deps.member?.id ?? "",
+    member_role: entry?.role ?? "",
+    member_handle: entry ? mentionHandle(entry.role) : "",
+    team_name: deps.team?.settings().name ?? settings.name,
+    engineer_name: (deps.team ? engineerName(deps.team.settings()) : "") || "the engineer",
+    factory_name: settings.name,
+    workspace: settings.workspace === "root" ? deps.config.paths.rootDir : deps.config.paths.tsfDir,
     root_dir: deps.config.paths.rootDir,
     tsf_dir: deps.config.paths.tsfDir,
     time_zone: deps.config.timeZone,
     page_kit_css: PAGE_KIT_CSS,
-    agent_name: cfg.agentName || "(none yet)",
+    agent_name: settings.agentName || "(none yet)",
   };
 }
 
@@ -84,6 +93,7 @@ export class AgentService {
   private queued = 0;
   private compacting = 0;
   private contextTokens = 0;
+  private answeringTeam?: { conversationId: string; messageId: string; from: string };
 
   constructor(deps: FactoryDeps, durable: DurableHarness, entries: readonly ExtensionEntry[], conversation: Conversation) {
     this.deps = deps;
@@ -107,8 +117,8 @@ export class AgentService {
     this.running = !!s.run;
     this.queued = s.inbox.length;
     this.compacting = s.compactions.length;
-    for (const entry of s.entries) this.track(entry.kind, entry.model as readonly WireMessage[] | undefined);
-    if (!this.running) this.deps.traces.settle(this.conversationId);
+    for (const entry of s.entries) this.track(entry.kind, entry.model as readonly WireMessage[] | undefined, entry.data);
+    if (!this.running && !["verify","connect"].includes(this.deps.config.mode)) this.deps.traces.settle(this.conversationId);
     this.events.start(async (events) => {
       for (const e of events) {
         if (e.type === "run_start") this.running = true;
@@ -118,7 +128,7 @@ export class AgentService {
         } else if (e.type === "inbox_update") this.queued = e.items.length;
         else if (e.type === "compaction_start") this.compacting++;
         else if (e.type === "compaction_end") this.compacting = Math.max(0, this.compacting - 1);
-        else if (e.type === "message_end" || e.type === "entry_appended") this.track(e.entry.kind, e.entry.model as readonly WireMessage[] | undefined);
+        else if (e.type === "message_end" || e.type === "entry_appended") this.track(e.entry.kind, e.entry.model as readonly WireMessage[] | undefined, e.entry.data);
         else if (e.type === "snapshot") {
           this.running = !!e.run;
           this.queued = e.inbox.length;
@@ -129,8 +139,13 @@ export class AgentService {
     });
   }
 
-  private track(kind: string, model: readonly WireMessage[] | undefined) {
+  private track(kind: string, model: readonly WireMessage[] | undefined, data?: unknown) {
     if (kind === "pi.compaction" || kind === "pi.reset") this.contextTokens = 0;
+    // The input the agent works on now: a team message it answers, or something else.
+    if (kind === "tsf.team") {
+      const d = data as { conversationId?: string; messageId?: string; from?: string } | undefined;
+      this.answeringTeam = d?.conversationId && d.from ? { conversationId: d.conversationId, messageId: d.messageId ?? "", from: d.from } : undefined;
+    } else if (kind === "pi.user" || (kind.startsWith("tsf.") && model?.some((m) => m.role === "user"))) this.answeringTeam = undefined;
     if (kind !== "pi.assistant") return;
     const m = model?.find((x) => x.role === "assistant") as { usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }; stopReason?: string } | undefined;
     if (m?.usage && m.stopReason !== "error") this.contextTokens = m.usage.input + m.usage.cacheRead + m.usage.cacheWrite + m.usage.output;
@@ -140,8 +155,8 @@ export class AgentService {
 
   /** The stack row the settings pick, resolved against the catalog. */
   model(settings = this.deps.settings.get()): ModelView {
-    const line = settings.models.stack.find((s) => s.grade === settings.agent.model) ?? settings.models.stack[0];
-    return this.modelView(line);
+    const row = settings.models.stack.find((s) => s.grade === settings.agent.model) ?? settings.models.stack[0];
+    return this.modelView(row);
   }
 
   modelView(row: Settings["models"]["stack"][number]): ModelView {
@@ -252,26 +267,28 @@ export class AgentService {
   }
 
   info(): AgentInfo {
-    const conf = this.deps.settings.get();
-    const model = this.model(conf);
+    const settings = this.deps.settings.get();
+    const model = this.model(settings);
     const latest = this.running ? this.deps.traces.latest(this.conversationId) : undefined;
     const activity = this.compacting
       ? "Compacting context"
       : latest
         ? latest.source === "chat"
           ? "Answering you"
-          : `${{ cron: "Cron", page: "Page", subagent: "Subagent", job: "Job", answer: "Answer" }[latest.source]}: ${latest.label}`
+          : latest.source === "team"
+            ? `From ${latest.label}`
+            : `${{ cron: "Cron", page: "Page", subagent: "Subagent", job: "Job", answer: "Answer" }[latest.source]}: ${latest.label}`
         : this.running
           ? "Working"
           : undefined;
-    const c = conf.agent.compaction;
+    const c = settings.agent.compaction;
     return {
       conversationId: this.conversationId,
       status: this.compacting ? "compacting" : this.running ? "working" : "idle",
       ...(activity ? { activity } : {}),
       model,
-      thinking: clampThinking(conf.agent.thinking, model.thinkingLevels),
-      cwd: conf.workspace === "root" ? this.deps.config.paths.rootDir : this.deps.config.paths.tsfDir,
+      thinking: clampThinking(settings.agent.thinking, model.thinkingLevels),
+      cwd: settings.workspace === "root" ? this.deps.config.paths.rootDir : this.deps.config.paths.tsfDir,
       queued: this.queued,
       context: { tokens: this.contextTokens, window: model.contextWindow, background: c.background, force: c.force, enabled: c.enabled },
     };
@@ -455,6 +472,62 @@ export class AgentService {
     );
   }
 
+  /** The team message this agent's current input came from, if it came from one: its reply goes back to that sender. */
+  answering(): { conversationId: string; messageId: string; from: string } | undefined {
+    return this.answeringTeam;
+  }
+
+  /** Level 3: a team message for this member, placed as a tsf.team entry in the user prompt format. The request id is
+   * the message and this member, so a resent delivery never sends twice. */
+  async sendTeam(delivery: Delivery): Promise<number> {
+    const { message, conversation, mode } = delivery;
+    const team = this.deps.team.settings();
+    const role = (id: string) => (id === "engineer" ? engineerName(team) || "The engineer" : (team.members.find((m) => m.id === id)?.role ?? id));
+    const who = (id: string) => `${role(id)} (${id})`;
+    const earlier = this.deps.team.service
+      .read(conversation.id, { limit: 6 })
+      .messages.filter((m) => m.id !== message.id)
+      .slice(-5);
+    const content = loadPrompt(this.agentsDir(), "factory", "USER_PROMPT_team_message.md", {
+      from: who(message.from),
+      conversation_id: conversation.id,
+      title: conversation.title,
+      kind: conversation.kind,
+      participants: conversation.participants.map(who).join(", "),
+      recent: earlier.length ? earlier.map((m) => `- ${m.id} ${role(m.from)} to ${m.to.map(role).join(", ")}: ${m.text.replace(/\s+/g, " ").slice(0, 400)}`).join("\n") : "- none, this is the first message",
+      refs: message.refs.length ? message.refs.map((r) => `- ${role(r.member)} (${r.member}): ${r.item}${r.title ? ` ${r.title}` : ""}`).join("\n") : "- none",
+      message_id: message.id,
+      addressed: this.addressed(message.text, team.members),
+      text: nestHeadings(message.text),
+    });
+    const submission = await this.conversation.submit(
+      {
+        type: "input",
+        content,
+        whenBusy: mode,
+        requestId: `team:${message.id}:${this.deps.member.id}`,
+        entry: {
+          kind: "tsf.team",
+          data: { conversationId: conversation.id, messageId: message.id, from: message.from, role: role(message.from), title: conversation.title, text: message.text },
+        },
+      },
+      this.ctx,
+    );
+    this.deps.log.info("agent.team_message", { submissionId: submission.id, message: message.id, from: message.from, mode });
+    return submission.id as number;
+  }
+
+  /** Whether a team message asks this member to respond, from its @mentions. */
+  private addressed(text: string, members: readonly { id: string; role: string }[]): string {
+    const me = this.deps.member.id;
+    const { all, ids } = this.deps.team.service.mentions(text);
+    const handle = (id: string) => `@${mentionHandle(members.find((m) => m.id === id)?.role ?? id)}`;
+    if (all) return "It mentions @all: everyone responds, you included.";
+    if (ids.includes(me)) return `It mentions you (${handle(me)}): respond from your lane.`;
+    if (ids.length) return `It mentions ${ids.map(handle).join(", ")}, not you: respond only if it asks something of you by name.`;
+    return "It mentions no one: respond only when the conversation prompt makes it yours (it names you, it is in your lane, or it asks the whole team).";
+  }
+
   /** The entry a submission was placed as: its run in traces has that id. */
   async inputEntry(submissionId: number): Promise<number | undefined> {
     const submission = await this.durable.harness.submission(submissionId as never, this.ctx);
@@ -501,8 +574,9 @@ export class AgentService {
 
   // ---------------------------------------------------------------- system prompt
 
+  /** This member's mission: prompt_engineering/members/<id>/SYSTEM_PROMPT.md. */
   promptFile(): string {
-    return join(this.agentsDir(), "factory", SYSTEM_PROMPT_FILE);
+    return this.deps.member.paths.missionFile;
   }
 
   async prompt(): Promise<PromptInfo> {
@@ -510,17 +584,19 @@ export class AgentService {
     const cwd = settings.workspace === "root" ? this.deps.config.paths.rootDir : this.deps.config.paths.tsfDir;
     const sections = await renderSections(this.durable.harness, this.conversation, new NodeExecutionEnv({ cwd }), this.ctx);
     const owner = new Map<string, string>();
-    for (const error of this.entries) for (const s of error.extension.sections ?? []) owner.set(s.key, error.title);
+    for (const e of this.entries) for (const s of e.extension.sections ?? []) owner.set(s.key, e.title);
     const tsfDir = this.deps.config.paths.tsfDir;
     const origin = (key: string) => {
-      const file = SECTION_FILES.get(key);
+      const file = sectionFiles(this.deps).get(key);
       return file ? relative(tsfDir, file) : "harness_engineering";
     };
     const rendered = sections.map((s) => s.text).join("\n\n");
     // Attribution: SYSTEM_PROMPT.md and snippets are the engineer's own text; everything else comes from an extension.
     // The snippets section is one block in the prompt and one row per enabled snippet here.
-    const result: PromptSection[] = sections.flatMap((s): PromptSection[] => {
+    const out: PromptSection[] = sections.flatMap((s): PromptSection[] => {
       if (s.key === "factory") return [{ key: s.key, kind: "custom", source: "System prompt", origin: origin(s.key), text: s.text }];
+      if (s.key === "conversation")
+        return [{ key: s.key, kind: "custom", source: "Conversation prompt", origin: origin(s.key), text: s.text }];
       if (s.key === "preferences-loaded")
         return [{ key: s.key, kind: "custom", source: "User preferences", origin: "tsf.sqlite preferences (Settings > Preferences)", text: s.text }];
       if (s.key === "snippets")
@@ -539,7 +615,7 @@ export class AgentService {
       path: this.promptFile(),
       template: readFileSync(this.promptFile(), "utf8"),
       rendered,
-      sections: result,
+      sections: out,
       tokens: Math.round(rendered.length / 4),
     };
   }
@@ -548,6 +624,7 @@ export class AgentService {
   writePrompt(template: string): void {
     if (!template.trim()) throw new Error("The system prompt cannot be empty.");
     renderTemplate(template, promptVars(this.deps), SYSTEM_PROMPT_FILE);
+    mkdirSync(dirname(this.promptFile()), { recursive: true });
     writeFileSync(this.promptFile(), template.endsWith("\n") ? template : `${template}\n`);
     this.deps.log.info("agent.prompt_written", { chars: template.length });
     this.deps.bus.changed();

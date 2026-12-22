@@ -149,6 +149,18 @@ export function settingsTool(deps: FactoryDeps) {
       enable_extensions: names,
       disable_extensions: names,
       system_prompt: Type.Optional(Type.String({ description: "The whole new SYSTEM_PROMPT.md template. Read it first; keep its {{variables}}." })),
+      engineer_name: Type.Optional(
+        Type.String({ description: "The human engineer's name: how the team and the UI refer to them (Settings > Collaboration). The team's, like the theme. Empty clears it. Only when the engineer asks." }),
+      ),
+      engineer_colors: Type.Optional(
+        Type.Object(
+          { primary: Type.Optional(Type.String()), secondary: Type.Optional(Type.String()) },
+          { description: 'The engineer\'s two colors when they are @mentioned and when a decision waits on them, hex like "#e5357f". The team\'s. Only when the engineer asks.' },
+        ),
+      ),
+      conversation_prompt: Type.Optional(
+        Type.String({ description: "The whole new conversation prompt: how the team talks, in every member's prompt. The team's, like the theme. Read it first. Only when the engineer asks." }),
+      ),
       subagents: Type.Optional(
         Type.Object(
           {
@@ -181,6 +193,15 @@ export function settingsTool(deps: FactoryDeps) {
             folders: Type.Optional(Type.Boolean({ description: "Whether the list has folders." })),
           },
           { description: "The list on the left." },
+        ),
+      ),
+      member_theme: Type.Optional(
+        Type.Object(
+          {
+            accent: Type.Optional(Type.String({ description: "A hex color, or a palette slot of the team theme: slot-1 to slot-4." })),
+            tint: Type.Optional(Type.Number({ description: "How far your surfaces lean toward the accent, 0 to 0.1. Default 0.05." })),
+          },
+          { description: "Your subtle variant of the team theme, so the engineer tells your factory apart. Only when the engineer asks." },
         ),
       ),
       brand: Type.Optional(
@@ -236,6 +257,7 @@ export function settingsTool(deps: FactoryDeps) {
             `subagent defaults: ${tierLabel(s.subagents.model)}, thinking ${s.subagents.thinking}, $${s.subagents.maxSpend} and ${s.subagents.maxMinutes} minutes each, up to ${s.subagents.maxRunning} at once`,
             `list: "${s.pages.label}", folders ${s.pages.folders ? "on" : "off"}`,
             `brand: product icon ${s.brand.icon ? "set" : "none"}, tab icon ${s.brand.favicon ? "set" : "the factory's"}`,
+            `member theme: accent ${s.memberTheme.accent}, tint ${s.memberTheme.tint} (theme, custom themes, brand, animations and hotkeys are the team's: changing them changes every member)`,
             `tool summary: every ${s.toolSummary.every} tool calls on ${tierLabel(s.toolSummary.model)}, thinking ${s.toolSummary.thinking}, ${s.toolSummary.lines} lines in the panel, ${s.toolSummary.custom ? "the custom prompt" : s.toolSummary.prompt.trim() ? "the default prompt (a custom one is saved)" : "the default prompt"}, ${s.agent.disabledExtensions.includes("tool-summary") ? "off" : "on"}`,
             `hotkeys: ${Object.entries(hotkeyMap(s.hotkeys)).map(([id, combo]) => `${id} ${combo}`).join(", ")}`,
             `animations: ${ANIMATION_SWITCHES.map((a) => `${a.id} ${s.animations[a.id] ? "on" : "off"}`).join(", ")}, bar pulse ${s.animations.barPulse}`,
@@ -245,6 +267,7 @@ export function settingsTool(deps: FactoryDeps) {
               return `  ${b.id}: ${shown.join(", ") || "empty"}${hidden.length ? `; hidden: ${hidden.join(", ")}` : ""}`;
             }).join("\n")}`,
             `system prompt template (${prompt.path}):\n${prompt.template}`,
+            `conversation prompt, the team's (${deps.team.conversationPrompt().path}):\n${deps.team.conversationPrompt().template}`,
           ].join("\n"),
         );
       }
@@ -299,6 +322,7 @@ export function settingsTool(deps: FactoryDeps) {
             : {}),
           ...(args.pages ? { pages: args.pages } : {}),
           ...(args.brand ? { brand: args.brand } : {}),
+          ...(args.member_theme ? { memberTheme: args.member_theme } : {}),
           ...(args.show_models_as_tiers !== undefined || args.thinking_display !== undefined || args.stack
             ? {
                 models: {
@@ -325,10 +349,13 @@ export function settingsTool(deps: FactoryDeps) {
         }
         await deps.patchSettings(patch);
         if (args.system_prompt !== undefined) agent.writePrompt(args.system_prompt);
+        if (args.conversation_prompt !== undefined) deps.team.setConversationPrompt(args.conversation_prompt);
+        if (args.engineer_name !== undefined) deps.team.patchTeam({ engineerName: args.engineer_name });
+        if (args.engineer_colors !== undefined) deps.team.patchTeam({ engineerColors: args.engineer_colors });
         const changed = Object.keys(args).filter((k) => k !== "action");
         return toolText(`Updated ${changed.join(", ")}. Model, tool and prompt changes apply from your next request.`);
       } catch (error) {
-        if (error instanceof SettingsError || error instanceof AuthError || (error as Error).name === "PromptError") return toolError((error as Error).message);
+        if (error instanceof SettingsError || error instanceof AuthError || ["PromptError", "TeamError"].includes((error as Error).name)) return toolError((error as Error).message);
         throw error;
       }
     },

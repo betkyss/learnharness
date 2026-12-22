@@ -1,0 +1,8 @@
+{
+  "name": "Lead",
+  "agent": {
+    "model": "S+",
+    "thinking": "medium"
+  },
+  "cron": []
+}

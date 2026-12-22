@@ -20,7 +20,7 @@ An agent running init alone takes these defaults and lists each one it took in t
 
 - **Target**: a new directory next to the template, named for the use case (`tsf-1-<use-case>`).
 - **Remote**: none. `git init -b main`, commit locally, deploy in rsync mode. Never add a remote or push.
-- **Keys and subscriptions**: copy the template's `OPENROUTER_API_KEY` if present for OpenRouter grades (`B`, `B-`, `C`), image tools, and the OpenRouter classifier (and `TYPESAFE_API_KEY` if present). Keep OAuth credentials local to each factory; stop before any live agent run until the engineer connects a subscription or key.
+- **Keys and subscriptions**: copy the template's `OPENROUTER_API_KEY` if present for OpenRouter grades, image tools, and the OpenRouter classifier (and `TYPESAFE_API_KEY` if present). Keep OAuth credentials local to each factory; stop before any live agent run until the engineer connects a subscription or key.
 - **Limits**: never push, never add a remote, never spend beyond what a boot needs.
 
 ## 1. Init: copy the template
@@ -37,10 +37,11 @@ mkdir -p "$TARGET/.claude/skills" "$TARGET/.agents/skills"
 rsync -a "$TEMPLATE/.claude/skills/tsf/" "$TARGET/.claude/skills/tsf/"
 ln -sfn ../../.claude/skills/tsf "$TARGET/.agents/skills/tsf"
 echo '{}' > "$TARGET/.tsf/settings.json"
+for d in "$TARGET"/.tsf/members/*/; do echo '{}' > "$d/settings.json"; done
 ```
 
-- **Never carry `settings.json`.** It holds the template owner's choices: custom themes, snippets, cron jobs, nav bars, hotkeys. The empty `{}` reads as every default.
-- **Never delete it either.** The server finds `.tsf/` by its `settings.json`; without one it does not start.
+- **Never carry a `settings.json`.** The team's (`.tsf/settings.json`) holds the template owner's look and roster choices: custom themes, the brand, hotkeys. Each member's (`.tsf/members/<id>/settings.json`) holds snippets, cron jobs, nav bars, tools. `--exclude settings.json` keeps all of them out (rsync still copies the member dirs), and the empty `{}` written to each reads as every default: the Empty Factory's Lead and three blank members, the Lead's catch-up job on.
+- **Never delete them either.** The server finds `.tsf/` by its `settings.json`; without one it does not start. A member without its file starts on the defaults and writes one.
 
 Keys and ports go in the target's root `.env` (git ignored), with a committed `.env.example` listing the names only. The target may already have both (its app's own keys and ports): add only the names it is missing, never overwrite.
 
@@ -85,18 +86,18 @@ cd "$TARGET/.tsf" && just install && TSF_OPEN=off just up && node apps/tsf-cli/s
 
 One command, in this order: `up` needs the packages and the client build that `install` makes, so never run them as parallel calls.
 
-After boot, check `tsf auth status`. In an interactive init, have the engineer connect OpenAI Codex (`tsf auth login openai-codex` or Settings > Model > Providers) and/or Google Antigravity (`tsf auth login antigravity`). SOTA `S` (the agent) and Lightweight `C+` (Tool Summary) use Codex by default while Workhorse `A` (subagents) uses Antigravity: if only one subscription is connected, switch the other role's grade (`tsf settings set model=A` / `subagents.model=A-` / `tool-summary.model=B+`) or remap its row under Full Model Names.
+Check `tsf auth status` for the Lead and `tsf -m <id> auth status` for each member. The default grades use OpenRouter. To use subscriptions or relays, connect them under Settings > Model > Providers for each relevant member and remap grades under Full Model Names. Include the active agent, subagents and Tool Summary. For terminal login, use `tsf -m <id> auth login openai-codex --device` or `tsf -m <id> auth login antigravity`.
 
 Mount the recipes in the target's root `justfile` with `mod tsf '.tsf'` (create the justfile if there is none; follow the codebase's conventions). Then commit:
 
 ```bash
-git add .tsf .claude .agents .gitignore .env.example justfile && git commit -m "tsf init: the Empty Factory template from <template repo> <sha>"
+git add .tsf .claude/skills/tsf .agents/skills/tsf .gitignore .env.example justfile && git commit -m "tsf init: the Empty Factory template from <template repo> <sha>"
 ```
 
 ## Verify
 
 ```bash
-tsf status                 # the Empty Factory's name and tier, idle, on its own port
+tsf status                 # the Empty Factory's four members, the Lead first, each idle, on its own port
 just tsf test all          # green
 git log --oneline -1       # tsf init
 ```

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DAY, defaults, options } from "../src/learning-friction/config.ts";
 import { collect, counts, project } from "../src/learning-friction/history.ts";
 import { split, investigations, payload } from "../src/learning-friction/sections.ts";
-import { tempDir } from "./boot.ts";
+import { tempDir } from "./domain-boot.ts";
 
 const end = Date.now();
 const t = end - DAY;

@@ -45,10 +45,14 @@ test("models show as tier and grade unless tiers are off", () => {
   assert.equal(tierLabel("C"), "Lightweight C");
   const id = DEFAULT_STACK.find((s) => s.grade === "A")!.model;
   assert.equal(modelLabel(DEFAULT_STACK, id, true), "Workhorse A");
-  assert.equal(id, "gemini-4-hydrogen");
-  assert.equal(modelLabel(DEFAULT_STACK, `antigravity/${id}`, true), "Workhorse A");
-  assert.equal(gradeOf(DEFAULT_STACK, `openrouter/${id}`), undefined);
-  assert.equal(gradeOf(DEFAULT_STACK, "openai-codex:gpt-6.2-sol"), "S-");
+  assert.equal(modelLabel(DEFAULT_STACK, `openrouter/${id}`, true), "Workhorse A");
+  const mixed = [
+    { grade: "A", provider: "antigravity", model: "gemini-4-hydrogen", thinking: "high" },
+    { grade: "S-", provider: "openai-codex", model: "gpt-6.2-sol", thinking: "max" },
+  ] as const;
+  assert.equal(modelLabel(mixed, "antigravity/gemini-4-hydrogen", true), "Workhorse A");
+  assert.equal(gradeOf(mixed, "openrouter/gemini-4-hydrogen"), undefined);
+  assert.equal(gradeOf(mixed, "openai-codex:gpt-6.2-sol"), "S-");
   assert.equal(gradeOf(DEFAULT_STACK, "openrouter/anthropic/claude-haiku-5.5"), "B");
   assert.equal(providerOf({}), "openrouter");
   assert.equal(providerLabel("openai-codex"), "OpenAI Codex");
@@ -58,7 +62,7 @@ test("models show as tier and grade unless tiers are off", () => {
   assert.equal(qualifiedModelId("z-ai/glm-5.3-flash", "openrouter"), "z-ai/glm-5.3-flash");
   assert.equal(isModelProvider("openai-codex"), true);
   assert.equal(isModelProvider("codex"), false);
-  assert.equal(DEFAULT_TOOL_SUMMARY.model, "C+");
+  assert.equal(DEFAULT_TOOL_SUMMARY.model, "C");
   assert.equal(gradeOf([{ grade: "C", model: "openrouter/auto", thinking: "low" }], "openrouter/auto"), "C");
   const sharedId = [
     { grade: "S", provider: "openai-codex", model: "shared-id", thinking: "high" },

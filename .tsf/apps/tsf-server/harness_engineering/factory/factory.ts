@@ -1,6 +1,5 @@
-// The factory extension: the agent's identity and mission, from prompt_engineering/agents/factory/SYSTEM_PROMPT.md, then
-// every enabled snippet from settings.json. Always on. Everything the agent can do comes from the other extensions.
-import { join } from "node:path";
+// The factory extension: the agent's identity and mission, from its member's prompt_engineering/members/<id>/SYSTEM_PROMPT.md,
+// then every enabled snippet from its settings. Always on. Everything the agent can do comes from the other extensions.
 import { defineExtension, section } from "@earendil-works/pi-durable";
 import type { ExtensionEntry, FactoryDeps } from "../../src/factory/deps.ts";
 import { fileSection } from "../section.ts";
@@ -10,7 +9,7 @@ export function factoryExtension(deps: FactoryDeps): ExtensionEntry {
     extension: defineExtension({
       name: "factory",
       sections: [
-        fileSection("factory", join(deps.config.promptsDir, "agents", "factory", "SYSTEM_PROMPT.md"), deps),
+        fileSection("factory", deps.member.paths.missionFile, deps),
         // Rendered on every request; nothing while no snippet is enabled. A broken snippet is logged and left out.
         section(
           "snippets",

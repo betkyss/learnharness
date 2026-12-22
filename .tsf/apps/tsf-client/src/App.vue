@@ -1,20 +1,34 @@
 <script setup lang="ts">
-// The factory: top bar, the list of pages on the left, the open page in the center, the agent on the right, settings
-// over all three.
-import { computed, onMounted, onUnmounted, ref } from "vue";
+// The factory: top bar, the member's list on the left (pages, or the Lead's conversations), its open item in the
+// center, the member's agent on the right, settings over all three, and the SAT switcher over everything.
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { TriangleAlert } from "@lucide/vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
-import KanbanBoard from "./components/KanbanBoard.vue";
 import LockScreen from "./components/LockScreen.vue";
-import PageStage from "./components/PageStage.vue";
-import PagesList from "./components/PagesList.vue";
 import SettingsModal from "./components/SettingsModal.vue";
-import TicketStage from "./components/TicketStage.vue";
+import FactorySwitcher from "./components/team/FactorySwitcher.vue";
 import Toasts from "./components/Toasts.vue";
 import TopBar from "./components/TopBar.vue";
 import { installHotkeys } from "./lib/hotkeys";
-import { connect, factory, ui } from "./lib/store";
+import { listView } from "./lib/lists";
+import { connect, connectTeam, factory, ui } from "./lib/store";
+
+/** The list and the center the member in front works with. */
+const view = computed(() => listView(factory.value?.member.list === "kanban" && ui.viewMode === "pages" ? "pages" : factory.value?.member.list));
+/** A switch cross-fades the shell to the new member's colors, when panels slide. */
+const fading = ref(false);
+let fade: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => ui.switched,
+  () => {
+    if (factory.value?.settings.animations.sliding === false) return;
+    fading.value = true;
+    clearTimeout(fade);
+    fade = setTimeout(() => (fading.value = false), 260);
+  },
+);
+watch(fading, (on) => document.documentElement.classList.toggle("member-fade", on));
 
 const hidden = computed(() => ({
   "no-list": !ui.layout.list,
@@ -48,6 +62,7 @@ onMounted(() => {
   stop = installHotkeys();
   if (new URLSearchParams(location.search).get("auth") === "failed") history.replaceState(null, "", "/");
   void connect();
+  void connectTeam();
 });
 onUnmounted(() => stop?.());
 </script>
@@ -65,19 +80,16 @@ onUnmounted(() => stop?.());
       <div v-else />
     </Transition>
     <main class="main" :class="[hidden, { dragging }]" @pointermove="resize" @pointerup="dragging = undefined" @pointercancel="dragging = undefined">
-      <section class="pane list" :aria-hidden="!ui.layout.list">
-        <KanbanBoard v-if="ui.viewMode === 'board'" />
-        <PagesList v-else />
-      </section>
+      <section class="pane list" :aria-hidden="!ui.layout.list"><component :is="view.list" /></section>
       <div class="resize list-resize" title="Drag to resize" @pointerdown="startResize($event, 'list')" />
-      <section class="pane page" :aria-hidden="!ui.layout.page">
-        <TicketStage v-if="ui.viewMode === 'board'" />
-        <PageStage v-else />
-      </section>
+      <section class="pane page" :aria-hidden="!ui.layout.page"><component :is="view.stage" /></section>
       <div class="resize agent-resize" title="Drag to resize" @pointerdown="startResize($event, 'agent')" />
       <section class="pane agent" :aria-hidden="!ui.layout.agent"><AgentPanel :wide="!ui.layout.page" /></section>
     </main>
     <SettingsModal />
+    <Transition name="switcher">
+      <FactorySwitcher v-if="ui.switcher" />
+    </Transition>
     <Toasts />
     <ConfirmDialog />
   </div>

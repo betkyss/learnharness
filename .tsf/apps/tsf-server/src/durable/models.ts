@@ -328,6 +328,7 @@ async function liveModels(cacheFile: string, log: LoggerLike, force = false): Pr
   try {
     if (existsSync(cacheFile)) cached = JSON.parse(readFileSync(cacheFile, "utf8"));
   } catch {}
+  if (process.env.PI_OFFLINE !== undefined) return cached?.data ?? [];
   if (cached && !force && Date.now() - cached.fetchedAt < LIVE_TTL_MS) return cached.data;
   try {
     const res = await fetch(LIVE_URL, { signal: AbortSignal.timeout(15_000) });
@@ -401,10 +402,10 @@ export function createModelCatalog(options: {
   const envKeyFor = (config: Pick<ProviderConfig, "apiKeyEnv">): string | undefined =>
     config.apiKeyEnv ? relayEnv[config.apiKeyEnv]?.trim() || undefined : undefined;
 
-  /** Resolve a provider's API key: environment variable first, then .data/auth.json by provider id. */
+  /** Match runtime key selection: OpenRouter prefers the member credential, relays prefer their named variable. */
   const resolveApiKey = async (id: ModelProvider, config: Pick<ProviderConfig, "apiKeyEnv">): Promise<string | undefined> => {
     const envKey = envKeyFor(config);
-    if (envKey) return envKey;
+    if (envKey && id !== DEFAULT_MODEL_PROVIDER) return envKey;
     const cred = await options.credentials?.read(id).catch(() => undefined);
     const stored = cred?.type === "api_key" && typeof cred.key === "string" ? cred.key.trim() : "";
     if (stored) {
@@ -412,7 +413,7 @@ export function createModelCatalog(options: {
       return stored;
     }
     storedSecrets.delete(id);
-    return undefined;
+    return envKey;
   };
 
   const secretsFor = (id: ModelProvider, config: Pick<ProviderConfig, "apiKeyEnv">): (string | undefined)[] => [

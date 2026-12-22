@@ -7,6 +7,7 @@ import { Pencil, Plus, Puzzle, Save, Trash2, Undo2 } from "@lucide/vue";
 import { tokens, type PromptInfo, type Snippet } from "@tsf/shared";
 import CoreFourIcon from "../CoreFourIcon.vue";
 import { markdown } from "../../lib/markdown";
+import { highlightMentions } from "../../lib/mentions";
 import { ask, createSnippet, deleteSnippet, factory, getPrompt, setPrompt, toast, updateSnippet } from "../../lib/store";
 
 const info = ref<PromptInfo>();
@@ -88,7 +89,7 @@ watch(() => [factory.value?.settings, factory.value?.extensions], load, { deep: 
             <span class="spacer" style="flex: 1" />
             <span class="faint" style="font-size: calc(12px * var(--text-scale))">{{ tokens(sec.text.length / 4) }} tokens</span>
           </div>
-          <div class="prose prompt-md" v-html="markdown(sec.text)" />
+          <div class="prose prompt-md" v-html="highlightMentions(markdown(sec.text))" />
         </section>
       </div>
       <div v-else-if="mode === 'snippets'" key="snippets">
@@ -134,7 +135,7 @@ watch(() => [factory.value?.settings, factory.value?.extensions], load, { deep: 
               <span class="spacer" />
               <span class="faint" style="font-size: calc(12px * var(--text-scale))">{{ tokens(s.text.length / 4) }} tokens</span>
             </div>
-            <div class="prose prompt-md" style="margin-top: 12px" :style="{ opacity: s.enabled ? 1 : 0.5 }" v-html="markdown(s.text)" />
+            <div class="prose prompt-md" style="margin-top: 12px" :style="{ opacity: s.enabled ? 1 : 0.5 }" v-html="highlightMentions(markdown(s.text))" />
             <div class="actions">
               <button class="btn small ghost" @click="startEdit(s)"><Pencil :size="13" />Edit</button>
               <button class="btn small ghost danger" @click="removeSnippet(s)"><Trash2 :size="13" />Delete</button>
