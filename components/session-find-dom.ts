@@ -6,6 +6,11 @@ import { findSessionTextMatches } from "@/src/core";
 const EXCLUDED = [
 	"script", "style", "noscript", "textarea", "input", "select", "iframe", "canvas", '[contenteditable="true"]',
 	"title", "defs", "metadata", "desc", ".katex-mathml", ".sr-only", "[hidden]",
+	// Match the lesson-only projection of offscreen rows. A trace, option key
+	// or confidence label must not appear/disappear as rows enter the window.
+	'[data-testid="tool-call-card"]', '[data-testid="live-tool-card"]', '[data-testid="answered-confidence"]',
+	'[data-testid="plan-block-full"]', '[data-option-letter]', '[data-testid="tucked-explanation"] > button',
+	'[data-testid="tucked-answer"] > button',
 	"[data-session-find-exclude]", "[data-lh-menu]", '[role="menu"]', '[role="dialog"]', '[role="tooltip"]',
 ].join(",");
 

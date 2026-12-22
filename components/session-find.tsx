@@ -101,25 +101,33 @@ export function SessionFind({ scopeRef, scrollContextRef, onOpen, onClose, histo
 			seek?.(hit);
 		} else if (hit && scopeRef.current) {
 			const revealHit = () => {
-				if (scopeRef.current?.contains(hit.startContainer)) scrollSessionTarget(hit, scopeRef.current, scrollContextRef.current, { revealMathX: true });
+				if (!hit.collapsed && scopeRef.current?.contains(hit.startContainer)) scrollSessionTarget(hit, scopeRef.current, scrollContextRef.current, { revealMathX: true });
 			};
 			revealHit();
 			// The initial bottom lock and the resized transcript can still
 			// adjust scrollTop in the next layout cycle. Release on user input.
 			const log = scrollContextRef.current?.scrollRef.current;
 			if (history && log?.contains(hit.startContainer)) {
+				// Syntax highlighting and row measurement can change heights above
+				// the match without firing a scroll event. Follow the current range
+				// until layout settles, never fighting a learner's own navigation.
 				const release = () => {
+					resize?.disconnect();
 					log.removeEventListener("scroll", hold, true);
 					for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) window.removeEventListener(event, release, true);
 					window.clearTimeout(timer);
 					cancelLock.current = null;
 				};
 				const hold = () => {
-					if (!log.contains(hit.startContainer)) return release();
-					const view = log.getBoundingClientRect(), box = hit.getBoundingClientRect();
-					if (box.bottom < view.top || box.top > view.bottom) revealHit();
+					const current = rangesRef.current[indexRef.current];
+					if (!current || typeof current === "string" || current.collapsed || !log.contains(current.startContainer) || !scopeRef.current) return;
+					const view = log.getBoundingClientRect(), box = current.getBoundingClientRect();
+					if (box.top < view.top || box.top >= view.bottom) scrollSessionTarget(current, scopeRef.current, scrollContextRef.current, { revealMathX: true });
 				};
-				const timer = window.setTimeout(release, 180);
+				const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(hold);
+				const transcript = log.querySelector("[data-session-find-root]");
+				if (transcript) resize?.observe(transcript);
+				const timer = window.setTimeout(release, 650);
 				log.addEventListener("scroll", hold, { passive: true, capture: true });
 				for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) window.addEventListener(event, release, { passive: true, capture: true });
 				cancelLock.current = release;

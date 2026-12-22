@@ -192,6 +192,13 @@ describe("memory-only transcript search", () => {
 		row.replaceChildren();
 		assert.deepEqual(runs, ["A phrase", "猫 😃"]);
 	});
+	it("never counts mounted tool traces, option letters or interface labels as lesson content", () => {
+		const row = dom.document.createElement("div");
+		row.innerHTML = `<details data-testid="tool-call-card"><summary>task.ts</summary></details>
+			<span data-option-letter="A">A</span><span data-testid="answered-confidence">75%</span>
+			<div data-testid="tucked-explanation"><button>Why</button><p>Useful answer</p></div>`;
+		assert.deepEqual(captureSearchText(row), ["Useful answer"]);
+	});
 	it("orders offscreen matches between live hits, replacing ids with real ranges after a seek", () => {
 		const scope = dom.document.createElement("div");
 		scope.setAttribute("data-session-find-root", "");
