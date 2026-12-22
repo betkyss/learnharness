@@ -2112,7 +2112,9 @@ html:not(.lh-electron) .lh-floating-header {
 		height: calc(3rem + env(safe-area-inset-top, 0px));
 	}
 	.lh-transcript-column {
-		padding-inline: 0.875rem;
+		/* Compact only the leading gutter. The assistant row extends into the
+		   full trailing action rail, including the Side Chat button. */
+		padding-inline: 0.875rem var(--lh-transcript-action-width);
 	}
 	.lh-dock-block > div {
 		padding-inline: 0.75rem;
