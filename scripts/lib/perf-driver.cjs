@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { createNotesCondition, allowsNotesRead, runNotes } = require('./perf-notes.cjs');
 const { install } = require('./perf-renderer.cjs');
 
 const LONG = 'chat_long', SHORT = 'chat_short', MID = 'chat_mid';
@@ -97,7 +98,7 @@ class Driver {
 		await this.win.loadURL(`${this.config.url}/chat/${id}`);
 		this.win.focus();
 		this.wc.focus();
-		await this.evaluate(`(${install.toString()})(${JSON.stringify(S)})`);
+		await this.evaluate(`(${install.toString()})(${JSON.stringify(S)}, ${this.group === 'notes' ? createNotesCondition.toString() : 'null'})`);
 		await this.wait('check', [chatReady(id)], 'chat did not reach ready state');
 		// Estimate the renderer->main monotonic-clock offset using the
 		// tightest round trip; never use wall clocks or include IPC return
@@ -585,7 +586,7 @@ function worker(config, root, prefix) {
 		const u = new URL(request.url), chat = u.pathname.match(chatPath)?.[1];
 		// Only the privately spawned fixture server may persist a theme.
 		const save = config.isolated && u.pathname === '/api/settings/appearance' && request.method === 'PUT';
-		if (u.origin !== config.url || (!save && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) ||
+		if (u.origin !== config.url || (!save && !allowsNotesRead(config, request) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) ||
 			(chat && ![LONG, MID, SHORT, 'new'].includes(chat))) return done({ cancel: true });
 		if (request.resourceType === 'mainFrame' && u.pathname === '/') return done({ redirectURL: `${config.url}/chat/${LONG}` });
 		done({ cancel: false });
@@ -598,6 +599,7 @@ function worker(config, root, prefix) {
 				must(app.getPath('userData') === dir('profile-dev') && app.getPath('sessionData') === dir('session'), 'not a scratch Electron profile');
 				const driver = new Driver(win, Menu, config, emit);
 				const scenarios = {
+					notes: () => runNotes(driver, must),
 					'themes-after-search': () => driver.settings(true, 'after_search'), 'panel-after-search': () => driver.panel('after_search'),
 					'document-load': () => driver.documentLoads(), 'zoom-short': () => driver.zoom(SHORT), 'zoom-double': () => driver.zoom(LONG, true),
 					plan: () => driver.plan(), 'plan-short': () => driver.plan(SHORT), 'plan-mid': () => driver.plan(MID),

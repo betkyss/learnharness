@@ -1,7 +1,7 @@
 "use strict";
 
 // Stringified into the real page; must not close over Node state.
-function install(s) {
+function install(s, createNotesCondition) {
 	const q = (selector, root = document) => root.querySelector(selector);
 	const now = () => performance.now();
 	const rect = el => el?.getBoundingClientRect();
@@ -120,9 +120,11 @@ function install(s) {
 		const geometryReady = sidebarReady && panelReady && g.chipVisible && g.mainW > 0 && g.mainH > 0 && near(g.mainLeft, g.sidebarW);
 		return { cssFactor, pixelRatio, viewport, panel: panelReady, geometry: geometryReady };
 	}
+	const checkNotes = createNotesCondition?.({ q, rect, shown, hits, condition });
 	function condition(spec, mark = () => {}, events = {}) {
 		const { type, id } = spec;
 		switch (type) {
+		case 'notes': return checkNotes(spec, mark);
 		case 'chat': {
 			const main = chat();
 			const ready = location.pathname === `/chat/${id}` && main?.dataset.chatId === id && !q(s.loading) && shown(main, .99);
