@@ -19,7 +19,16 @@ describe("resolveSelectionActionPosition", () => {
 	it("clamps 8px inside the bounds and the window", () => {
 		assert.deepEqual(resolveSelectionActionPosition({ bounds, selectionRect: null, pointer: { x: 5, y: 900 }, viewport }), { x: 108, y: 642 });
 	});
-	it("on touch viewports, places Cite/Ask below the last selected line with handle clearance and flips above only near the bottom edge", () => {
+	it("on phones centers the measured toolbar above the dock, independent of selection handles", () => {
+		const phone = { bounds: { left: 0, top: 50, right: 390, bottom: 700 }, pointer: null,
+			placement: "dock" as const, toolbarSize: { width: 112, height: 32 }, viewport: { width: 390, height: 844 } };
+		for (const top of [52, 420, 660]) {
+			assert.deepEqual(resolveSelectionActionPosition({ ...phone, selectionRect: { top, bottom: top + 20, left: 20, right: 100 } }), { x: 139, y: 660 });
+		}
+		assert.deepEqual(resolveSelectionActionPosition({ ...phone, selectionRect: null,
+			viewport: { offsetLeft: 20, width: 300, height: 330, offsetTop: 70 } }), { x: 114, y: 360 });
+	});
+	it("on larger touch screens, places Cite/Ask below the last selected line with handle clearance and flips above only near the bottom edge", () => {
 		const mobileBounds = { left: 0, top: 50, right: 393, bottom: 760 };
 		const mobileViewport = { width: 393, height: 852 };
 		const toolbarSize = { width: 140, height: 36 };

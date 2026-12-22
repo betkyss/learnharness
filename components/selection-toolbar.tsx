@@ -142,7 +142,7 @@ interface ToolbarState {
 	pageTarget: PluginSurfaceTarget;
 	capture: CapturedSelection;
 	position: SelectionActionPoint;
-	placement: "desktop" | "touch";
+	placement: "desktop" | "touch" | "dock";
 	bounds: RectLike;
 	selectionRect: RectLike;
 	firstLineRect: RectLike;
@@ -150,7 +150,7 @@ interface ToolbarState {
 
 function selectionViewport(view: Window) {
 	const vv = view.visualViewport;
-	return { width: vv?.width ?? view.innerWidth, height: vv?.height ?? view.innerHeight, offsetTop: vv?.offsetTop ?? 0 };
+	return { width: vv?.width ?? view.innerWidth, height: vv?.height ?? view.innerHeight, offsetTop: vv?.offsetTop ?? 0, offsetLeft: vv?.offsetLeft ?? 0 };
 }
 
 /** A visible, current native page instance is required for all actions. */
@@ -194,8 +194,42 @@ export function SelectionToolbar({ viewport, pageTarget, actions }: { viewport: 
 	useLayoutEffect(() => {
 		const toolbar = toolbarRef.current;
 		if (!toolbar || !current) return;
-		const rect = toolbar.getBoundingClientRect();
 		const view = toolbar.ownerDocument.defaultView!;
+		if (current.placement === "dock") {
+			// The input overlays the scrollport, so its real top (not the
+			// transcript bottom) is the limit. Leave the ↓ disc tappable too.
+			const transcript = current.viewport;
+			const dock = transcript.closest("[data-page-main-body]")?.querySelector(".lh-dock-block");
+			const place = () => {
+				const { left, right, top, bottom } = transcript.getBoundingClientRect();
+				const anchor = dock?.querySelector("[data-scroll-to-latest]") ?? dock;
+				const viewport = selectionViewport(view);
+				toolbar.style.maxWidth = `${Math.max(0, Math.min(right - left, viewport.width) - 16)}px`;
+				const position = resolveSelectionActionPosition({
+					bounds: { left, right, top, bottom: Math.min(bottom, anchor?.getBoundingClientRect().top ?? bottom) },
+					selectionRect: null, pointer: null, viewport, placement: "dock", toolbarSize: toolbar.getBoundingClientRect(),
+				});
+				toolbar.style.left = `${position.x}px`;
+				toolbar.style.top = `${position.y}px`;
+			};
+			place();
+			const sizes = view.ResizeObserver && new view.ResizeObserver(place);
+			sizes?.observe(transcript);
+			if (dock) sizes?.observe(dock);
+			const controls = dock?.querySelector(".lh-chat-dock");
+			const changes = controls && new view.MutationObserver(place);
+			if (controls) changes?.observe(controls, { childList: true });
+			view.visualViewport?.addEventListener?.("resize", place);
+			view.visualViewport?.addEventListener?.("scroll", place);
+			return () => {
+				sizes?.disconnect();
+				changes?.disconnect();
+				view.visualViewport?.removeEventListener?.("resize", place);
+				view.visualViewport?.removeEventListener?.("scroll", place);
+			};
+		}
+		toolbar.style.maxWidth = "";
+		const rect = toolbar.getBoundingClientRect();
 		if (current.placement === "touch") {
 			const resolved = resolveSelectionActionPosition({
 				bounds: current.bounds, selectionRect: current.selectionRect, firstLineRect: current.firstLineRect,
@@ -222,8 +256,8 @@ export function SelectionToolbar({ viewport, pageTarget, actions }: { viewport: 
 			if (!capture) { clear(); return; }
 			const bounds = viewport.getBoundingClientRect();
 			const lines = Array.from(capture.range.getClientRects()).filter(rect => rect.width > 0 || rect.height > 0);
-			const isTouch = pointer === null && (isMobileSheetViewport(view) || Boolean(view.matchMedia?.("(pointer: coarse)")?.matches));
-			const placement = isTouch ? "touch" : "desktop";
+			const placement = pointer !== null ? "desktop" : isMobileSheetViewport(view) ? "dock"
+				: view.matchMedia?.("(pointer: coarse)")?.matches ? "touch" : "desktop";
 			const selectionRect = lines.at(-1) ?? capture.range.getBoundingClientRect();
 			const firstLineRect = lines[0] ?? capture.range.getBoundingClientRect();
 			const onText = pointer !== null && lines.some(line => pointer.x >= line.left - 8 && pointer.x <= line.right + 8 && pointer.y >= line.top - 8 && pointer.y <= line.bottom + 8);

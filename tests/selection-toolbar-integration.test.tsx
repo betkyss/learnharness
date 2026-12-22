@@ -199,11 +199,11 @@ it("the real shared toolbar admits only current selection/page/action, owns loca
 			transcript.getBoundingClientRect = () => dom.rect(0, 50, 393, 640);
 			dom.setLine(80, 180);
 			await show();
-			assert.equal(toolbar()?.style.left, "122px", "centers the 36px fixture toolbar under the 120px line");
-			assert.equal(toolbar()?.style.top, "228px", "24px clearance below the lower handle");
+			assert.equal(toolbar()?.style.left, "179px", "centers the 36px fixture toolbar across the phone");
+			assert.equal(toolbar()?.style.top, "306px", "above the visual viewport bottom with the keyboard open");
 			dom.setLine(80, 296);
 			await show();
-			assert.equal(toolbar()?.style.top, "244px", "flips above the selection near the visual viewport edge");
+			assert.equal(toolbar()?.style.top, "306px", "moving handles does not move the toolbar");
 		} finally {
 			if (originalVisualViewport) Object.defineProperty(win, "visualViewport", originalVisualViewport);
 			else Reflect.deleteProperty(win, "visualViewport");
