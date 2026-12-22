@@ -26,6 +26,7 @@ import React from "react";
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { runInNewContext } from "node:vm";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
@@ -211,6 +212,31 @@ describe("demo bridge", () => {
 		// the bridge lands inside the document, and the original content survives
 		assert.ok(srcDoc.indexOf("ResizeObserver") < srcDoc.indexOf("</body>"));
 		assert.match(srcDoc, /<canvas id="c">/);
+	});
+
+	it("applies only palette hex values from the parent, including same-mode changes", () => {
+		const parent = {};
+		const colors = new Map<string, string>();
+		const events: string[] = [];
+		const listeners = new Map<string, (event: unknown) => void>();
+		runInNewContext(DEMO_BRIDGE_SCRIPT.slice("<script>".length, -"</script>".length), {
+			parent, Event, setTimeout() {},
+			document: { documentElement: { style: { setProperty: colors.set.bind(colors) } } },
+			window: {
+				addEventListener: listeners.set.bind(listeners),
+				dispatchEvent: (e: Event) => events.push(e.type),
+			},
+		});
+		const receive = listeners.get("message")!;
+		const data = { type: "lh-demo-theme", colors: { background: "#abc", primary: "#346bf1", border: "red", extra: "#fff" } };
+		receive({ source: {}, data });
+		receive({ source: parent, data: { ...data, type: "other" } });
+		assert.equal(colors.size, 0);
+		receive({ source: parent, data });
+		assert.deepEqual(Object.fromEntries(colors), { "--lh-background": "#abc", "--lh-primary": "#346bf1" });
+		receive({ source: parent, data: { ...data, colors: { primary: "#fed" } } });
+		assert.equal(colors.get("--lh-primary"), "#fed");
+		assert.deepEqual(events, ["lh-themechange", "lh-themechange"]);
 	});
 
 	it("appends the bridge when the document has no </body>", () => {

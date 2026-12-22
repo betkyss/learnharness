@@ -61,7 +61,9 @@ Build quality:
 - The demo must directly serve the brief: every control named in the brief must exist and do the thing.
 - Controls need labels; sliders/inputs need current-value readouts. A learner should operate it unguided.
 - Smooth enough interaction; requestAnimationFrame for animation, not setInterval when it matters.
-- Match the embedding lesson's light or dark color scheme using prefers-color-scheme. Use CSS color-scheme: light dark for native controls, an opaque background and high-contrast foregrounds in both modes (including controls, labels, plots and canvas drawings), and update colors if the scheme changes while the demo is open. Preserve the meaning of instructional colors.
+- The lesson provides one thin outer frame and the title. Do not duplicate them with another enclosing card, border, shadow or heading. Use compact spacing, clear labels and responsive layout.
+- Match the live lesson palette. Use CSS var(--lh-background, Canvas) and var(--lh-foreground, CanvasText) for the page, --lh-surface for controls, --lh-muted-foreground for secondary text, --lh-border for dividers and --lh-primary for highlights. Use --lh-success, --lh-warning and --lh-error where appropriate. Preserve the meaning of instructional colors. Do not define the --lh-* variables yourself.
+- Supply readable fallbacks inside every var() for standalone downloads and tests, using prefers-color-scheme and CSS color-scheme: light dark. Keep an opaque background and high contrast in both modes. Use the same variables for SVG; for canvas, read computed colors on first draw and redraw on the window's lh-themechange event and scheme changes without resetting any controls.
 
 THE HOUSE RULE — never deliver untested:
 1. Call write_demo with the complete HTML document.
