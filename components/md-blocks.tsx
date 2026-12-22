@@ -255,8 +255,11 @@ export function MarkdownCode(props: ComponentProps<"code"> & ExtraProps & { pass
 	const startMatch = /startLine=(\d+)/.exec(meta);
 	const startLine = startMatch ? Number.parseInt(startMatch[1]!, 10) : undefined;
 	const lineNumbers = !/\bnoLineNumbers\b/.test(meta);
+	// Wrapping a box-drawing line destroys the alignment of the whole diagram.
+	const boxDrawing = /[\u2500-\u257f]{2,}/u.test(source);
 	const fallback = (
-		<div className="group/md relative min-w-0 max-w-full" data-testid="md-code" data-code-line-numbers={lineNumbers}>
+		<div className="group/md relative min-w-0 max-w-full" data-testid="md-code" data-code-line-numbers={lineNumbers}
+			data-box-drawing={boxDrawing || undefined} data-sidebar-swipe-ignore={boxDrawing || undefined}>
 			{!displayOnly && !passive && <CopyCorner className="absolute top-1.5 right-2 z-10" getText={() => source} label="Copy code" />}
 			<CodeBlock
 				code={source}

@@ -1254,6 +1254,30 @@ blockquote[data-streamdown="blockquote"] { padding-left: var(--lh-md-quote-inset
 			white-space: pre-wrap;
 			overflow-wrap: anywhere;
 		}
+		/* Box drawings scroll inside the existing pre instead of splitting rows. */
+		[data-testid="md-code"][data-box-drawing] pre {
+			white-space: pre;
+			overflow-wrap: normal;
+			overscroll-behavior-x: contain;
+		}
+		/* Use one monospace face for box glyphs and spaces alike. */
+		[data-box-drawing] pre, [data-box-drawing] pre code {
+			font-family: Menlo, Consolas, monospace;
+		}
+		[data-testid="md-table"] :is(th, td) {
+			padding-inline: 0.5rem;
+		}
+		/* In label/description tables leave room for short hyphenated steps. */
+		[data-testid="md-table"] :is(th, td):first-child:nth-last-child(2) {
+			min-width: 5.5em;
+		}
+		/* Keep identifiers whole for table sizing. Descriptions can still wrap
+		   at spaces; wide tables already have a local horizontal scroller. */
+		[data-testid="md-table"] [data-streamdown="inline-code"],
+		[data-testid="md-table"] .lh-inline-code-middle {
+			overflow-wrap: normal;
+			white-space: pre;
+		}
 		[data-testid="md-code"] pre > code > span {
 			display: block;
 			min-block-size: 1lh;
