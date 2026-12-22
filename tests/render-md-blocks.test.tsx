@@ -53,6 +53,24 @@ describe("md-blocks — code", () => {
 		assert.match(css, /(?:^|\n)\[data-streamdown="code-block"\]\s*\{\s*padding: 0\.375rem;\s*\}/, "fenced code keeps its existing padding");
 	});
 
+	it("keeps box-drawing rows intact in their own mobile scroller without changing ordinary code", () => {
+		const source = "┌─────────┐\n│ Confirm │\n└─────────┘";
+		const { document } = parseHTML(render("```text\n" + source + "\n```\n\n```js\nconst x = 1;\n```"));
+		const [diagram, ordinary] = document.querySelectorAll('[data-testid="md-code"]');
+		assert.ok(diagram!.hasAttribute("data-box-drawing"));
+		assert.ok(diagram!.hasAttribute("data-sidebar-swipe-ignore"));
+		assert.ok(diagram!.querySelector("pre")!.textContent!.includes("│ Confirm │"));
+		assert.ok(!ordinary!.hasAttribute("data-box-drawing"));
+		const css = readFileSync("app/globals.css", "utf8");
+		assert.match(css, /\[data-box-drawing\] pre\s*\{\s*white-space: pre;\s*overflow-wrap: normal;/);
+	});
+
+	it("table step names keep their intrinsic width instead of wrapping inside identifiers", () => {
+		const css = readFileSync("app/globals.css", "utf8");
+		assert.match(css, /\[data-testid="md-table"\] \[data-streamdown="inline-code"\],[^{]*\{\s*overflow-wrap: normal;\s*white-space: pre;/);
+		assert.match(css, /\[data-testid="md-table"\] :is\(th, td\):first-child:nth-last-child\(2\)\s*\{\s*min-width: [\d.]+em;/);
+	});
+
 	it("code fences delegate to streamdown's CodeBlock with a hover copy corner", () => {
 		const html = render("```js\nconst x = 1;\n```");
 		assert.ok(html.includes('data-testid="md-code"'), "the md-blocks wrapper mounts");
