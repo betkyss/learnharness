@@ -3,6 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRightIcon, ChevronDownIcon, DownloadIcon } from "lucide-react";
+import { useAppearance } from "@/components/settings/appearance";
 import { Toggle } from "@/components/settings/controls";
 import { InvertDiscIcon } from "@/components/artifacts/invert-disc";
 import { ChatActionsContext } from "@/components/chat";
@@ -33,7 +34,24 @@ import type { ArtifactPartProps, DemoResult, PluginSurfaceTarget } from "@/src/c
 
 // ─── bridge injection + message handling (pure, testable) ───────────────────
 
+// Only these display colors cross the sandbox boundary. Never send the
+// appearance record (which can include private font paths), or rewrite HTML.
+const DEMO_COLORS = {
+	background: "background", foreground: "text", surface: "surface",
+	"muted-foreground": "textMuted", border: "border", primary: "accent",
+	success: "success", warning: "warning", error: "error",
+} as const;
+
 export const DEMO_BRIDGE_SCRIPT = `<script>(function(){
+window.addEventListener("message",function(e){
+if(e.source!==parent||!e.data||e.data.type!=="lh-demo-theme"||!e.data.colors)return;
+var root=document.documentElement;
+${JSON.stringify(Object.keys(DEMO_COLORS))}.forEach(function(key){
+var value=e.data.colors[key];
+if(typeof value==="string"&&/^#(?:[a-f0-9]{3}){1,2}$/i.test(value))root.style.setProperty("--lh-"+key,value);
+});
+window.dispatchEvent(new Event("lh-themechange"));
+});
 var send=function(m){try{parent.postMessage(m,"*")}catch(e){}};
 var post=function(){
 var b=document.body;
@@ -232,9 +250,9 @@ function DemoPresentation({ title, html, messageId, initialInverted, pageTarget,
 	};
 	const frame = current && <DemoFrame title={title} html={html} docked={!!dock} inverted={inverted} onInvert={toggleInverted} sourcePending={sourcePending} />;
 	const Indicator = opensInPanel ? ArrowUpRightIcon : ChevronDownIcon;
-	return <>
+	return <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-background text-foreground">
 		<Button type="button" variant="ghost" data-testid="demo-preview"
-			className="group h-auto min-h-10 w-full min-w-0 cursor-pointer rounded-lg border bg-card/60 px-3 py-2.5 text-left hover:bg-accent/70"
+			className="group h-auto min-h-10 w-full min-w-0 cursor-pointer rounded-none px-3 py-2.5 text-left hover:bg-row-hover focus-visible:ring-inset"
 			disabled={sourcePending && !inline} aria-label={opensInPanel ? `Open ${title} in right panel` : `${inline ? "Hide" : "Open"} ${title} inline`}
 			aria-expanded={opensInPanel ? undefined : inline}
 			onClick={event => mountDemo(event.currentTarget)}>
@@ -245,7 +263,7 @@ function DemoPresentation({ title, html, messageId, initialInverted, pageTarget,
 		{dock && !fits && <p role="status" className="mt-1 text-xs text-muted-foreground">Widen the window to show this demo.</p>}
 		<div ref={original} style={{ display: "contents" }}>{inline && frame}</div>
 		{dock && createPortal(frame, dock.target)}
-	</>;
+	</div>;
 }
 
 function DemoHeading({ title, children }: { title: string; children: ReactNode }) {
@@ -270,6 +288,15 @@ function DemoFrame({ title, html, docked, inverted, onInvert, sourcePending }: {
 	const iframeRef = useRef<HTMLIFrameElement>(null);
 	const [state, setState] = useState<DemoBridgeState>(INITIAL_DEMO_BRIDGE_STATE);
 	const srcDoc = useMemo(() => buildDemoSrcDoc(html), [html]);
+	const { colors, resolvedMode } = useAppearance();
+	// Keep srcDoc stable: a palette change must not restart a simulation.
+	// The initial effect can precede the bridge, so also send on frame load.
+	const sendTheme = useCallback(() => {
+		if (!html.includes("--lh-")) return;
+		const palette = Object.fromEntries(Object.entries(DEMO_COLORS).map(([key, token]) => [key, colors[token]]));
+		iframeRef.current?.contentWindow?.postMessage({ type: "lh-demo-theme", colors: palette }, "*");
+	}, [colors, html]);
+	useEffect(sendTheme, [sendTheme]);
 
 	useEffect(() => {
 		const onMessage = (event: MessageEvent) => {
@@ -285,7 +312,7 @@ function DemoFrame({ title, html, docked, inverted, onInvert, sourcePending }: {
 	return (
 		<div data-testid="demo-card" className={docked
 			? "flex min-h-0 min-w-0 flex-1 flex-col"
-			: "mt-2 rounded-xl border bg-card p-4 text-card-foreground"}>
+			: "min-w-0"}>
 			{state.error && (
 				<DemoErrorChip
 					title={title}
@@ -300,20 +327,20 @@ function DemoFrame({ title, html, docked, inverted, onInvert, sourcePending }: {
 				// but never touch the app's storage, cookies, or DOM.
 				sandbox="allow-scripts"
 				srcDoc={srcDoc}
+				onLoad={sendTheme}
 				// The panel provides a viewport; long demos can scroll inside it.
 				// Inline the bridge grows the iframe and the lesson owns the wheel.
 				scrolling={docked ? "auto" : "no"}
-				className={docked ? "block min-h-0 w-full flex-1 bg-white" : "mt-2 w-full rounded-lg border bg-white"}
+				className={docked ? "block min-h-0 w-full flex-1 border-0 bg-background" : "block w-full border-0 bg-background"}
 				style={{
+					colorScheme: resolvedMode,
 					height: docked ? undefined : state.height ?? 360,
 					boxSizing: docked ? undefined : "content-box",
 					filter: inverted ? "invert(1) hue-rotate(180deg)" : undefined,
 				}}
 				data-testid="demo-iframe"
 			/>
-			<div data-testid="demo-actions" className={docked
-				? "flex shrink-0 items-center justify-end gap-1.5 border-t bg-background px-3 py-1.5"
-				: "mt-2 flex items-center justify-end gap-1.5"}>
+			<div data-testid="demo-actions" className="flex shrink-0 items-center justify-end gap-1.5 bg-background px-3 py-1.5">
 				<Toggle
 					checked={inverted}
 					onChange={onInvert}
