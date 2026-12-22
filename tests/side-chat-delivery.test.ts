@@ -21,6 +21,7 @@ process.env.OPENROUTER_API_KEY = "offline-test-presence-only";
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 const { chatStore } = await import("../src/store/chats.ts");
 const { createSideChatService } = await import("../src/server/side-chat.ts");
+const { composeSideChatInstructions } = await import("../src/agent/side-chat.ts");
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { createTeacherAgent, composeInstructions } = await import("../src/agent/teacher-agent.ts");
 const { awaitCompaction, projectedContextTokens } = await import("../src/server/compaction.ts");
@@ -43,7 +44,7 @@ after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const args = { type: "check", nodeId: "continuity", question: "Which is continuous?", options: [{ label: "A", value: "a" }, { label: "B", value: "b" }], correctAnswer: "b", explanation: "SECRET-KEY" };
 const at = "2026-11-05T00:00:00Z";
-function fixture() {
+function fixture(instructions: () => string = () => "Toolless clarification helper") {
 	const faux = createFauxCore({});
 	let stream: ReturnType<typeof createAssistantMessageEventStream>;
 	let calls = 0;
@@ -53,7 +54,7 @@ function fixture() {
 		stream.push({ type: "text_delta", contentIndex: 0, delta: "Partial helper text", partial: fauxAssistantMessage("Partial helper text") });
 		return stream;
 	} };
-	const service = createSideChatService({ chatStore, engineFor: async () => engine, instructions: () => "Toolless clarification helper" });
+	const service = createSideChatService({ chatStore, engineFor: async () => engine, instructions });
 	const chat = chatStore.createChat("Append-only side conversation");
 	chatStore.saveSettings(chat.id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
 	const explanation: LhMessage = { ...fauxAssistantMessage("Explanation about continuity."), id: "explanation" };
@@ -115,6 +116,52 @@ async function mainInput(chatId: string, input: unknown, service: ReturnType<typ
 		body: JSON.stringify({ chatId, input }) }), (opts) => createTeacherAgent(undefined, { ...opts, engine }), service);
 	if (response.ok) { const turn = runningTurn(chatId); if (turn) await new Response(turn.subscribe()).text(); }
 	return { response, contexts };
+}
+
+// Synthetic counterparts of the two incomplete clarifications in report #80.
+// Exercise the actual request boundary, not the quality of a generated reply.
+for (const example of [
+	{
+		topic: "automation schedules",
+		question: "When do Sweep and Digest run?",
+		reply: "Sweep runs hourly. Digest's frequency and enabled state aren't shown.",
+		rule: /configured time or frequency and whether it is enabled.*skip a run/,
+	},
+	{
+		topic: "room permissions",
+		question: "Can rooms only be read? Who can create one?",
+		reply: "Post opens a room with a message. The roles allowed to do this aren't listed.",
+		rule: /creating .*first message.*sending to an existing conversation, reading and managing it.*role restrictions/,
+	},
+]) {
+	it(`carries gaps in ${example.topic} to the next teacher request without a repeated question`, async () => {
+		const f = fixture(composeSideChatInstructions);
+		const response = await f.service.ask(f.chatId, { anchor: f.anchor, text: example.question, quotes: [] });
+		const reader = await seenPartial(response);
+		f.finish(example.reply);
+		await f.service.settled(f.chatId, "side_explanation");
+		await reader.cancel();
+		const side = f.contexts[0]!.messages.filter(m => m.role === "system");
+		assert.ok(side.every(m => !m.toolsAdded?.length));
+		const prompt = JSON.stringify(side);
+		assert.match(prompt, example.rule);
+		assert.match(prompt, /every item in scope/);
+		assert.match(prompt, /exact missing or conflicting fact/);
+		assert.doesNotMatch(prompt, /Leave extra detail for follow-up questions|follow-ups can ask for more/);
+		assert.doesNotMatch(JSON.stringify(f.contexts), /SECRET-KEY/);
+
+		const next = await mainInput(f.chatId, { type: "answer", toolCallId: "check", answer: gradedAnswer() }, f.service);
+		assert.equal(next.response.status, 200);
+		const messages = next.contexts[0]!.messages;
+		const teacher = JSON.stringify(messages.filter(m => m.role === "system"));
+		assert.match(teacher, /next main reply.*newly completed helper answer/);
+		assert.match(teacher, /verify it against available lesson sources without waiting/);
+		assert.match(teacher, /authorized read-only sources/);
+		assert.match(teacher, /if verification fails, say exactly what remains unknown/);
+		const history = JSON.stringify(messages.filter(m => m.role !== "system"));
+		assert.ok(history.includes(example.question) && history.includes(example.reply));
+		assert.deepEqual(sideConversationEntries(chatStore.getChat(f.chatId)!), []);
+	});
 }
 
 describe("reasoning option × side-request composition", () => {
