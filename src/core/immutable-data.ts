@@ -4,6 +4,7 @@ import { Settings } from "typebox/system";
 // Only copies created here carry this proof. An arbitrary plugin object, even
 // a frozen one, is not evidence of ownership or stable reads (e.g. proxies).
 const immutable = new WeakSet<object>();
+export function isOwnedImmutable(value: object): boolean { return immutable.has(value); }
 const container = (value: object) => Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null;
 const immutableValue = (value: unknown): boolean => value === null || (typeof value === "object" ? immutable.has(value) : typeof value !== "function");
 

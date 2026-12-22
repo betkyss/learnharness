@@ -11,3 +11,18 @@ test("record ingress owns only the detached message tree, including literal spec
 	assert.notEqual(copyImmutableData(record.extra), record.extra);
 	assert.throws(() => parseSessionRecordJSON("{"), SyntaxError);
 });
+
+import { assistantOwnerIndex } from "../src/core/plugin-problems.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
+
+test("practice lookup uses first matching assistant and never reuses a stale mutable index", () => {
+	const input = [{ id: "same", role: "user" }, { id: "same", role: "assistant" }, { id: "same", role: "assistant" }] as LhMessage[];
+	const stable = copyImmutableData(input);
+	assert.equal(assistantOwnerIndex(stable, "same"), 1);
+	assert.equal(assistantOwnerIndex(stable, "__proto__"), -1);
+	assert.equal(assistantOwnerIndex(input, "same"), 1);
+	input.shift();
+	assert.equal(assistantOwnerIndex(input, "same"), 0);
+	assert.equal(assistantOwnerIndex(stable, "same"), 1);
+	assert.equal(assistantOwnerIndex(copyImmutableData(input), "same"), 0);
+});
