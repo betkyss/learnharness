@@ -73,9 +73,9 @@ import { ThinSelect } from "@/components/settings/controls";
 import Link from "next/link";
 import { GraphOutline } from "./graph-outline";
 import { FileTextIcon, ListTreeIcon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
-import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
+import { graphFolderIds, graphFolderVisibleIds, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
-import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, shouldRestoreCamera, usesPhoneGraphLayout, type GraphRenderSettings } from "./graph-canvas.ts";
+import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, openingGraphPositions, shouldRestoreCamera, usesPhoneGraphLayout, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
@@ -176,49 +176,6 @@ export function graphVisibleIds(snapshot: Pick<GraphSnapshot, "nodes" | "impLink
  *  the server derives the same join on its next read. */
 export function renameSessionsPatch(snapshot: Pick<GraphSnapshot, "sessions">, id: string, title: string): void {
 	snapshot.sessions[id] = title;
-}
-
-/** Seed positions for nodes the ledger doesn't know yet (hygiene,
- *  2026-09-23 fix wave): they used to fall through to a ?? 0 and dump
- *  at the origin. Place them on a deterministic ring around the known
- *  positions' centroid — angle hashed from the id (FNV-1a), golden-angle
- *  spiral offset so even hash collisions spread. Stable across
- *  remounts, far enough off the mass to see, and they relax with the
- *  pack on the next drag. In-place on the provided map; pure otherwise. */
-export function seedMissingNodePositions(
-	nodes: readonly { id: string }[],
-	positions: Map<string, { x: number; y: number }>,
-): Map<string, { x: number; y: number }> {
-	if (positions.size === 0 || nodes.every((n) => positions.has(n.id))) return positions;
-	let minX = Infinity;
-	let minY = Infinity;
-	let maxX = -Infinity;
-	let maxY = -Infinity;
-	for (const p of positions.values()) {
-		if (p.x < minX) minX = p.x;
-		if (p.y < minY) minY = p.y;
-		if (p.x > maxX) maxX = p.x;
-		if (p.y > maxY) maxY = p.y;
-	}
-	const cx = (minX + maxX) / 2;
-	const cy = (minY + maxY) / 2;
-	const radius = Math.max(maxX - minX, maxY - minY, 40) * 0.7 + 20;
-	const missing = nodes.filter((n) => !positions.has(n.id));
-	missing.forEach((n, i) => {
-		// FNV-1a hash → [0,1) → angle; the golden-angle spiral offset
-		// both spreads collisions and staggers long paths deterministically.
-		let h = 0x811c9dc5;
-		for (let c = 0; c < n.id.length; c++) {
-			h ^= n.id.charCodeAt(c);
-			h = (h * 0x01000193) >>> 0;
-		}
-		const angle = ((h / 0xffffffff) * 2 * Math.PI + i * 2.39996323) % (2 * Math.PI);
-		positions.set(n.id, {
-			x: cx + Math.cos(angle) * radius,
-			y: cy + Math.sin(angle) * radius,
-		});
-	});
-	return positions;
 }
 
 // ---- Color helpers (canvas wants hex, not oklch) ---------------------------
@@ -1374,38 +1331,11 @@ export function GraphView({
 		return () => document.removeEventListener("pointerdown", onPointerDown);
 	}, [ctxNode, interactions]);
 
-	// Layout (Option A): the positions ledger (written by the server's
-	// incremental settle after every merge) IS the layout — the renderer
-	// receives it as frozen data. The local one-shot forceAtlas2 pass runs
-	// ONLY as a fallback when the ledger is absent (a graph never merged
-	// through the pipeline, e.g. tests or a fresh install).
+	// Resolve the snapshot once, before the first camera fit. Palette and
+	// label updates must not advance the simulation or change the layout.
 	useEffect(() => {
 		if (!snapshot || snapshot.nodes.length === 0) return;
-		// The ledger path: every positioned node uses its resting position;
-		// nodes the ledger doesn't know yet (raced mid-settle) fall through
-		// to seeded scatter below.
-		const ledger = snapshot.positions;
-		if (ledger) {
-			const positions = new Map<string, { x: number; y: number }>();
-			for (const node of snapshot.nodes) {
-				const p = ledger[node.id];
-				if (p) positions.set(node.id, { x: p.x, y: p.y });
-			}
-			if (positions.size > 0) {
-				// Hygiene (2026-09-23 fix wave): nodes the ledger doesn't know
-				// yet (raced mid-settle) get seeded ring positions instead of
-				// the old ?? 0 origin dump.
-				posRef.current = seedMissingNodePositions(snapshot.nodes, positions);
-				return () => {
-					posRef.current = null;
-				};
-			}
-		}
-		// Bootstrap fallback: the ledger is absent (fresh graph) — run
-		// the SAME engine the server settle uses (d3-force via
-		// incrementalLayout, seeded deterministic) and freeze the result.
-		// Deterministic for a given node set across remounts.
-		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, new Map());
+		posRef.current = openingGraphPositions(snapshot, settingsRef.current.physics);
 		return () => {
 			posRef.current = null;
 		};

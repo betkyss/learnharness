@@ -60,6 +60,7 @@ import {
 	CHARGE_STRENGTH,
 	CLUSTER_PULL_STRENGTH,
 	createGraphSimulation,
+	incrementalLayout,
 	DEFAULT_PHYSICS_TUNING,
 	DEFAULT_REGION_TUNING,
 	sanitizePhysicsTuning,
@@ -336,6 +337,80 @@ const LIVE_ALPHA_DECAY = 0.05; // snappier anneal than the settle's 0.0228
 const DRAG_ALPHA_TARGET = 0.3; // d3-drag's own reheat constant
 const SIM_SETTLE_ALPHA = 0.005; // below this, the sim counts as settled
 const COMMIT_DEBOUNCE_MS = 250; // settle → ledger PUT delay (new drags cancel)
+
+function boundsOf(nodes: Pt[]) {
+	let minX = Infinity;
+	let minY = Infinity;
+	let maxX = -Infinity;
+	let maxY = -Infinity;
+	for (const n of nodes) {
+		if (n.x < minX) minX = n.x;
+		if (n.y < minY) minY = n.y;
+		if (n.x > maxX) maxX = n.x;
+		if (n.y > maxY) maxY = n.y;
+	}
+	return { minX, maxX, minY, maxY };
+}
+
+type GraphLinks = Pick<CanvasData, "edges" | "logicalEdges" | "impLinks" | "clusters">;
+
+function liveSimulation(nodes: LayoutNode[], data: GraphLinks, t: PhysicsTuning, center: Pt) {
+	return createGraphSimulation(nodes, data.edges, {
+		logicalEdges: data.logicalEdges,
+		impLinks: data.impLinks,
+		gravity: { x: center.x, y: center.y, strength: t.gravity },
+		alphaDecay: LIVE_ALPHA_DECAY,
+		velocityDecay: t.velocityDecay,
+		chargeStrength: t.chargeStrength,
+		linkStrength: t.linkStrength,
+		linkDistance: t.linkDistance,
+		clusterPull:
+			data.clusters.length > 0 ? { clusters: data.clusters, strength: t.clusterPull } : undefined,
+		depthAnchor:
+			t.depthMode === "off"
+				? undefined
+				: {
+						mode: t.depthMode,
+						strength: t.depthStrength,
+						spacing: t.depthSpacing,
+						baseRadius: t.depthBaseRadius,
+						center,
+					},
+	});
+}
+
+/** Resolve the first frame before the camera fits it. Use the same neighbor
+ * seeds as the server and the same forces as a drag. Only scratch nodes move:
+ * opening a snapshot never mutates the cache or schedules a positions PUT. */
+export function openingGraphPositions(
+	data: GraphLinks & { nodes: { id: string }[]; positions?: Record<string, Position> },
+	tuning: PhysicsTuning,
+): Map<string, Position> {
+	const known = new Map<string, Position>();
+	for (const { id } of data.nodes) {
+		const p = data.positions?.[id];
+		if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) known.set(id, p);
+	}
+	if (!known.size) return incrementalLayout(data.nodes, data.edges, known);
+	const seeds = known.size === data.nodes.length ? known : incrementalLayout(data.nodes, data.edges, known, { ticks: 0 });
+	if (!data.edges.length) return seeds;
+	const nodes = data.nodes.map(({ id }) => ({ id, ...seeds.get(id)! }));
+	const { minX, minY, maxX, maxY } = boundsOf(nodes);
+	const sim = liveSimulation(nodes, data, tuning, { x: (minX + maxX) / 2, y: (minY + maxY) / 2 });
+	// A bounded drag-strength warm start, not a full bootstrap on every visit.
+	sim.alpha(DRAG_ALPHA_TARGET).tick(10);
+	const settled = new Map(nodes.map(({ id, x, y }) => [id, { x, y }]));
+	// Never replace a complete resting layout for ordinary simulation drift.
+	// Only use the preview if a spring would contract by a whole link length.
+	if (known.size === data.nodes.length) {
+		const length = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
+		const stretched = data.edges.some(({ from, to }) =>
+			length(known.get(from)!, known.get(to)!) - length(settled.get(from)!, settled.get(to)!) > tuning.linkDistance,
+		);
+		if (!stretched) return known;
+	}
+	return settled;
+}
 
 /** Cluster region styling — a low-res world-space SPLAT bitmap (the
  *  density-field technique, Canvas-2D edition): every member node paints
@@ -906,26 +981,12 @@ export class GraphCanvasRenderer {
 		this.syncSize();
 	}
 
-	private boundsOf(nodes: CanvasNode[]) {
-		let minX = Infinity;
-		let minY = Infinity;
-		let maxX = -Infinity;
-		let maxY = -Infinity;
-		for (const n of nodes) {
-			if (n.x < minX) minX = n.x;
-			if (n.y < minY) minY = n.y;
-			if (n.x > maxX) maxX = n.x;
-			if (n.y > maxY) maxY = n.y;
-		}
-		return { minX, maxX, minY, maxY };
-	}
-
 	// ── Public API ──
 
 	setData(data: CanvasData): void {
 		this.data = data;
 		this.nodeById = new Map(data.nodes.map((n) => [n.id, n]));
-		this.worldBBox = this.boundsOf(data.nodes);
+		this.worldBBox = boundsOf(data.nodes);
 		const { minX, minY, maxX, maxY } = this.worldBBox;
 		if ((!this.hasFit || this.phoneOverview) && data.nodes.length > 0) this.fit();
 		else if (this.restoredFromInitial && data.nodes.length > 0) {
@@ -1101,7 +1162,7 @@ export class GraphCanvasRenderer {
 		if (w < 10 || h < 10) return; // layout not ready yet; the ResizeObserver retries
 		const pad = this.resolveFitPadding(w, h);
 		const phone = usesPhoneGraphLayout();
-		if (phone) this.worldBBox = this.boundsOf(this.data.nodes);
+		if (phone) this.worldBBox = boundsOf(this.data.nodes);
 		const t = fitTransform(this.worldBBox, w, h, pad, phone ? 1.5 : Infinity);
 		this.kFit = t.k;
 		this.hasFit = true;
@@ -1668,29 +1729,7 @@ export class GraphCanvasRenderer {
 			this.simById = new Map();
 			return;
 		}
-		const t = this.physicsTuning;
-		this.sim = createGraphSimulation(data.nodes, data.edges, {
-			logicalEdges: data.logicalEdges,
-			impLinks: data.impLinks,
-			gravity: { x: this.simCenter.x, y: this.simCenter.y, strength: t.gravity },
-			alphaDecay: LIVE_ALPHA_DECAY,
-			velocityDecay: t.velocityDecay,
-			chargeStrength: t.chargeStrength,
-			linkStrength: t.linkStrength,
-			linkDistance: t.linkDistance,
-			clusterPull:
-				data.clusters.length > 0 ? { clusters: data.clusters, strength: t.clusterPull } : undefined,
-			depthAnchor:
-				t.depthMode === "off"
-					? undefined
-					: {
-							mode: t.depthMode,
-							strength: t.depthStrength,
-							spacing: t.depthSpacing,
-							baseRadius: t.depthBaseRadius,
-							center: this.simCenter,
-						},
-		});
+		this.sim = liveSimulation(data.nodes, data, this.physicsTuning, this.simCenter);
 		this.simById = new Map(data.nodes.map((n) => [n.id, n as LayoutNode]));
 		// Hygiene (2026-09-23 fix wave): a fresh sim starts at alpha 1 and
 		// never decays while stopped — so the first post-rebuild drag would
