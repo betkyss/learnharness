@@ -8,9 +8,7 @@ import { getSwrData, subscribeSwr, SWR_KEYS, type SettingsApiPayload } from "./c
 import { resolveSettings } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { Hint } from "./ui/hint";
-import { PhaseChip } from "./phase-divider";
 import { blurAfterPointerClick } from "./focus-hygiene";
-import type { Phase3 } from "@/src/core";
 
 export function SessionTitle({ title, onRename, loading }: { title: string; onRename?: () => void; loading?: boolean }) {
 	return (
@@ -62,32 +60,28 @@ function SessionPlanChip({ open = false, onToggle }: { open?: boolean; onToggle?
 	);
 }
 
-function SessionPhase({ kind, phase }: { kind?: "practice" | "teach"; phase?: Phase3 }) {
-	if (kind !== "practice") return phase ? <PhaseChip phase={phase} /> : null;
-	return (
-		<span data-testid="phase-chip" data-phase="practice" aria-hidden="true"
-			className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-			<DumbbellIcon className="size-3" />
-			Practice
-		</span>
-	);
-}
-
 const subscribeSettings = (notify: () => void) => subscribeSwr(SWR_KEYS.settings, notify);
 const readGraphEnabled = () => resolveSettings(getSwrData<SettingsApiPayload>(SWR_KEYS.settings)?.settings ?? null).graph.enabled;
 const defaultGraphEnabled = () => resolveSettings(null).graph.enabled;
 
-export function SessionHeaderDetails({ kind, phase, hasPlan, planOpen = false, onTogglePlan, coverage, actions }: {
-	kind?: "practice" | "teach"; phase?: Phase3; hasPlan: boolean; planOpen?: boolean; onTogglePlan?: () => void;
-	coverage?: ReactNode; actions?: ReactNode;
+export function SessionHeaderDetails({ kind, hasPlan, planOpen = false, onTogglePlan, structure, coverage, actions }: {
+	kind?: "practice" | "teach"; hasPlan: boolean; planOpen?: boolean; onTogglePlan?: () => void;
+	structure?: ReactNode; coverage?: ReactNode; actions?: ReactNode;
 }) {
 	const graphEnabled = useSyncExternalStore(subscribeSettings, readGraphEnabled, defaultGraphEnabled);
 	return (
 		<>
 			<ConnectionStatusPill className="lh-no-drag inline-flex shrink-0 items-center gap-1 rounded-full border border-control-edge bg-control px-2 py-0.5 text-xs text-muted-foreground" />
 			{hasPlan && <SessionPlanChip open={planOpen} onToggle={onTogglePlan} />}
+			{structure}
 			{kind === "teach" && graphEnabled && <div className="size-5 shrink-0">{coverage}</div>}
-			<SessionPhase kind={kind} phase={phase} />
+			{kind === "practice" && (
+				<span data-testid="phase-chip" data-phase="practice" aria-hidden="true"
+					className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+					<DumbbellIcon className="size-3" />
+					Practice
+				</span>
+			)}
 			{actions}
 		</>
 	);
