@@ -1,9 +1,8 @@
 "use client";
 
-import { lazy, Suspense, useMemo, useSyncExternalStore } from "react";
+import { lazy, Suspense, useSyncExternalStore } from "react";
 import { LoadingIndicator } from "./braille-spinner";
 import { getCachedChatTail, subscribeSwr, SWR_KEYS, useCachedChatList, type SidebarChatItem } from "./client-swr";
-import { phaseAt3, projectView } from "@/src/core";
 import { PendingSessionActions } from "./plugin-chrome";
 import { SessionTitle, SessionHeaderDetails } from "./session-header";
 import { TopBar } from "./top-bar";
@@ -38,13 +37,12 @@ export function SessionPending({ id, selection }: { id: string; selection?: Side
 	const summary = selection ?? chats?.find(chat => chat.id === id);
 	const title = summary?.title ?? cached?.title ?? "";
 	const kind = summary?.kind ?? cached?.kind;
-	const phase = useMemo(() => summary?.phase ?? (cached ? phaseAt3(projectView(cached.messages), undefined, cached.initialPhase) : undefined), [summary?.phase, cached]);
 	const hasCachedRows = Boolean(cached && cached.messages.length > 0);
 	return (
 		<div data-session-surface="" data-testid="chat-route-loading" className="flex h-dvh flex-col">
 			<TopBar>
 				<SessionTitle title={title} loading />
-				<SessionHeaderDetails kind={kind} phase={phase} hasPlan={Boolean(summary?.hasPlan || cached?.tree)}
+				<SessionHeaderDetails kind={kind} hasPlan={Boolean(summary?.hasPlan || cached?.tree)}
 					actions={kind && <PendingSessionActions kind={kind === "practice" ? "practice" : "teaching"} />} />
 			</TopBar>
 			{hasCachedRows && cached ? (

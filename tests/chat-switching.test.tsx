@@ -27,7 +27,7 @@ test("switching shows one target header, destination transcript rows and only th
 		assert.equal(document.querySelectorAll('header [aria-label="Open sidebar"]').length, 1);
 		assert.equal(document.querySelector("header [data-plugin-chrome-title]")?.textContent, "Lesson A");
 		assert.ok(document.querySelector("header [data-testid=plan-chip]"));
-		assert.equal(document.querySelector("header [data-testid=phase-chip]")?.textContent, "Teaching");
+		assert.equal(document.querySelector("header [data-testid=phase-chip]"), null);
 		assert.match(document.querySelector('[data-transcript-row-id="a-message"] [data-testid=user-message]')?.textContent ?? "", /Only in lesson A/);
 		await fixture.render(route("b"));
 		assert.equal(document.querySelector("header [data-plugin-chrome-title]")?.textContent, "Practice B");
@@ -38,7 +38,7 @@ test("switching shows one target header, destination transcript rows and only th
 		await fixture.render(route("c"));
 		assert.equal(document.querySelector("header [data-plugin-chrome-title]")?.textContent, "Lesson C");
 		assert.ok(document.querySelector("header [data-testid=plan-chip]:disabled"));
-		assert.equal(document.querySelector("header [data-testid=phase-chip]")?.textContent, "Teaching");
+		assert.equal(document.querySelector("header [data-testid=phase-chip]"), null);
 		assert.equal(document.querySelector("[data-transcript-row-id]"), null);
 		await fixture.render(route("a"));
 		assert.match(document.body.textContent ?? "", /Only in lesson A/);
@@ -80,7 +80,7 @@ test("the route fallback doesn't mount a second transcript while the sidebar cov
 	}
 });
 
-test("a cached lesson without a sidebar summary shows its final phase and inert plugin actions", async () => {
+test("a cached lesson without a sidebar summary shows inert plugin actions and no header phase label", async () => {
 	let predicates = 0;
 	let runs = 0;
 	const fixture = await mountPluginChrome({ activate(ctx) {
@@ -103,7 +103,7 @@ test("a cached lesson without a sidebar summary shows its final phase and inert 
 			],
 		});
 		await fixture.render(<PathParamsContext.Provider value={{ id: "phase-only" }}><ChatLoading /></PathParamsContext.Provider>);
-		assert.equal(fixture.document.querySelector("header [data-testid=phase-chip]")?.textContent, "Teaching");
+		assert.equal(fixture.document.querySelector("header [data-testid=phase-chip]"), null);
 		await fixture.resize(1600);
 		const button = fixture.document.querySelector<HTMLButtonElement>('header [aria-label="Inspect"]');
 		assert.ok(button?.disabled);

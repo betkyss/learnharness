@@ -17,7 +17,6 @@ import { SpeedControl } from "../components/settings/speed-menu.tsx";
 import { PromptText } from "../components/settings/prompt-text.tsx";
 import { StatsBar } from "../components/stats-bar.tsx";
 import { DeleteSessionBody } from "../components/delete-session-dialog.tsx";
-import { PhaseChip } from "../components/phase-divider.tsx";
 import { CitationCommentEditor } from "../components/citation-comment-editor.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { PluginsContext } from "../components/plugins.tsx";
@@ -393,9 +392,6 @@ describe("R2 P1-4, P2-2, P2-5, P2-6: Settings overflow, >=16px inputs, touch tar
 		const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 		assert.ok(css.includes("--lh-code-well") && css.includes("scrollbar-width: thin"), "code-block-body must provide scroll-shadow + thin scrollbar affordance");
 		assert.ok(css.includes("font-size: max(16px, var(--lh-prose-size))"), ".lh-input must enforce >=16px on mobile without utility classes");
-
-		const phaseHtml = renderToStaticMarkup(createElement(PhaseChip, { phase: "teach" }));
-		assert.ok(phaseHtml.includes("text-xs") && !phaseHtml.includes("text-[10px]"), `PhaseChip must follow typography scale without text-[Npx], got: ${phaseHtml}`);
 
 		const topBarSrc = readFileSync(new URL("../components/top-bar.tsx", import.meta.url), "utf8");
 		assert.ok(topBarSrc.includes("gap-1.5 sm:gap-3"), "TopBar should tighten gap on narrow phones");

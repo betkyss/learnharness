@@ -18,7 +18,7 @@ function check(id: string): LhMessage[] {
 	})];
 }
 
-async function mountHistory(tail: LhMessage[], messages: LhMessage[], initialPlanSteps?: [string, string][]) {
+async function mountHistory(tail: LhMessage[], messages: LhMessage[], initialPlanSteps?: [string, string][], mobile = false) {
 	const full = Promise.withResolvers<Response>();
 	let reads = 0;
 	const fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="lesson" title="Synthetic lesson" initialMessages={tail}
@@ -34,6 +34,10 @@ async function mountHistory(tail: LhMessage[], messages: LhMessage[], initialPla
 			}
 			shim(globalThis, "ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 			shim(globalThis, "HashChangeEvent", window.Event);
+			if (mobile) {
+				shim(window, "innerWidth", 390);
+				shim(window, "matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+			}
 			shim(window, "location", new URL("http://fixture/chat/lesson"));
 			const rect = proto.getBoundingClientRect;
 			shim(proto, "getBoundingClientRect", function (this: HTMLElement) {
@@ -92,7 +96,7 @@ for (const trigger of ["plan", "hash"] as const) test(`${trigger} reveals the fi
 		assert.equal(target?.textContent, "first passage.");
 		assert.ok(target?.closest("[data-transcript-row]"));
 		await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
-		assert.ok(target?.classList.contains("lh-source-highlight"));
+		assert.ok(target?.hasAttribute("data-source-arrival"));
 	} finally {
 		// Clear the navigation highlight timer before removing the DOM.
 		window.location.hash = "";
@@ -123,5 +127,28 @@ test("adopting an answered question releases the dock without pulling a reader t
 			scroll.dispatchEvent(new window.Event("scroll"));
 		});
 		assert.ok(!content.style.minHeight, "the viewport no longer needs a floor");
+	} finally { await fixture.close(); }
+});
+
+for (const mobile of [false, true]) test(`Structure loads missing history on demand and jumps from ${mobile ? "a phone sheet" : "a desktop tab"}`, async () => {
+	const messages: LhMessage[] = Array.from({ length: 60 }, (_, i) => ({ role: "user", id: `u${i}`, content: `Entry ${i}`, timestamp: i }));
+	const fixture = await mountHistory(messages.slice(-5), messages, undefined, mobile);
+	try {
+		const { document } = fixture;
+		assert.equal(fixture.reads(), 0);
+		await fixture.click(document.querySelector<HTMLElement>('[data-testid="session-structure-chip"]')!);
+		assert.equal(fixture.reads(), 1);
+		assert.equal(document.querySelector("[data-session-structure]"), null);
+		await fixture.finish();
+		const entry = document.querySelector<HTMLElement>('[data-session-structure] [aria-label="You: Entry 0"]');
+		assert.ok(entry);
+		assert.equal(Boolean(entry.closest('[role="dialog"]')), mobile);
+		assert.equal(document.querySelector('[data-transcript-row-id="u0"]'), null);
+		await fixture.click(entry);
+		await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+		assert.ok(document.querySelector('[data-transcript-row-id="u0"]'));
+		assert.ok(document.querySelector('[data-transcript-row-id="u0"] [data-source-arrival]'));
+		assert.equal(Boolean(document.querySelector('[data-session-structure]')), !mobile);
+		assert.equal(fixture.reads(), 1);
 	} finally { await fixture.close(); }
 });
