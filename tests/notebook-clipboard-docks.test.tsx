@@ -118,7 +118,7 @@ test("select dock keeps mixed text, requires selection, and routes pasted work t
 		await act(async () => f.host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
 		assert.ok(capture);
 		const captured = capture as BuiltinSubmissionCapture;
-		const target: PluginSubmissionTarget = { type: "answer", sessionId: "fixture", sessionKind: "teaching", surfaceTarget: {} as never, channels: ["answer", "thinking"], question: { ...toClientQuestion(captured.question), occurrence: { messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool } } };
+		const target: PluginSubmissionTarget = { type: "answer", sessionId: "fixture", sessionKind: "teaching", sessionKindId: "teach", surfaceTarget: {} as never, channels: ["answer", "thinking"], question: { ...toClientQuestion(captured.question), occurrence: { messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool } } };
 		const attempt = new PluginSubmissionRunner().begin(target, [], captured.isCurrent)!;
 		const clipboard = captured.captureImages!();
 		const prepared = await attempt.prepare(await attempt.finalize(() => builtinClipboardSubmission(captured.question, captured.capture(), undefined, clipboard, attempt.signal)), messages);
@@ -176,7 +176,7 @@ test("native practice restores optimistically cleared work on refusal and clears
 		await act(async () => button.click());
 		assert.ok(capture);
 		const next = capture as ThinkingCapture;
-		const target: PluginSubmissionTarget = { type: "thinking", sessionId: "fixture", sessionKind: "practice", surfaceTarget: {} as never, channels: ["content"], problem: { statement: "Work it out", occurrence: { messageId: "problem-pose", contentIndex: 0, toolCallId: "problem", toolName: "problem" } } };
+		const target: PluginSubmissionTarget = { type: "thinking", sessionId: "fixture", sessionKind: "practice", sessionKindId: "practice", surfaceTarget: {} as never, channels: ["content"], problem: { statement: "Work it out", occurrence: { messageId: "problem-pose", contentIndex: 0, toolCallId: "problem", toolName: "problem" } } };
 		const attempt = new PluginSubmissionRunner().begin(target, [], () => true)!;
 		// A finalization-time edit must be captured, while a later edit must
 		// not be silently cleared by this attempt's acknowledgement.

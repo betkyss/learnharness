@@ -36,7 +36,8 @@ export function SessionPending({ id, selection }: { id: string; selection?: Side
 	const cached = useSyncExternalStore(notify => subscribeSwr(SWR_KEYS.chatTail(id), notify), () => getCachedChatTail(id), emptySnapshot);
 	const summary = selection ?? chats?.find(chat => chat.id === id);
 	const title = summary?.title ?? cached?.title ?? "";
-	const kind = summary?.kind ?? cached?.kind;
+	const savedKind = summary?.kind ?? cached?.kind;
+	const kind = savedKind === "teach" || savedKind === "practice" ? savedKind : undefined;
 	const hasCachedRows = Boolean(cached && cached.messages.length > 0);
 	return (
 		<div data-session-surface="" data-testid="chat-route-loading" className="flex h-dvh flex-col">

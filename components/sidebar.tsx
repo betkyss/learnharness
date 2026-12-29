@@ -8,6 +8,9 @@ import { CHAT_REVEAL_FALLBACK_MS, isRouteContentReadyForReveal } from "./chat-op
 import { clampScrollTop, readSidebarScrollTop, writeSidebarScrollTop } from "./sidebar-scroll-persistence";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
+import { SessionKindIcon, useKindCatalog } from "@/components/session-kind-icon";
+import { isPluginSessionKindId } from "@/src/core";
+import { matchesSessionFilter, recordOfKind, sessionFilters, sessionKindOf, type CatalogSessionKind, type SessionFilter } from "@/components/session-kind-catalog";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
 import { DumbbellIcon, FolderPlusIcon, MoreHorizontalIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
@@ -16,6 +19,7 @@ import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
 import { BrailleSpinner, LoadingIndicator } from "@/components/braille-spinner";
 import { KeyboardShortcuts } from "@/components/keyboard-shortcuts";
+import { keepShortcutsAcrossLaunches } from "@/components/saved-shortcuts";
 import { SettingsDialogProvider, useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
@@ -81,6 +85,9 @@ export function isSidebarOverlayViewport(win: MobileViewportWindowLike, isElectr
 
 // Module scope, guarded for SSR (the server has no navigator).
 const IS_ELECTRON = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+
+// At module scope, so saved shortcuts are in place before anything takes a key.
+if (typeof window !== "undefined") keepShortcutsAcrossLaunches(window);
 
 declare global {
 	interface Window {
@@ -372,10 +379,11 @@ export function timeAgo(iso: string, now = new Date()): string {
  *  typography round 5): it informed no decision — clutter. messageCount
  *  still rides the API payload, so this is a one-line flip back if it's
  *  ever wanted. */
-function sessionMeta(chat: ChatListItem): string {
+function sessionMeta(chat: ChatListItem, kind?: CatalogSessionKind): string {
 	if (chat.compacting) return `Compacting context · ${timeAgo(chat.updatedAt)}`;
 	if (chat.pendingQuestion) return `Waiting for input · ${timeAgo(chat.updatedAt)}`;
-	if ((chat.kind ?? "teach") === "practice" && chat.pendingProblem) {
+	// Practice-shaped: native practice, or a plugin kind declaring the shape.
+	if (((chat.kind ?? "teach") === "practice" || kind?.shape === "practice") && chat.pendingProblem) {
 		return `Problem waiting · ${timeAgo(chat.updatedAt)}`;
 	}
 	if (chat.busy) return "Working…";
@@ -396,9 +404,14 @@ export function SessionRow({
 	onContextMenu,
 	depth = 0,
 	compact = false,
+	kind,
 }: {
 	chat: ChatListItem;
 	compact?: boolean;
+	/** The row's plugin session kind from the live catalog (stage C, C3):
+	 *  its icon rides the far right like practice's dumbbell; a kind whose
+	 *  plugin is inactive shows the puzzle fallback. */
+	kind?: CatalogSessionKind;
 	active: boolean;
 	onOpen: () => void;
 	onPrefetch?: () => void;
@@ -432,13 +445,20 @@ export function SessionRow({
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
 				<span className={cn("block truncate", compact ? sidebarNameFont(true) : "font-ui text-sm font-semibold")}>{chat.title}</span>
-				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat, kind)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
 			    was left of the name; right-aligned keeps the titles flush with
 			    the teaching rows and reads cleaner. */}
 			{(chat.kind ?? "teach") === "practice" && (
 				<DumbbellIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-label="Practice session" />
+			)}
+			{isPluginSessionKindId(chat.kind) && (
+				<SessionKindIcon
+					icon={kind?.icon}
+					label={kind ? `${kind.label} session` : "Plugin session (plugin unavailable)"}
+					className="size-3.5 text-muted-foreground/70"
+				/>
 			)}
 		</button>
 	);
@@ -466,7 +486,14 @@ export function SessionRow({
  *  title line becomes a text input — select-all on entry (the click means
  *  "replace", the header rename's rule), Enter/blur commits, Esc discards.
  *  The row retains the list's density mid-edit. */
-export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false }: { chat: ChatListItem; onCommit: (next: string) => void; onCancel: () => void; depth?: number; compact?: boolean }) {
+export function RenameRow({ chat, kind, onCommit, onCancel, depth = 0, compact = false }: {
+	chat: ChatListItem;
+	kind?: CatalogSessionKind;
+	onCommit: (next: string) => void;
+	onCancel: () => void;
+	depth?: number;
+	compact?: boolean;
+}) {
 	const [draft, setDraft] = useState(chat.title);
 	const interactions = useOptionalInteractionLayers();
 	const inputRef = useRef<HTMLInputElement | null>(null);
@@ -510,7 +537,7 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 					data-testid="session-rename-input"
 					className={cn("w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none", compact ? sidebarNameFont(true) : "font-ui font-semibold", "text-base md:text-sm")}
 				/>
-				{!compact && <span className="block truncate text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+				{!compact && <span className="block truncate text-xs text-muted-foreground">{sessionMeta(chat, kind)}</span>}
 			</span>
 		</div>
 	);
@@ -539,11 +566,13 @@ export function shouldSkipTurnSettledRefresh(
 	return Boolean(lastSettled && lastSettled.chatId === chatId && nowMs - lastSettled.at < SIDEBAR_SETTLE_COALESCE_MS);
 }
 
-/** The three-way kind filter (practice sessions, owner 2026-10-04):
- *  Teaching / All / Practice — a client-side filter over the same
- *  snapshot, persisted in localStorage, defaulting to All. */
-export type SessionKindFilter = "teach" | "all" | "practice";
+/** The kind filter (practice sessions, owner 2026-10-04): Teaching /
+ *  Practice / one segment per active plugin session kind (stage C, owner
+ *  C3) / All — a client-side filter over the same snapshot, persisted in
+ *  localStorage, defaulting to All. */
+export type SessionKindFilter = SessionFilter;
 const KIND_FILTER_KEY = "lh:session-kind-filter";
+const SESSION_DOOR_CLASS = "flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-control-edge max-md:bg-control max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed";
 
 function setChats(value: ChatListItem[] | ((previous: ChatListItem[] | null) => ChatListItem[] | null)) {
 	const previous = getSwrData<ChatListItem[]>(SWR_KEYS.chats) ?? null;
@@ -571,10 +600,15 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 	const { open, toggle, overlay, close, initialOrganization } = useSidebar();
 	const chats = useCachedChatList() ?? null;
 	const [query, setQuery] = useState("");
-	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
+	const [storedFilter, setKindFilter] = useState<SessionKindFilter>("all");
+	const catalog = useKindCatalog();
+	const filters = useMemo(() => sessionFilters(catalog), [catalog]);
+	// A stored plugin-kind filter whose plugin went inactive reads as All
+	// (its segment is gone) without forgetting the choice for re-enable.
+	const kindFilter: SessionKindFilter = filters.includes(storedFilter) ? storedFilter : "all";
 	useEffect(() => {
 		const stored = window.localStorage.getItem(KIND_FILTER_KEY);
-		if (stored === "teach" || stored === "all" || stored === "practice") setKindFilter(stored);
+		if (stored === "teach" || stored === "all" || stored === "practice" || isPluginSessionKindId(stored ?? undefined)) setKindFilter(stored as SessionKindFilter);
 	}, []);
 	const setFilter = useCallback((f: SessionKindFilter) => {
 		setKindFilter(f);
@@ -621,7 +655,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 	}, [searching, query, openFolders, setFolderOpen]);
 	const tree = useMemo(() => {
 		if (!canRenderSessionTree({ chats, organization, foldersSettled })) return null;
-		const include = kindFilter === "all" ? undefined : (c: ChatListItem) => (c.kind ?? "teach") === kindFilter;
+		const include = kindFilter === "all" ? undefined : (c: ChatListItem) => matchesSessionFilter(c.kind, kindFilter);
 		return buildSessionTree(chats!, organization, { query, include });
 	}, [chats, foldersSettled, kindFilter, organization, query]);
 	const rows = useMemo(() => tree && flattenSessionTree(tree, isFolderOpen), [tree, isFolderOpen]);
@@ -981,7 +1015,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 		setCtxFolderId(null);
 		clearFolderFailure();
 		if (scope.chatIds.length === 0) {
-			void fetch(`/api/graph/sources/folders/${encodeURIComponent(id)}?mode=preserve-graph`, {
+			void fetch(`/api/graph/sources/folders/${encodeURIComponent(id)}?mode=preserve`, {
 				method: "DELETE",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(scope),
@@ -990,15 +1024,17 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 				.catch(() => reportFolderFailure("Could not delete the folder — network error."));
 			return;
 		}
-		const copy = folderDeleteCopy({
+		const affectedIds = new Set(scope.chatIds);
+		const affected = directory.sources.filter(source => affectedIds.has(source.id));
+		const sessions = affected.map(source => ({ id: source.id, title: source.label || source.id }));
+		const input = {
 			sessions: scope.chatIds.length,
+			noRecord: affected.filter(source => source.hasRecord === false).length,
 			subfolders: scope.folderIds.length - 1,
 			notes: scope.noteIds.length,
 			parentName: folder.parentId === null ? null : organization.folders.find((f) => f.id === folder.parentId)?.name ?? null,
-		});
-		const affectedIds = new Set(scope.chatIds);
-		const sessions = directory.sources.filter(source => affectedIds.has(source.id))
-			.map(source => ({ id: source.id, title: source.label || source.id }));
+		};
+		const copy = folderDeleteCopy(input);
 		setDeletingFolder({ id, name: folder.name, copy: { ...copy, sessions }, scope });
 	};
 
@@ -1006,6 +1042,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 		if (node.type === "session") {
 			const c = node.session;
 			const active = pathname === `/chat/${c.id}`;
+			const kind = sessionKindOf(catalog, c.kind);
 			const placedIn = organization ? placementOf(organization, c.id)?.folderId ?? null : null;
 			return (
 				<SourceDragRow key={c.id} kind="source" id={c.id} name={c.title} enabled={Boolean(organization) && renamingId !== c.id}
@@ -1013,6 +1050,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 					{renamingId === c.id ? (
 						<RenameRow
 							chat={c}
+							kind={kind}
 							depth={depth}
 							compact={compactSessionList}
 							onCommit={(next) => void commitRename(c.id, next)}
@@ -1023,6 +1061,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 							chat={c}
 							depth={depth}
 							compact={compactSessionList}
+							kind={kind}
 							active={active}
 							kbdSelected={kbdId === c.id}
 							onPrefetch={active ? undefined : () => prefetchChat(c)}
@@ -1076,12 +1115,15 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 
 	return (
 		<aside
+			data-lh-panel="sidebar"
 			data-session-sidebar=""
 			role={overlay && open ? "dialog" : undefined}
 			aria-modal={overlay && open ? true : undefined}
 			aria-label="Session navigation"
 			inert={!open}
-			onClickCapture={(event) => { if (overlay && (event.target as Element).closest('a[href], [data-testid="new-session"], [data-testid="new-session-practice"]')) close(); }}
+			onClickCapture={(event) => {
+				if (overlay && event.target instanceof Element && event.target.closest("a[href], [data-new-session-door]")) close();
+			}}
 			className={cn(
 				"sidebar-motion shrink-0 overflow-hidden duration-[55ms]",
 				overlay
@@ -1090,9 +1132,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 						"motion-reduce:duration-0",
 						open ? "translate-x-0 pointer-events-auto" : "-translate-x-full pointer-events-none",
 					)
-					: open
-						? "w-64"
-						: "w-0",
+					: cn("relative", open ? "w-64" : "w-0"),
 			)}
 			aria-hidden={!open}
 		>
@@ -1142,10 +1182,11 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 				<PluginSidebarActions>
 					<button
 						type="button"
+						data-new-session-door=""
 						data-testid="new-session"
 						title="Teaching"
 						onClick={() => void newSession()}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-control-edge max-md:bg-control max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
+						className={SESSION_DOOR_CLASS}
 					>
 						<PlusIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Teaching</span>
@@ -1153,15 +1194,33 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 					</button>
 					<button
 						type="button"
+						data-new-session-door=""
 						data-testid="new-session-practice"
 						title="Practice"
 						onClick={() => router.push("/chat/new?mode=practice")}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 max-md:justify-center max-md:rounded-xl max-md:border max-md:border-control-edge max-md:bg-control max-md:px-3 max-md:text-sm max-md:normal-case max-md:tracking-normal max-md:text-foreground text-sm text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-pressed"
+						className={SESSION_DOOR_CLASS}
 					>
 						<DumbbellIcon className="size-4 shrink-0" />
 						<span className="min-w-0 truncate">Practice</span>
 						<span className="sr-only">create a new practice session</span>
 					</button>
+					{/* Every session kind is a door (owner C3): plugin kinds
+					    follow the native pair, in plugin order. */}
+					{catalog.sessionKinds.map((kind) => (
+						<button
+							key={kind.id}
+							type="button"
+							data-new-session-door=""
+							data-testid={`new-session-kind-${kind.id}`}
+							title={kind.label}
+							onClick={() => router.push(`/chat/new?kind=${encodeURIComponent(kind.id)}`)}
+							className={SESSION_DOOR_CLASS}
+						>
+							<SessionKindIcon icon={kind.icon} className="size-4" />
+							<span className="min-w-0 truncate">{kind.label}</span>
+							<span className="sr-only">create a new {kind.label} session</span>
+						</button>
+					))}
 				</PluginSidebarActions>
 
 				<div className="mx-3 mb-2 flex items-center gap-2">
@@ -1239,16 +1298,16 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 					)}
 				</div>
 
-				{/* The three-way filter, HEADING THE LIST (owner round 8b,
+				{/* The kind filter, HEADING THE LIST (owner round 8b,
 				    2026-10-05 — moved below the search): it scopes what the
 				    list shows, so it sits directly above it as a caption row;
 				    search stays the top muscle-memory target. Order: Teaching /
-				    Practice / All — the real modes first, "All" as the escape
+				    Practice / plugin kinds / All — the real modes first, "All" as the escape
 				    hatch on the right, mirroring the create-buttons above.
 				    Persisted client-side. */}
 				<div data-testid="session-kind-filter-band" className="pb-2">
-				<div className="mx-3 flex items-center gap-0.5 rounded-xl md:rounded-md border border-control-edge bg-control p-0.5" data-testid="session-kind-filter">
-					{(["teach", "practice", "all"] as const).map((f) => (
+				<div className="mx-3 flex flex-wrap items-center gap-0.5 rounded-xl md:rounded-md border border-control-edge bg-control p-0.5" data-testid="session-kind-filter">
+					{filters.map((f) => (
 						<button
 							key={f}
 							type="button"
@@ -1256,13 +1315,14 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 							aria-pressed={kindFilter === f}
 							onClick={() => setFilter(f)}
 							className={cn(
-								"flex-1 rounded-lg md:rounded-sm px-2 py-1 max-md:min-h-9 text-xs font-medium transition-colors",
+								"min-w-0 max-w-full truncate rounded-lg md:rounded-sm px-2 py-1 max-md:min-h-9 text-xs font-medium transition-colors",
+								filters.length > 3 ? "flex-auto" : "flex-1",
 								kindFilter === f
 									? "bg-row-selected text-foreground"
 									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
-							{f === "teach" ? "Teaching" : f === "all" ? "All" : "Practice"}
+							{f === "teach" ? "Teaching" : f === "all" ? "All" : f === "practice" ? "Practice" : sessionKindOf(catalog, f)?.label ?? f}
 						</button>
 					))}
 				</div>
@@ -1395,7 +1455,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 						>
 							Delete…
 						</button>
-						{chats?.some((c) => c.id === ctxChatId && c.kind !== "practice") && (
+						{chats?.some((c) => c.id === ctxChatId && c.kind !== "practice" && c.hasRecord !== false) && (
 							<>
 								<div className="my-0.5 border-t border-border/60" aria-hidden="true" />
 								<CoverageMenuBlock chatId={ctxChatId} />
@@ -1451,6 +1511,7 @@ const SessionsSidebar = memo(function SessionsSidebar({ onOpenSession }: { onOpe
 				    by the component itself, lives here for state locality. */}
 				<DeleteSessionDialog
 					chat={deleting}
+					record={recordOfKind(catalog, deleting?.kind, deleting?.hasRecord)}
 					onClose={() => setDeleting(null)}
 					onDeleted={onDeleted}
 				/>

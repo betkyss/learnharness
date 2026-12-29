@@ -1,9 +1,10 @@
 "use client";
 
+import { mouseFocusedControl } from "./enter-submits";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, ArrowUpIcon, MessageCircleQuestion, SquareIcon, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { actionForBinding, isAntigravitySideContinuationUnavailable, collectCitations, eventBinding, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, isAntigravitySideContinuationUnavailable, collectCitations, eventBinding, focusKeepsKey, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
 import { InlineDictationIndicator, MobileDictationButton, MobileDictationError, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
 import { Message, MessageContent, MessageResponse } from "./ai-elements/message";
@@ -48,6 +49,7 @@ export interface SideThreadHandlers {
 	readDraft?: () => string;
 	draft?: string;
 	onDraftChange?: (text: string) => void;
+	readOnlyReason?: string | null;
 	onAsk: (question: string, retry?: boolean) => Promise<boolean>;
 	onStop: () => void;
 	onClose: () => void;
@@ -65,7 +67,7 @@ function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitat
 
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
-export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onClose, onCurrentStep, mobileSheet = false, closeBtnRef, editorRef, editorReady = true, passageFocusReady = true }: {
+export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, readOnlyReason, onAsk, onStop, onClose, onCurrentStep, mobileSheet = false, closeBtnRef, editorRef, editorReady = true, passageFocusReady = true }: {
 	state: SideThreadState; chatId?: string; mobileSheet?: boolean; closeBtnRef?: React.RefObject<HTMLButtonElement | null>;
 	editorRef?: React.RefObject<HTMLTextAreaElement | null>; editorReady?: boolean; passageFocusReady?: boolean;
 } & SideThreadHandlers) {
@@ -251,7 +253,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		? [...state.messages, optimistic.message] : state.messages;
 	const pendingPassage = composerPassage(state);
 	const last = messages.at(-1);
-	const canSend = Boolean(question.trim() || dictationActive);
+	const canSend = readOnlyReason == null && Boolean(question.trim() || dictationActive);
 	return (
 		<div
 			className={cn(
@@ -265,11 +267,12 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 			} : undefined}
 			onKeyDown={(event) => {
 				if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
-				if (dictation && actionForBinding(eventBinding(event.nativeEvent)) === "toggle-dictation") {
+				if (dictation && !focusKeepsKey(event.nativeEvent) && actionForBinding(eventBinding(event.nativeEvent)) === "toggle-dictation") {
 					event.preventDefault(); event.stopPropagation(); dictation.toggle();
 				} else if (event.key === "Enter") {
 					// This companion owns its controls even when docked. Preserve
 					// native button activation, but never submit the main question.
+					if (mouseFocusedControl(event.nativeEvent)) event.preventDefault();
 					event.stopPropagation();
 				}
 			}}
@@ -361,13 +364,14 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				)}
 				{state.error && <p role="alert" className="text-xs text-destructive">{state.error}</p>}
 				{!state.sending && !state.answering && !optimistic && (last?.role === "user" || (last?.role === "assistant" && last.error !== undefined)) && (
-					<button type="button" className="self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={() => void submit(true)}>Retry answer</button>
+					<button type="button" disabled={readOnlyReason != null} className="self-start font-ui text-xs text-muted-foreground enabled:hover:text-foreground disabled:opacity-40" onClick={() => void submit(true)}>Retry answer</button>
 				)}
 			</div>
 			<div className={cn("flex shrink-0 flex-col gap-1.5", mobileSheet && "lh-mobile-sheet-footer border-t border-divider/60 bg-background px-3 pt-2")}>
 				{onCurrentStep && <button type="button" data-testid="side-current-step" className="flex items-center gap-1.5 self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={onCurrentStep}>
 					Go to current step <ArrowRight aria-hidden="true" className="size-3.5" />
 				</button>}
+				{readOnlyReason != null && <p className="font-ui text-xs text-muted-foreground">This session is read-only. {readOnlyReason}</p>}
 				{pendingPassage && <Passage text={pendingPassage.text} chatId={chatId} sourceMessageId={pendingPassage.sourceMessageId} selector={pendingPassage.selector} />}
 				{dictation && <MobileDictationError dictation={dictation} />}
 				<div

@@ -216,11 +216,11 @@ try {
 	await click(planChip); await visible(link);
 	const graph = `${plan} [data-plan-viewport] > div:first-child`;
 	const fitted = await page.$eval(graph, el => el.style.transform);
-	await page.focus(`${plan} [aria-label="Zoom in"]`); await page.keyboard.press('Enter');
+	await page.focus(`${plan} [aria-label="Zoom in"]`); await page.keyboard.press('Space');
 	await page.waitForFunction((graph, fitted) => document.querySelector(graph).style.transform !== fitted, {}, graph, fitted);
 	await page.keyboard.press('Escape'); await absent(plan);
 	await click(planChip); await visible(link);
-	await page.focus(link); await page.keyboard.press('Enter'); await absent(plan);
+	await click(link); await absent(plan);
 	await action('Open dockable cover'); await visible(region('Cover proof'));
 	const beforeLeave = await counts('Cover proof');
 	await click('[aria-label="Home"]');
@@ -310,7 +310,7 @@ try {
 	await gotoDemos(); await visible('[data-testid="demo-preview"]');
 	assert.equal(await page.$(iframe), null, 'opening a session does not execute its demos');
 	const opener = '[data-testid="demo-preview"][aria-label="Open Counter demo in right panel"]:not([disabled])';
-	await visible(opener); await page.focus(opener); await page.keyboard.press('Enter');
+	await visible(opener); await page.focus(opener); await page.keyboard.press('Space');
 	await visible(demoPanel);
 	assert.ok(await page.$eval(demoPanel, el => el.clientHeight > 160), 'a docked demo gets the available viewport');
 	assert.ok(await page.$eval(demoPanel, el => {

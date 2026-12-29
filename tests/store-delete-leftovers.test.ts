@@ -18,6 +18,7 @@ const { PATHS, SOURCES_FILE, PROMPTS_OVERRIDE_DIR, LEDGER_FILES } = await import
 const { chatStore } = await import("../src/store/chats.ts");
 const { jobStore } = await import("../src/store/jobs.ts");
 const { graphStore } = await import("../src/store/graph.ts");
+const { graphCoverage } = await import("../src/store/coverage.ts");
 const { promptOverrides } = await import("../src/store/prompt-overrides.ts");
 
 after(() => fs.rmSync(TMP_DATA, { recursive: true, force: true }));
@@ -39,14 +40,14 @@ describe("deleting records removes their crash leftovers", () => {
 	});
 
 	it("deleting an idle session purges its interrupted teacher draft, without touching another session", async () => {
-		const { deleteIdleChatRecord } = await import("../src/server/chats.ts");
+		const { deleteChatSession } = await import("../src/server/chats.ts");
 		const { startTeacherCheckpoint, readTeacherCheckpoint } = await import("../src/server/teacher-recovery-journal.ts");
 		const chat = chatStore.createChat("interrupted"), keep = chatStore.createChat("kept draft");
 		const stale = startTeacherCheckpoint(chat.id, []);
 		stale.save("unpublished reply", true);
 		const other = startTeacherCheckpoint(keep.id, []);
 		other.save("independent reply", false);
-		assert.equal(deleteIdleChatRecord(chat.id).ok, true);
+		assert.equal((await deleteChatSession(chat.id, "preserve")).ok, true);
 		stale.save("late callback", false);
 		assert.equal(readTeacherCheckpoint(chat.id), undefined);
 		assert.equal(readTeacherCheckpoint(keep.id)?.text, "independent reply");
@@ -69,9 +70,9 @@ describe("deleting records removes their crash leftovers", () => {
 	});
 
 	it("graph records purged by session or source deletes", () => {
-		graphStore.rewriteLedgers({ coverage: [] });
+		graphCoverage.rewrite([]);
 		fs.writeFileSync(`${LEDGER_FILES.coverage}.tmp-crash`, "purged row\n");
-		graphStore.rewriteLedgers({ coverage: [] });
+		graphCoverage.rewrite([]);
 		assert.deepEqual(leftovers(path.dirname(LEDGER_FILES.coverage)), []);
 	});
 

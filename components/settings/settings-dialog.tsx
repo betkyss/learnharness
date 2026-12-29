@@ -355,7 +355,7 @@ export function SettingsDialogBody({
 	 *  schema mistake caught by the validation surface). */
 	const write = useCallback(
 		async (
-			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction",
+			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction" | "records",
 			body: object,
 			confirms?: (stored: UserSettings) => boolean,
 		): Promise<boolean> => {
@@ -566,7 +566,8 @@ export function SettingsDialogBody({
 					className="settings-content min-h-0 min-w-0 flex-1 overflow-y-auto max-md:pb-[calc(16px+env(safe-area-inset-bottom,0px))]"
 					data-testid="settings-content"
 				>
-					{error && !activePluginId && selected !== "plugins" && selected !== "core-plugins" && (
+					{error && selected !== "plugins" && selected !== "core-plugins" &&
+						(!activePluginId || (activePlugin && error.startsWith("records:"))) && (
 						<p
 							role="alert"
 							className="m-4 rounded-sm border border-error/40 px-3 py-2 text-xs text-error"
@@ -576,7 +577,8 @@ export function SettingsDialogBody({
 						</p>
 					)}
 					{selected === "plugins" || selected === "core-plugins" ? <PluginsSection origin={selected === "core-plugins" ? "core" : "community"} onOpenSettings={pluginId => setActive(`plugin:${pluginId}`)} />
-						: activePlugin ? <PluginSettingsPage key={`${activePlugin.info.id}/${activePlugin.info.revision}`} plugin={activePlugin} />
+						: activePlugin ? <PluginSettingsPage key={`${activePlugin.info.id}/${activePlugin.info.revision}`} plugin={activePlugin}
+							records={record ? record.records ?? {} : undefined} onRecordsChange={(next) => write("records", next)} />
 							: activePluginId !== null ? <LoadingIndicator size="page" label="Loading plugins…" />
 								: record === undefined ? (
 						<LoadingIndicator size="page" label="Loading settings…" />

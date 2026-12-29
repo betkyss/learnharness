@@ -2,7 +2,10 @@ import { notFound } from "next/navigation";
 import { ChatFromSeed } from "@/components/chat";
 import { serializeSessionSeed } from "@/components/session-seed";
 import {
+	ANTIGRAVITY_PROVIDER,
 	CLAUDE_CODE_PROVIDER,
+	hasNoBoundRecord,
+	isPluginRecordBoundPractice,
 	CLIENT_DEFAULT_TAIL_GROUPS,
 	derivePlanStatusesLh,
 	firstTeachingStepByNode,
@@ -13,7 +16,7 @@ import {
 	sliceChatTailForClient,
 	slotsConfigured,
 } from "@/src/core";
-import { compactionInFlight, firstComposerModel, getChat, isTurnRunning, projectNativePoseMessages, readDispatchJobStatuses, readSettingsRecord, sessionCost, turnFailure } from "@/src/server";
+import { classifyChatSessionKind, compactionInFlight, firstComposerModel, getChat, isTurnRunning, projectChatClientMessages, readDispatchJobStatuses, readSettingsRecord, sessionCost, sessionKindHost, sessionKindUnavailableReason, sessionShape, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -25,25 +28,33 @@ export default async function ChatPage({
 	searchParams: Promise<{ prompt?: string }>;
 }) {
 	const [{ id }, { prompt }] = await Promise.all([params, searchParams]);
-	const chat = getChat(id);
+	const initial = getChat(id);
+	if (!initial) notFound();
+	const needsHost = initial.kind !== undefined && initial.kind !== "teach" && initial.kind !== "practice";
+	const host = needsHost ? await sessionKindHost() : null;
+	const chat = needsHost ? getChat(id) : initial;
 	if (!chat) notFound();
 	// The persistent setup CTA's seed (BYOK, owner 2026-09-22): slotsConfigured
 	// over the settings record, server-read — the same gate home/new read. The
 	// server's 503 stays the truth; this only decides whether the pill rides.
 	const record = readSettingsRecord();
+	// Plugin session kinds (stage B, P5): unavailable → the view opens read-only.
+	const sessionKind = classifyChatSessionKind(chat, host);
 	const inFlight = isTurnRunning(chat.id);
-	const projected = projectNativePoseMessages(chat, inFlight);
-	const tail = sliceChatTailForClient(projected, CLIENT_DEFAULT_TAIL_GROUPS);
+	const { messages: projected } = projectChatClientMessages(chat, inFlight);
+	const native = sessionKind.status === "native";
+	// Use the same tail policy as GET: a plugin kind replays its full history.
+	const tail = sliceChatTailForClient(projected, native ? CLIENT_DEFAULT_TAIL_GROUPS : Infinity);
 	const rawTurns = chat.turns ?? [];
 	const initialPricing = {
 		...sessionCost(chat),
 		turnCosts: {},
 		turnCount: rawTurns.length,
-		cliBilled: rawTurns.some((t) => t.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`)),
+		cliBilled: rawTurns.some((t) => t.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) || t.model.startsWith(`${ANTIGRAVITY_PROVIDER}:`)),
 		cacheHitRate: sessionCacheHitRate({ turns: rawTurns }),
 	};
 	const seedJson = serializeSessionSeed({
-		messages: sanitizeMessagesForClient(tail.messages, { compactHistoricalToolDetails: tail.truncated }),
+		messages: native ? sanitizeMessagesForClient(tail.messages, { compactHistoricalToolDetails: tail.truncated }) : projected,
 		jobs: readDispatchJobStatuses(chat.id),
 		modelDisplay: firstComposerModel(record?.models, chat.settings),
 	});
@@ -53,6 +64,11 @@ export default async function ChatPage({
 			chatId={chat.id}
 			title={chat.title}
 			kind={chat.kind ?? "teach"}
+			{...(sessionKind.status === "unavailable" ? { initialKindUnavailable: sessionKindUnavailableReason(sessionKind) } : {})}
+			initialShape={sessionShape(sessionKind)}
+			initialKindAppearance={sessionKind.status === "plugin" ? { label: sessionKind.definition.label, icon: sessionKind.definition.icon } : undefined}
+			pluginRecordBoundPractice={isPluginRecordBoundPractice(chat)}
+			hasRecord={chat.kind !== "practice" && !hasNoBoundRecord(chat)}
 			seedJson={seedJson}
 			initialTotalMessages={tail.totalMessages}
 			initialOmittedViewGroups={tail.omittedViewGroups}

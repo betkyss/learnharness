@@ -1,7 +1,6 @@
 import { chainsForSelection, formatChainLine } from "@/src/core";
-import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
-import { clampChatLevel, compactionInFlight, createChat, effectiveSettings, isTurnRunning, listChats, parseSettingsBody, stores, titleFromPrompt, validateChatSettings } from "@/src/server";
-import type { ChatListItem, ChatSettings } from "@/src/core";
+import { isPluginSessionKindId, newGraphContextMessage, type ChatListItem, type ChatSettings, type GraphContextPick } from "@/src/core";
+import { clampChatLevel, compactionInFlight, createBoundPluginSession, createChat, effectiveSettings, isTurnRunning, listChats, parseSettingsBody, stores, titleFromPrompt, validateChatSettings } from "@/src/server";
 
 /** The session picker's list: record-derived summaries (phase, pending
  *  question) + live liveness — a running turn marks the session busy
@@ -25,7 +24,6 @@ export async function POST(req: Request) {
 	const title = typeof body.title === "string" ? body.title : "";
 	// Practice sessions (owner, 2026-10-04): kind "practice" marks the
 	// record — the practice agent + its tools from turn 1, no extraction.
-	const kind = body.kind === "practice" ? ("practice" as const) : undefined;
 	// Validate draft overrides before creating the record. Empty settings follow Strong.
 	let settings: ChatSettings | undefined;
 	if (body.settings !== undefined) {
@@ -36,7 +34,17 @@ export async function POST(req: Request) {
 		if (!verdict.ok) return Response.json({ error: verdict.error }, { status: 400 });
 		settings = clampChatLevel(parsed.settings, strong);
 	}
-	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, settings);
+	// Only native kinds or active, host-resolved plugin kinds can be created.
+	const sessionUnavailable = () => Response.json({ error: "Unknown or unavailable session kind", code: "session-kind-unavailable" }, { status: 400 });
+	const chatTitle = titleFromPrompt(title || "Untitled session");
+	let chat;
+	if (body.kind === undefined || body.kind === "teach" || body.kind === "practice") {
+		chat = createChat(chatTitle, body.kind === "practice" ? "practice" : undefined, settings);
+	} else {
+		if (!isPluginSessionKindId(body.kind)) return sessionUnavailable();
+		chat = await createBoundPluginSession(body.kind, (kind, binding) => createChat(chatTitle, kind, binding, settings));
+		if (!chat) return sessionUnavailable();
+	}
 	// The session's map context (owner, 2026-10-04): the picked
 	// propositions ride the CREATION — message[0] is a graph-context
 	// marker (a separate custom message BEFORE the learner's first user

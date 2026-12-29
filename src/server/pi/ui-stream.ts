@@ -2,6 +2,9 @@ import type { Agent, AgentEvent, AgentMessage } from "@earendil-works/pi-agent-c
 import { ToolCallIdUniquifier } from "./call-ids.ts";
 import type { ChatGPTRequestCycle } from "../../agent/chatgpt-request-cycle.ts";
 import { pluginQuestionLedgerFor } from "../../agent/plugin-question-tools.ts";
+import { practiceTargetLedgerFor, type PracticeTargetProof } from "../../agent/practice-targets.ts";
+import { selectedPracticeLedgerFor, type SelectedPracticeAppend } from "../../agent/selected-practice.ts";
+import { newMessageId, type LhMessage, type PracticeTargetAnnotation } from "../../core/native-messages.ts";
 
 /**
  * THE NATIVE WIRE (Wave D, owner-approved 2026-09-26): one agent turn, streamed
@@ -73,12 +76,64 @@ export type TurnWireEvent =
 	| { type: "message_update"; message: AgentMessage }
 	| { type: "error"; errorText: string };
 
+/** Internal turn-service handshake: select the exact admitted suffix, detach
+ * it from author code once, then stamp that normalized suffix. */
+export interface PracticeTargetAppend {
+	hasCandidate(before: readonly AgentMessage[]): boolean;
+	stamp(before: readonly AgentMessage[], plain: AgentMessage[]): void;
+}
+
+function practiceTargetAppend(proofs: readonly PracticeTargetProof[]): PracticeTargetAppend {
+	return {
+		hasCandidate: before => proofs.some(proof => before.includes(proof.owner) && before.includes(proof.result)),
+		stamp(before, plain) {
+			// Only private proofs can add this field; authored JSON is not a stamp.
+			for (const message of plain) if (message && typeof message === "object") delete (message as LhMessage).lhPracticeTarget;
+			const ownerIds = new Map<number, string>();
+			for (const proof of proofs) {
+				const oi = before.indexOf(proof.owner), ri = before.indexOf(proof.result);
+				if (oi < 0 || ri <= oi || before.lastIndexOf(proof.owner) !== oi || before.lastIndexOf(proof.result) !== ri) continue;
+				const owner = plain[oi], result = plain[ri];
+				const ownerId = ownerIds.get(oi) ?? proof.ownerId;
+				if (owner?.role !== "assistant" || owner.stopReason !== "toolUse" || (owner as LhMessage).id !== ownerId ||
+					result?.role !== "toolResult" || result.isError !== false || (result as LhMessage).id !== proof.resultId ||
+					result.toolCallId !== proof.toolCallId || result.toolName !== proof.toolName) continue;
+				if (!Array.isArray(owner.content)) continue;
+				const call = owner.content[proof.contentIndex];
+				if (call?.type !== "toolCall" || call.id !== proof.toolCallId || call.name !== proof.toolName ||
+					owner.content.filter(block => block?.type === "toolCall" && block.id === proof.toolCallId).length !== 1) continue;
+				let resultCount = 0;
+				for (let i = oi + 1; i < plain.length; i++) {
+					const message = plain[i];
+					if (!message) continue;
+					if (message.role === "assistant" || message.role === "user") { if (i < ri) resultCount = 0; break; }
+					if (message.role === "toolResult" && message.toolCallId === proof.toolCallId && message.toolName === proof.toolName) resultCount++;
+				}
+				if (resultCount !== 1 || !proof.isCurrent()) continue;
+				const id = ownerId ?? newMessageId();
+				(owner as LhMessage).id = id;
+				ownerIds.set(oi, id);
+				const annotation: PracticeTargetAnnotation = {
+					occurrence: { messageId: id, contentIndex: proof.contentIndex, toolCallId: proof.toolCallId, toolName: proof.toolName },
+					recordKindId: proof.recordKindId,
+					...(proof.target ? { target: proof.target } : {}),
+				};
+				(result as LhMessage).lhPracticeTarget = annotation;
+			}
+		},
+	};
+}
+
 export interface PiTurnSpec {
 	onProgress?: (event: AgentEvent) => void;
 	onExplicitAbort?: () => void;
 	/** Fresh reference cargo for an already-selected native run, including
 	 * an admission-recovery run. This hook never schedules a run itself. */
 	beforeCycle?: () => void;
+	/** Host-owned ACP output may be revoked after a snapshot was queued. */
+	allowPublish?: () => boolean;
+	/** Exclude a stranded job marker even if the SDK drained its live copy. */
+	retainMessage?: (message: AgentMessage) => boolean;
 	requestCycle?: ChatGPTRequestCycle;
 	/** The per-turn agent (stateless engine — built from the record). */
 	agent: Agent;
@@ -86,6 +141,9 @@ export interface PiTurnSpec {
 	 *  event stream itself is verbatim — provider errors ride their
 	 *  message's stopReason/errorMessage through untouched). */
 	onError?: (error: unknown) => string;
+	/** Trusted, content-free local failures may still be reported when
+	 * revoked provider output is suppressed. Never return provider content. */
+	localFailureText?: (error: unknown) => string | undefined;
 	/** Report settlement failure while the views are still open. */
 	onSettleError?: (error: unknown) => string;
 	/** Release liveness even if the normal finish seam throws. */
@@ -93,7 +151,7 @@ export interface PiTurnSpec {
 	/** The canonical end-of-turn seam: persist + usage + extraction + endTurn.
 	 *  Receives the agent's FULL final state (native messages) — the caller
 	 *  persists the slice past its own base count. */
-	onFinish: (messages: AgentMessage[], isAborted: boolean) => void;
+	onFinish: (messages: AgentMessage[], isAborted: boolean, practiceTargets?: PracticeTargetAppend, selectedPractice?: SelectedPracticeAppend) => void;
 	/** Optional bounded finalization while ownership, abort and replay stay live. */
 	beforeFinish?: (messages: AgentMessage[], signal: AbortSignal) => Promise<void> | undefined;
 	/** Tool-call ids already used in this chat's record (THE LACAN FIX,
@@ -141,6 +199,8 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 	const { agent, onError, onFinish, onSettleError, onSettleFailure, usedToolCallIds, updateFlushMs = 100, requestCycle } = spec;
 	const uniquifier = usedToolCallIds ? new ToolCallIdUniquifier(usedToolCallIds) : undefined;
 	const questions = pluginQuestionLedgerFor(agent);
+	const practiceTargets = practiceTargetLedgerFor(agent);
+	const selectedPractice = selectedPracticeLedgerFor(agent);
 
 	let settled = false;
 	let sawAbort = false;
@@ -176,8 +236,13 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 	// Send = compact the log + fan out to every live view. A view's own
 	// enqueue failure (a cancelled reader) is swallowed by the view — the
 	// turn must still settle; onFinish persists regardless of who watches.
+	let localFailureEvent: TurnWireEvent | undefined;
 	const send = (event: TurnWireEvent) => {
 		if (settled) return;
+		if (event !== localFailureEvent && spec.allowPublish?.() === false) {
+			if (event.type !== "agent_end") return;
+			event = { type: "agent_end", messages: [] };
+		}
 		const key = coalesceKey(event);
 		if (key !== null) {
 			// Retention: replace-in-place the run's latest snapshot.
@@ -209,6 +274,7 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 			clearTimeout(flushTimer);
 			flushTimer = undefined;
 		}
+		if (spec.allowPublish?.() === false) { pending.clear(); return; }
 		if (pending.size === 0) return;
 		const batch = [...pending.values()];
 		pending.clear();
@@ -238,23 +304,25 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 	// from initialState.systemPrompt (prompt + tool declarations) — it is
 	// synthesized per turn and must NEVER persist (the record would bloat
 	// with tool declarations AND replay would see messages[0] === system,
-	// suppressing the fresh per-turn re-seed). Our app mints no system
-	// messages of its own (the prompt is composed per turn), so dropping
-	// the role wholesale is exact; revisit if prompt-updates ever land.
+	// suppressing the fresh per-turn re-seed). The recovery instruction is
+	// likewise transient; neither kind of system message belongs on disk.
 	let finishing = false;
 	const finalization = new AbortController();
-	const settleWith = async (cleanEnd = false) => {
+	const settleWith = async (reachedEnd: boolean) => {
 		if (finishing) return;
 		finishing = true;
 		try {
-			const settled_ = [...agent.state.messages].filter((m) => (m as { role?: string }).role !== "system");
+			const settled_ = [...agent.state.messages].filter((m) => (m as { role?: string }).role !== "system" && spec.retainMessage?.(m) !== false);
 			const mapped = (uniquifier?.remapSettled(settled_) as AgentMessage[]) ?? settled_;
-			const messages = questions?.settled(settled_, mapped) ?? mapped;
-			if (cleanEnd && !sawAbort && !reportedErrorText) {
+			const selected = selectedPractice?.proofs(settled_, mapped, reachedEnd && spec.allowPublish?.() !== false, sawAbort);
+			const decorated = selected?.decorated ?? mapped;
+			const proofs = reachedEnd && !sawAbort && practiceTargets && spec.allowPublish?.() !== false ? practiceTargets.settlementProofs(settled_, decorated) : undefined;
+			const messages = questions?.settled(settled_, decorated) ?? decorated;
+			if (reachedEnd && !sawAbort && !reportedErrorText && spec.allowPublish?.() !== false) {
 				const work = spec.beforeFinish?.(messages, finalization.signal);
 				if (work) await work;
 			}
-			onFinish(messages, sawAbort);
+			onFinish(messages, sawAbort, proofs?.length ? practiceTargetAppend(proofs) : undefined, selected?.append);
 		} catch (err) {
 			console.error("[turn] settlement failed:", err);
 			try { onSettleFailure?.(err, reportedErrorText); }
@@ -268,10 +336,19 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 
 	const handle = (event: AgentEvent) => {
 		if (settled || finishing) return;
+		if (spec.allowPublish?.() === false) {
+			if (event.type !== "agent_end") return;
+			event = { type: "agent_end", messages: [] };
+		}
+		if (spec.retainMessage) {
+			if ("message" in event && !spec.retainMessage(event.message)) return;
+			if (event.type === "agent_end") event = { ...event, messages: event.messages.filter(spec.retainMessage) };
+		}
 		// THE LACAN FIX: ids uniquify HERE, before any view — the one seam
 		// every consumer downstream shares. No uniquifier → verbatim.
 		const mapped = uniquifier ? uniquifier.event(event) : event;
-		const uniqued = questions ? questions.wire(event, mapped) : mapped;
+		const visible = selectedPractice?.wire(event, mapped) ?? mapped;
+		const uniqued = questions ? questions.wire(event, visible) : visible;
 		// WIRE DIET: slim the one event pi double-stuffs — our views read
 		// `message`, never `assistantMessageEvent` (same full partial twice).
 		if (uniqued) {
@@ -292,7 +369,7 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 	agent.subscribe((event) => {
 		// Native, awaited SDK seam: do not postpone a tool barrier behind
 		// subscription admission holding or coalesced wire fan-out.
-		if (!settled && !sawAbort) spec.onProgress?.(event);
+		if (!settled && !finishing && !sawAbort && spec.onProgress && spec.allowPublish?.() !== false) spec.onProgress(event);
 		if (!requestCycle?.hold(event)) handle(event);
 	});
 
@@ -316,14 +393,21 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 			// stream as stopReason "error"): surface, close, persist. If the
 			// agent already settled (agent_end reached before the throw),
 			// the seam has run — never settle twice.
-			if (settled) {
+			if (settled || finishing) {
 				console.error("[turn] error after settlement:", err);
 				return;
 			}
-			console.error("[turn] agent loop failed:", err);
-			reportedErrorText = onError?.(err) ?? "An error occurred.";
-			send({ type: "error", errorText: reportedErrorText });
-			void settleWith();
+			const local = spec.localFailureText?.(err);
+			if (local !== undefined) {
+				reportedErrorText = local;
+				localFailureEvent = { type: "error", errorText: local };
+				send(localFailureEvent);
+			} else {
+				console.error("[turn] agent loop failed:", err);
+				reportedErrorText = onError?.(err) ?? "An error occurred.";
+				send({ type: "error", errorText: reportedErrorText });
+			}
+			void settleWith(false);
 		}
 	})();
 
@@ -381,7 +465,10 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 					// in-flight message — the full content, once, never the chunk
 					// history (COMPACTION LAW).
 					subscribers.add(sub);
-					for (const event of log) sub.push(event);
+					for (const event of log) {
+						if (event === localFailureEvent || (spec.allowPublish?.() !== false && (!("message" in event) || spec.retainMessage?.(event.message) !== false))) sub.push(event);
+						else if (event.type === "agent_end") sub.push({ type: "agent_end", messages: [] });
+					}
 					// A subscriber that attached after settle (the unregister
 					// race) still gets the full history + [DONE].
 					if (settled) {

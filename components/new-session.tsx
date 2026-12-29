@@ -24,7 +24,10 @@ import { OpeningImagesPreparing, SessionStarter, type OpeningAttachments } from 
 import { openingTextDraftKey, transferOpeningTextDraft } from "./text-draft-storage";
 import { useTextDraft } from "./use-text-draft";
 import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
-import type { ChatSettings, GraphSnapshot } from "@/src/core";
+import type { ChatKind, ChatSettings, GraphSnapshot, PluginSessionKindId, PluginSessionShape } from "@/src/core";
+import { isPluginSessionKindId } from "@/src/core";
+import { graphPicksFor, sessionKindOf } from "@/components/session-kind-catalog";
+import { useKindCatalog } from "@/components/session-kind-icon";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
  *  bar lifts — resolved nodes as the learner SAW them at pick time. */
@@ -35,9 +38,9 @@ export type DraftPick = { id: string; name: string; statement: string };
  * session" opens THIS, never a created record — a session comes to exist
  * only when the learner sends the first message, and that message becomes
  * the session's title (the exact create-then-redirect contract the home
- * composer established). Visually identical to a fresh chat: same header
- * (title + probe chip), the same empty state, the same composer blob +
- * stats dock. The draft follows Strong until the learner selects a session preference.
+ * composer established). It uses the fresh-chat empty state and composer
+ * without a session title bar. The draft follows Strong until the learner
+ * selects a session preference.
  */
 
 const DOCK = "mx-auto w-full max-w-(--lh-chat-max-width) px-3 md:px-4";
@@ -51,13 +54,16 @@ const DOCK = "mx-auto w-full max-w-(--lh-chat-max-width) px-3 md:px-4";
 export async function startDraftSession(
 	text: string,
 	fetchLike: typeof fetch,
-	mode?: "practice",
+	mode?: "practice" | PluginSessionKindId,
 	picks?: readonly DraftPick[],
 	starter = new SessionStarter(),
 	/** Fork settings override or upstream shorthand for the default-slot identity. */
 	settings?: ChatSettings | string,
 	attachments: OpeningAttachments = [],
 	signal?: AbortSignal,
+	/** Whether the picks ride the create: native practice, or a plugin kind
+	 *  that offers graph picks (graphPicksFor). */
+	graphPicks = mode === "practice",
 	settingsIdentity?: string,
 ): Promise<string | null> {
 	const t = text.trim();
@@ -66,11 +72,13 @@ export async function startDraftSession(
 	// from the pick bar creates its session WITH the graph context — the
 	// same contract as the home screen's practice send (the marker with
 	// [id] name: statement lines, target validation's truth set).
+	// A practice-shaped plugin kind that records to the graph takes the same picks.
 	return starter.start(
 		{
-			title: t, settings: typeof settings === "string" ? undefined : settings,
-			...(mode === "practice" ? { kind: "practice" } : {}),
-			...(mode === "practice" && picks?.length ? { graphContext: { propositions: picks } } : {}),
+			title: t,
+			settings: typeof settings === "string" ? undefined : settings,
+			...(mode ? { kind: mode } : {}),
+			...(graphPicks && picks?.length ? { graphContext: { propositions: picks } } : {}),
 		},
 		fetchLike,
 		typeof settings === "string" ? settings : settingsIdentity,
@@ -98,6 +106,8 @@ export function DraftShell({
 	onClearPicks,
 	overlay,
 	clipboard,
+	pluginKind,
+	graphPicks = mode === "practice" && !pluginKind,
 }: {
 	draftSelection?: DraftModelSelection;
 	busy: boolean;
@@ -105,10 +115,15 @@ export function DraftShell({
 	onChange: (v: string) => void;
 	onSend: (captureImages?: CaptureClipboardSubmission) => void;
 	startError?: boolean | string;
-	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
-	 *  created session carries kind:"practice" and the copy changes
-	 *  (the practice agent opens; no probing). */
-	mode?: "teach" | "practice";
+	/** Draft presentation follows the chosen kind's shape. */
+	mode?: "teach" | "practice" | "free";
+	/** Whether the draft offers knowledge-graph picks: native practice, and
+	 *  practice-shaped plugin kinds that record to the graph (graphPicksFor). */
+	graphPicks?: boolean;
+	/** A plugin session kind's draft (stage C, owner C3): titled "New
+	 *  <label> session" while available; read-only with the stage-B notice
+	 *  while its plugin is disabled or missing. Its shape arrives as `mode`. */
+	pluginKind?: { label: string | null; pluginName: string; available: boolean };
 	/** The first-run CTA (fix wave chunk B): the same "Set up your models"
 	 *  affordance home carries, rendered above the draft shell — passed by
 	 *  NewSession, which owns the configured state and the SetupDialog. */
@@ -133,7 +148,7 @@ export function DraftShell({
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const frameRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLElement>(null);
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/chat/new", viewKey: `/chat/new:${mode === "practice" ? "practice" : "teach"}`, bodyRef, frameRef, panelRef, panelView: ["draft", mode === "practice" ? "practice" : "teaching"] });
+	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/chat/new", viewKey: `/chat/new:${mode}`, bodyRef, frameRef, panelRef, panelView: ["draft", mode === "teach" ? "teaching" : mode] });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
 	// draft text (via the parent's onChange — the truth lives there); the
@@ -152,6 +167,7 @@ export function DraftShell({
 	// buffer — Enter must reach the finish-first send, not be gated out by
 	// an empty textarea. Nothing said → the send no-ops.
 	const canSend = text.trim().length > 0 || dictation.active;
+	const kindAvailable = pluginKind?.available ?? true;
 	/* FINISH DICTATION FIRST (owner, 2026-10-01): stop the run, let the
 	 * last finals land through onChange, THEN call the parent's send —
 	 * which reads its REF mirror, so the post-await timing of React's
@@ -185,7 +201,7 @@ export function DraftShell({
 		 * orientation. The chain picker then owns the column top exactly
 		 * like the graph view's — no stacked bars. */
 		<div ref={frameRef} data-page-frame="" className="flex h-[var(--vvh,var(--lh-app-height,100dvh))] min-w-0">
-			<div className="relative flex min-w-0 flex-1">
+			<div data-lh-panel="main" className="relative flex min-w-0 flex-1">
 			{/* Window-drag strip — deliberately FIRST in the DOM (the mask
 			    law: no-drag subtraction resolves by DOM order, so every
 			    carved control later in the tree subtracts correctly). */}
@@ -196,51 +212,59 @@ export function DraftShell({
 					    shortens the viewport; the page cover is a sibling. */}
 					<div className="my-auto max-h-full w-full overflow-y-auto py-16">
 						<div className="draft-invitation mx-auto max-w-(--lh-chat-max-width) px-4 pb-6">
-								<ConversationEmptyState
-									title={mode === "practice" ? "New practice session" : "New session"}
-									description={
-										mode === "practice"
+							<ConversationEmptyState
+								title={pluginKind ? (pluginKind.available && pluginKind.label ? `New ${pluginKind.label} session` : "New session") : mode === "practice" ? "New practice session" : "New session"}
+								description={
+									mode === "free" ? undefined
+										: mode === "teach" ? "The teacher will open by probing what you already know."
+										: graphPicks
 											? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
-											: "The teacher will open by probing what you already know."
-									}
-								/>
-							</div>
+											: "Describe what you want to practice, or bring your own problem."
+								}
+							/>
+						</div>
 						<div className="bg-background pb-4">
 							<div className={DOCK}>
 								<ComposerActions
-									picker={(picks.length > 0 || mode === "practice") && (
+									picker={kindAvailable && (graphPicks || (!pluginKind && picks.length > 0)) && (
 										<NodePickerControl count={picks.length} onOpen={onOpenPicker} onClear={onClearPicks} />
 									)}
-									setup={setupCta}
+									setup={kindAvailable ? setupCta : undefined}
 								/>
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{typeof startError === "string" ? startError : OPENING_PROMPT_FAILURE}</p>}
-								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[24px] border bg-composer lh-dock-shadow">
-									<Composer
-										busy={false}
-										starting={busy}
-										value={text}
-										onChange={onChange}
-										onSend={handleSend}
-										onStop={() => {}}
-										canSend={canSend}
-										inputRef={composerInputRef}
-										autoFocus
-										onEscape={dictation.active ? dictation.cancel : undefined}
-										// The opening question, same as the graph view's new-session
-										// input (owner refinement round, 2026-09-24) — no lesson has
-										// started yet, so the composer must not read like one is in
-										// flight.
-										placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
-										mobilePlaceholder={mode === "practice" ? "What to practice?" : "What to learn?"}
-										dictation={dictation}
-										mobileSessionControl={<MobileSessionControl draft={draftSelection} />}
-										clipboard={clipboard}
-									/>
-								</div>
+								{kindAvailable ? (
+									<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[24px] border bg-composer lh-dock-shadow">
+										<Composer
+											busy={false}
+											starting={busy}
+											value={text}
+											onChange={onChange}
+											onSend={handleSend}
+											onStop={() => {}}
+											canSend={canSend}
+											inputRef={composerInputRef}
+											autoFocus
+											onEscape={dictation.active ? dictation.cancel : undefined}
+											// The opening question, same as the graph view's new-session
+											// input (owner refinement round, 2026-09-24) — no lesson has
+											// started yet, so the composer must not read like one is in
+											// flight.
+											placeholder={mode === "free" ? "Ask anything…" : mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
+											mobilePlaceholder={mode === "free" ? "Ask anything…" : mode === "practice" ? "What to practice?" : "What to learn?"}
+											dictation={dictation}
+											mobileSessionControl={<MobileSessionControl draft={draftSelection} />}
+											clipboard={clipboard}
+										/>
+									</div>
+								) : (
+									<p role="status" data-testid="session-kind-unavailable" className="pointer-events-auto rounded-sm border border-border bg-card px-4 py-3 font-ui text-sm text-muted-foreground">
+										This kind of session needs the &ldquo;{pluginKind?.pluginName}&rdquo; plugin, which is disabled or not installed.
+									</p>
+								)}
 							</div>
 						</div>
 					</div>
-					<SurfaceRegion target={surfaceTarget}>{overlay}</SurfaceRegion>
+					<SurfaceRegion target={surfaceTarget}>{kindAvailable && overlay}</SurfaceRegion>
 				</div>
 			</div>
 			{/* The floating reopen toggle — pointer-events-none except the
@@ -258,9 +282,41 @@ export function DraftShell({
 	);
 }
 
-export function NewSession({ initialConfigured, mode = "teach" }: { initialConfigured: boolean; mode?: "teach" | "practice" }) {
+/** A plugin kind's draft facts: label and availability, plus its shape and
+ *  record while available. */
+export interface DraftKind { label: string | null; pluginName: string; available: boolean; shape?: PluginSessionShape; record?: string }
+type NewSessionProps = {
+	initialConfigured: boolean;
+	mode?: ChatKind;
+	/** Plugin kinds: the server's first-paint resolution (page.tsx). */
+	initialKind?: DraftKind;
+};
+
+export function NewSession({ mode = "teach", ...props }: NewSessionProps) {
+	// Query-only navigation can reuse the page; a new door owns a new draft
+	// instance, including picks, photos, model overrides and pending start.
+	return <NewSessionDraft key={mode} {...props} mode={mode} />;
+}
+
+function NewSessionDraft({ initialConfigured, mode, initialKind }: NewSessionProps & { mode: ChatKind }) {
 	const router = useRouter();
-	const draftKey = openingTextDraftKey(mode);
+	const kindCatalog = useKindCatalog();
+	const pluginKindId = isPluginSessionKindId(mode) ? mode : null;
+	// The live catalog wins once it has loaded (plugins-changed reloads it);
+	// before that, the server's resolution paints the first frame.
+	const liveKind = pluginKindId ? sessionKindOf(kindCatalog, pluginKindId) : undefined;
+	const pluginKind: DraftKind | undefined = !pluginKindId ? undefined
+		: !kindCatalog.ready ? initialKind ?? { label: null, pluginName: pluginKindId.split(":")[0]!, available: false }
+		: liveKind ? { label: liveKind.label, pluginName: liveKind.pluginName, available: true, shape: liveKind.shape ?? "teaching", record: liveKind.record }
+		: { label: null, pluginName: initialKind?.pluginName ?? pluginKindId.split(":")[0]!, available: false };
+	// The draft's shape and pick offer: native practice, or the plugin kind's
+	// listing (an unavailable kind reads as teaching).
+	const shape = mode === "practice" ? "practice" : pluginKind?.shape ?? "teaching";
+	const graphPicks = graphPicksFor(mode, pluginKind?.available ? pluginKind : undefined);
+	// Keep native keys stable and isolate drafts for each plugin door.
+	const draftKey = pluginKindId
+		? `${openingTextDraftKey("teach")}:${encodeURIComponent(pluginKindId)}`
+		: openingTextDraftKey(mode === "practice" ? "practice" : "teach");
 	const { value: text, ref: textRef, change: applyText } = useTextDraft(draftKey);
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef<AbortController | null>(null);
@@ -303,11 +359,12 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
 	const [imageDraft, setImageDraft] = useState(() => new ClipboardImageDraft());
-	const clipboard = useLearnerImageClipboard(!busy, imageDraft);
+	const kindAvailable = pluginKind?.available ?? true;
+	const clipboard = useLearnerImageClipboard(kindAvailable && !busy, imageDraft);
 
 	const send = useCallback(() => {
 		const originalText = textRef.current;
-		if (startingRef.current || (!originalText.trim() && !imageDraft.images.length)) return;
+		if (startingRef.current || !kindAvailable || (!originalText.trim() && !imageDraft.images.length)) return;
 		if (!configured) {
 			setSetupOpen(true);
 			return;
@@ -331,8 +388,8 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		startingRef.current = start;
 		setBusy(true);
 		setStartError(undefined);
-		void startDraftSession(originalText, fetch, mode === "practice" ? "practice" : undefined, mode === "practice" ? picksRef.current : undefined,
-			starterRef.current, Object.keys(draftSettings).length ? draftSettings : undefined, imageDraft, start.signal, JSON.stringify(catalog?.slots.strong))
+		void startDraftSession(originalText, fetch, pluginKindId ?? (mode === "practice" ? "practice" : undefined), graphPicks ? picksRef.current : undefined,
+			starterRef.current, Object.keys(draftSettings).length ? draftSettings : undefined, imageDraft, start.signal, graphPicks, JSON.stringify(catalog?.slots.strong))
 			.then((target) => {
 				start.signal.throwIfAborted();
 				if (target) {
@@ -351,7 +408,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				setBusy(false);
 				setStartError(error instanceof OpeningImagesPreparing ? error.message : OPENING_PROMPT_FAILURE);
 			});
-	}, [router, configured, zeroKeys, catalog, mode, draftKey, textRef, draftSettings, imageDraft]);
+	}, [router, configured, zeroKeys, catalog, mode, pluginKindId, kindAvailable, graphPicks, draftKey, textRef, draftSettings, imageDraft]);
 
 	return (
 		<>
@@ -362,7 +419,9 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				text={text}
 				onChange={applyText}
 				onSend={send}
-				mode={mode}
+				mode={shape === "teaching" ? "teach" : shape}
+				graphPicks={graphPicks}
+				pluginKind={pluginKind}
 				picks={picks}
 				onOpenPicker={openPicker}
 				onClearPicks={() => applyPicks([])}
@@ -373,7 +432,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 					// container, the same confinement the graph view gives it;
 					// never over the sidebar or the traffic lights.
 					<ChainTableOverlay
-						open={pickerOpen}
+						open={graphPicks && pickerOpen}
 						nodes={snapshot?.propositions ?? []}
 						chains={snapshot?.chains ?? []}
 						sessions={snapshot?.sessions ?? {}}

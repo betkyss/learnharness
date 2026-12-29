@@ -55,18 +55,18 @@ it('long questions appear once above the thinking editor and preserve draft sele
   assert.equal(document.querySelector('[data-testid="confidence-value"]')?.textContent,'70%');
  } finally {await act(async()=>root.unmount());}
 });
-it('Enter on a native disclosure stays native and does not submit the lesson',async()=>{
+it('Enter on a pointer-focused disclosure runs the main lesson action',async()=>{
  const {useEnterSubmits}=await import('../components/enter-submits');
  const dom=parseHTML('<html><body><div id="root"></div></body></html>');
  Object.assign(globalThis,{window:dom.window,document:dom.document,HTMLElement:dom.window.HTMLElement,IS_REACT_ACT_ENVIRONMENT:true});
  const root=createRoot(document.querySelector('#root')!);let submits=0;
- function Harness(){useEnterSubmits(()=>submits++);return <details><summary><span>Saved brief</span></summary><p>Saved content</p></details>;}
+ function Harness(){useEnterSubmits(()=>{ submits++; });return <details><summary><span>Saved brief</span></summary><p>Saved content</p></details>;}
  try{
   await act(async()=>root.render(<Harness/>));
   const event=new dom.window.Event('keydown',{bubbles:true,cancelable:true});Object.defineProperty(event,'key',{value:'Enter'});
   await act(async()=>document.querySelector('summary span')!.dispatchEvent(event));
-  assert.equal(event.defaultPrevented,false);assert.equal(submits,0);
+  assert.equal(event.defaultPrevented,true);assert.equal(submits,1);
   const bodyEnter=new dom.window.Event('keydown',{bubbles:true,cancelable:true});Object.defineProperty(bodyEnter,'key',{value:'Enter'});
-  await act(async()=>document.body.dispatchEvent(bodyEnter));assert.equal(submits,1);
+  await act(async()=>document.body.dispatchEvent(bodyEnter));assert.equal(submits,2);
  }finally{await act(async()=>root.unmount());}
 });

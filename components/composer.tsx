@@ -8,6 +8,7 @@ import { AttachFilesButton } from "@/components/attach-files-button";
 import { InlineDictationIndicator, MobileDictationButton, MobileDictationError, type Dictation } from "@/components/dictation";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
+import { useEnterSubmits } from "./enter-submits";
 import { LearnerImageStrip, useLearnerImageClipboard, type LearnerImageClipboard } from "./learner-image-clipboard";
 import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
 import { composerSendAccent, composerStopAccent, useMobileComposerLayout } from "./mobile-composer-layout";
@@ -152,6 +153,7 @@ export function Composer({
 	dictationDisabled = false,
 	mobileSessionControl,
 	clipboard,
+	mainAction = true,
 }: {
 	busy: boolean;
 	value: string;
@@ -192,6 +194,8 @@ export function Composer({
 	mobileSessionControl?: ReactNode;
 	/** Learner composers paste by default; plugin-only composers opt out. */
 	clipboard?: LearnerImageClipboard | false;
+	/** Whether Enter from elsewhere on the page sends from this composer. */
+	mainAction?: boolean;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const electronDesktop = useIsElectronDesktop();
@@ -213,6 +217,12 @@ export function Composer({
 	const showStop = busy && !canSend;
 	const dictationActive = Boolean(dictation?.active);
 	const layout = useMobileComposerLayout<HTMLFormElement>(value, hasMobilePill && !dictationActive, { desktopStacked: !dictationActive });
+	// Enter from elsewhere does what Enter here would, but never presses Stop.
+	useEnterSubmits(() => {
+		const action = enterAction({ busy, canSend, nextProblem });
+		if (starting || action === "stop" || action === "none") return false;
+		act();
+	}, layout.ref, { rank: "compose", enabled: mainAction });
 	return (
 		<div className="flex flex-col" inert={starting || undefined}>
 			{images && <LearnerImageStrip clipboard={images} />}

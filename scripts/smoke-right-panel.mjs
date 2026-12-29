@@ -291,7 +291,7 @@ export function activate(ctx) {
 		const beforeControlWheel = await planTransform();
 		await page.hover(fit); await page.mouse.wheel({ deltaY: -120 }); await delay(250);
 		assert.ok((await planTransform())[0] > beforeControlWheel[0], 'wheel zoom is also retained over the controls');
-		await page.focus(fit); await page.keyboard.press('Enter'); await delay(250); await assertPlanFit();
+		await page.focus(fit); await page.keyboard.press('Space'); await delay(250); await assertPlanFit();
 		const fitted = await planTransform(); assert.ok(fitted.every((value, i) => Math.abs(value - floor[i]) < 0.5), 'Fit returns to the centered floor');
 	};
 	const coverMotionFailures = [];
@@ -420,6 +420,28 @@ export function activate(ctx) {
 	assert.equal(await page.$('[data-session-structure]'), null, 'restoring a hidden tab defers building the outline');
 	await click('[data-testid="session-structure-chip"]:enabled');
 	await visible('[data-session-structure]');
+
+	const filterButtons = '[aria-label="Show in session structure"] button';
+	const shownTypes = () => page.$$eval(filterButtons, buttons => buttons.map(button => `${button.textContent}=${button.getAttribute('aria-pressed')}`));
+	const toggleQuestions = () => page.$$eval(filterButtons, buttons => buttons.find(button => button.textContent === 'Questions').click());
+	const untouched = await shownTypes();
+	await toggleQuestions();
+	const chosen = await shownTypes();
+	assert.notDeepEqual(chosen, untouched);
+	await switchSession('chat_panel_teach');
+	await click('[data-testid="session-structure-chip"]:enabled');
+	await visible('[data-session-structure]');
+	assert.deepEqual(await shownTypes(), untouched, 'another session keeps the default filters');
+	await click(`${structureTab} + button`);
+	await switchSession('chat_panel_outline');
+	await visible('[data-session-structure]');
+	assert.deepEqual(await shownTypes(), chosen, 'filters survive leaving the session');
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await visible('[data-session-structure]');
+	assert.deepEqual(await shownTypes(), chosen, 'filters survive a reload');
+	await toggleQuestions();
+	assert.deepEqual(errors, [], 'restoring filters raises no hydration or page error');
+	console.log('Session Structure keeps its filters per session across navigation and reload');
 
 	await goto('/chat/chat_panel_teach_plan');
 	await click('[data-testid="plan-chip"]');
@@ -631,9 +653,9 @@ export function activate(ctx) {
 	const afterBlurDigit = await nativeQuestionState();
 	await click(`${dock} [data-kbdrow="0"]`);
 	const blockedBefore = forbidden.length;
-	await blurOnKey('Enter'); await page.keyboard.press('Enter'); await paint();
-	assert.equal(await page.$eval(calculator, button => button.dataset.blurredOnKey), 'Enter');
-	assert.equal(forbidden.length, blockedBefore, 'a leaf that blurs on Enter cannot attempt a native request');
+	await blurOnKey(' '); await page.keyboard.press('Space'); await paint();
+	assert.equal(await page.$eval(calculator, button => button.dataset.blurredOnKey), ' ');
+	assert.equal(forbidden.length, blockedBefore, 'a leaf that blurs on Space cannot attempt a native request');
 	assert.deepEqual(afterBlurDigit, nativeBefore, 'a leaf that blurs on a digit cannot select a native answer');
 	assert.deepEqual(await nativeQuestionState(), nativeBefore, 'self-blur keys cannot advance the native question');
 	console.log('Custom top-bar leaf self-blur neither changes the native answer nor attempts a submit request');
@@ -641,8 +663,8 @@ export function activate(ctx) {
 	await page.focus(calculator);
 	await page.keyboard.press('2'); await page.keyboard.press('ArrowRight');
 	assert.deepEqual(await nativeQuestionState(), nativeBefore, 'focused top-bar custom control leaves question keys alone');
-	await page.keyboard.press('Enter'); await visible(calculatorPopup);
-	assert.deepEqual(await nativeQuestionState(), nativeBefore, 'Enter opens the custom control rather than submitting the selected answer');
+	await page.keyboard.press('Space'); await visible(calculatorPopup);
+	assert.deepEqual(await nativeQuestionState(), nativeBefore, 'Space opens the custom control rather than changing the selected answer');
 	await page.keyboard.press('Escape'); await page.waitForSelector(calculatorPopup, { hidden: true });
 	await clickPanelAction();
 	const activeEntry = "[data-right-panel-entry]:not([hidden])";
@@ -667,6 +689,13 @@ export function activate(ctx) {
 	await page.keyboard.press("2");
 	assert.equal(await page.$eval(`${dock} [data-kbdrow="1"]`, row => row.getAttribute('aria-checked')), "true", "native number selection remains available beside the panel");
 	assert.deepEqual(await panelState(), { checked: true, selected: ["b"], confidence: 70 }, "native keys leave the panel's controlled values untouched");
+	for (const control of [`${panelControl('panel-toggle')} [role="switch"]`, `${panelControl('panel-confidence')} input`]) {
+		await click(`${dock} [data-kbdrow="1"]`);
+		await page.focus(control); await page.keyboard.press("1");
+		assert.equal(await page.$eval(`${dock} [data-kbdrow="0"]`, row => row.getAttribute('aria-checked')), "true", "a control that ignores digits leaves them to the question");
+	}
+	await click(`${dock} [data-kbdrow="1"]`);
+	assert.deepEqual(await panelState(), { checked: true, selected: ["b"], confidence: 70 }, "those digits change nothing in the panel");
 	// The cover paints only the main body. Tab does not move panel focus,
 	// and Escape stays local even with a main view in the global stack.
 	await click('[aria-label="UI Showcase surface"]');
@@ -1185,7 +1214,7 @@ export function activate(ctx) {
 		if (session) {
 			await click('[data-testid="plan-chip"]'); await settleMotion(); await assertPlanFit();
 			await assertCoverCloseClear(planClose);
-			await page.focus(planClose); await page.keyboard.press('Enter');
+			await page.focus(planClose); await page.keyboard.press('Space');
 			await page.waitForSelector(planFrame, { hidden: true });
 		}
 		console.log(`${label} narrow reveal hit target passed`);

@@ -11,6 +11,7 @@ import {
 	ListToolsRequestSchema,
 	McpError,
 	type CallToolResult,
+	type RequestId,
 	type Tool as McpTool,
 } from "@modelcontextprotocol/sdk/types.js";
 
@@ -22,7 +23,7 @@ const TOKEN_BYTES = 32;
 
 export type PendingToolCall = { id: string; name: string; arguments: JsonObject };
 
-type BridgeCallbacks = { onCall(): void; onError(error: Error): void; onCancel?(call: PendingToolCall): void };
+type BridgeCallbacks = { onCall(): void; onError(error: Error): void; onCancel?(call: PendingToolCall): void; canUseTool?(): boolean };
 type CallIdentity = "claude-code" | "bridge";
 
 export const MCP_IDENTITY_ERROR = "claude CLI compatibility error: MCP calls must include a unique claudecode/toolUseId";
@@ -141,12 +142,15 @@ function createMcpServer(
 	identity: CallIdentity,
 	callGate: () => { accepting: boolean; rejectionMessage: string },
 	callbacks?: BridgeCallbacks,
+	toolRequests?: Set<RequestId>,
 ): Server {
 	const server = new Server({ name: BRIDGE_SERVER_NAME, version: "1.0.0" }, { capabilities: { tools: {} } });
 
 	server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: tools.map(toMcpTool) }));
 
 	server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+		toolRequests?.add(extra.requestId);
+		if (callbacks?.canUseTool?.() === false) throw new McpError(ErrorCode.InvalidRequest, "Tool request cancelled");
 		const gate = callGate();
 		if (!gate.accepting) {
 			return { content: [{ type: "text", text: gate.rejectionMessage }], isError: true };
@@ -183,10 +187,11 @@ type SessionEntry = { server: Server; transport: StreamableHTTPServerTransport }
 
 function createHttpServer(
 	authorization: string,
-	createSession: () => Server,
+	createSession: (toolRequests?: Set<RequestId>) => Server,
 	sessions: Map<string, SessionEntry>,
 	inFlight: Set<Server>,
 	isClosed: () => boolean,
+	canUseTool?: () => boolean,
 ): http.Server {
 	const expected = Buffer.from(authorization);
 
@@ -222,7 +227,9 @@ function createHttpServer(
 			}));
 			return;
 		}
-		const server = createSession();
+		// JSON-RPC request ids are local to each transport, unlike tool-use ids.
+		const toolRequests = canUseTool ? new Set<RequestId>() : undefined;
+		const server = createSession(toolRequests);
 		inFlight.add(server);
 		let registeredId: string | undefined;
 		const transport = new StreamableHTTPServerTransport({
@@ -233,6 +240,15 @@ function createHttpServer(
 				sessions.set(id, entry);
 			},
 		});
+		if (canUseTool) {
+			const send = transport.send.bind(transport);
+			// MCP awaits the tool promise before sending its response. Guard that
+			// response too, since delivering it lets the live CLI resume inference.
+			transport.send = async (message, options) => {
+				if ("id" in message && message.id !== undefined && !("method" in message) && toolRequests?.delete(message.id) && !canUseTool()) return;
+				return send(message, options);
+			};
+		}
 		const entry: SessionEntry = { server, transport };
 		transport.onclose = () => {
 			if (registeredId && sessions.get(registeredId) === entry) sessions.delete(registeredId);
@@ -256,7 +272,7 @@ function createHttpServer(
 
 	const server = http.createServer((req, res) => {
 		handle(req, res).catch((error: unknown) => {
-			console.error("claude-code tool bridge request failed", error);
+			if (canUseTool?.() !== false) console.error("claude-code tool bridge request failed", error);
 
 			if (!res.headersSent) res.writeHead(500);
 			res.end();
@@ -307,10 +323,11 @@ export async function createToolBridge(tools: Tool[], callbacks?: BridgeCallback
 	const inFlight = new Set<Server>();
 	const httpServer = createHttpServer(
 		authorization,
-		() => createMcpServer(tools, queue, seenIds, identity, () => ({ accepting: acceptingCalls, rejectionMessage }), callbacks),
+		(toolRequests) => createMcpServer(tools, queue, seenIds, identity, () => ({ accepting: acceptingCalls, rejectionMessage }), callbacks, toolRequests),
 		sessions,
 		inFlight,
 		() => closed,
+		callbacks?.canUseTool,
 	);
 	const { port } = await listen(httpServer);
 
