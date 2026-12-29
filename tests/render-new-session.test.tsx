@@ -26,7 +26,7 @@ afterEach(() => {
  * opens the draft — NOTHING is created until the first message is sent, and
  * that message becomes the session's title. These pins hold the two seams:
  * startDraftSession (the create-on-send contract) and DraftShell (the
- * visible surface: composer blob + stats bar + the fresh-chat empty state).
+ * visible surface: composer, session settings and the fresh-chat empty state).
  */
 
 /** A fetch double: records calls, answers /api/chats with a canned id. */
@@ -50,11 +50,30 @@ describe("startDraftSession — the create-on-send contract", () => {
 		assert.deepEqual(calls[0]!.body, { title: "teach me orbital mechanics" });
 	});
 
+	it("creates the exact plugin kind without attaching graph picks", async () => {
+		const { f, calls } = fakeFetch("c_plugin");
+		assert.equal(await startDraftSession("Opening text", f, "fixture:lesson", [{ id: "n", name: "Node", statement: "A fact" }]), "/chat/c_plugin");
+		assert.deepEqual(calls.map((call) => call.body), [{ title: "Opening text", kind: "fixture:lesson" }]);
+	});
+
 	it("draft model overrides are sent in the initial create request", async () => {
 		const { f, calls } = fakeFetch("c_3");
 		const settings = { model: { provider: "chatgpt", id: "gpt-6.2-sol" }, thinkingLevel: "high", speed: "fast" } as const;
 		await startDraftSession("hello", f, undefined, undefined, undefined, settings);
 		assert.deepEqual(calls.map(call => call.body), [{ title: "hello", settings }]);
+	});
+
+	it("a graph practice plugin sends its kind, picks and draft model override in the same POST", async () => {
+		const { f, calls } = fakeFetch("c_plugin_practice");
+		const picks = [{ id: "n", name: "Node", statement: "A fact" }];
+		const settings = { model: { provider: "chatgpt", id: "gpt-6.2-sol" }, speed: "fast" } as const;
+		const target = await startDraftSession("  drill me  ", f, "fixture:drill", picks, undefined, settings, undefined, undefined, true);
+		assert.equal(target, "/chat/c_plugin_practice");
+		assert.deepEqual(calls, [{
+			url: "/api/chats", method: "POST",
+			body: { title: "drill me", kind: "fixture:drill", settings, graphContext: { propositions: picks } },
+		}]);
+		assert.equal(readOpeningPrompt("c_plugin_practice"), "drill me");
 	});
 
 	it("a long opening text stays out of the URL and is stashed for the chat page", async () => {
@@ -97,6 +116,23 @@ describe("startDraftSession — the create-on-send contract", () => {
 });
 
 describe("DraftShell — the sessionless surface", () => {
+	it("titles a plugin draft and hides its composer when the kind becomes unavailable", () => {
+		const props = { busy: false, text: "keep my draft", onChange() {}, onSend() {} };
+		const pluginKind = { label: "Notebook lesson", pluginName: "Fixture", available: true };
+		const available = renderToStaticMarkup(<DraftShell {...props} pluginKind={pluginKind} />);
+		assert.match(available, /New Notebook lesson session/);
+		assert.match(available, /data-testid="composer"/);
+		const unavailable = renderToStaticMarkup(<DraftShell {...props} pluginKind={{ ...pluginKind, available: false }} />);
+		assert.match(unavailable, /data-testid="session-kind-unavailable"/);
+		assert.doesNotMatch(unavailable, /data-testid="composer"/);
+	});
+	it("offers ordinary conversation in a free plugin draft, without teaching or graph picks", () => {
+		const html = renderToStaticMarkup(<DraftShell busy={false} text="" onChange={() => {}} onSend={() => {}}
+			mode="free" pluginKind={{ label: "Notebook", pluginName: "Fixture", available: true }} />);
+		assert.match(html, /New Notebook session/);
+		assert.match(html, /Ask anything…/);
+		assert.doesNotMatch(html, /The teacher will open|What do you want to practice|Pick nodes/);
+	});
 	it("storage failure leaves the full draft editable beside the approved error", () => {
 		const html = renderToStaticMarkup(<DraftShell busy={false} text="keep all my text" onChange={() => {}} onSend={() => {}} startError />);
 		assert.ok(html.includes('role="alert"'));

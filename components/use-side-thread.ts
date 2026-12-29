@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { randomHex, serializeCitation, sideSegmentId, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
 import { restoreSubmittedText } from "./plugin-submission-adapters";
 import { useServerEvent, useServerResync } from "./server-events";
+import { sessionKindRefusal, type SessionKindAdmission } from "./session-kind-admission";
 
 export type SideThreadAnchor = { kind: "range"; range: Range } | { kind: "element"; element: HTMLElement } | { kind: "composer" };
 export interface SidePassage { text: string; sourceMessageId: string; selector?: Omit<TextSelector, "text"> }
@@ -47,6 +48,7 @@ export type SideThreadAction =
 	| { type: "snapshot"; thread: SideChatThread; answering?: boolean; text?: string }
 	| { type: "start"; threadId: string; question?: OptimisticSideQuestion }
 	| { type: "accepted"; threadId: string }
+	| { type: "refused"; threadId: string }
 	| { type: "text"; threadId: string; text: string }
 	| { type: "error"; threadId: string; error: string }
 	| { type: "done"; thread: SideChatThread }
@@ -89,6 +91,7 @@ export function sideThreadReducer(state: SideThreadState | null, action: SideThr
 		};
 	}
 	if (action.type === "start") return { ...state, sending: true, answering: false, streamText: "", error: undefined, optimisticQuestion: action.question };
+	if (action.type === "refused") return { ...state, sending: false, answering: false, optimisticQuestion: undefined };
 	if (action.type === "accepted") return state.sending
 		? { ...state, sending: false, answering: true, pendingPassage: acceptedPassage } : state;
 	if (action.type === "text") return { ...state, answering: true, streamText: action.text };
@@ -123,7 +126,7 @@ async function readCompleteSideHistory(chatId: string, signal: AbortSignal): Pro
 
 interface SideThreadConnection { controller: AbortController; token: number; onDetach?: () => void }
 
-export function useSideThread(chatId: string, messages: readonly LhMessage[], getWorking?: () => string, restoreHistory?: SideThreadRestoreHistory) {
+export function useSideThread(chatId: string, messages: readonly LhMessage[], getWorking?: () => string, restoreHistory?: SideThreadRestoreHistory, kindAdmission?: SessionKindAdmission) {
 	const [state, setState] = useState<SideThreadState | null>(null);
 	const [threads, setThreads] = useState<SideChatThread[]>([]);
 	const stateRef = useRef(state);
@@ -337,7 +340,9 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 	}, [cancelRestore, detach, dispatch]);
 	const ask = useCallback(async (text: string, retry = false, expectedThreadId?: string): Promise<boolean> => {
 		const current = stateRef.current;
-		if (!current || chatRef.current !== chatId || (expectedThreadId && expectedThreadId !== current.threadId) || current.sending || current.answering || connection.current?.onDetach || (!text.trim() && !retry)) return false;
+		if (kindAdmission?.readOnlyReason() != null || !current || chatRef.current !== chatId || (expectedThreadId && expectedThreadId !== current.threadId) || current.sending || current.answering || connection.current?.onDetach || (!text.trim() && !retry)) return false;
+		const existing = threadsRef.current.some((thread) => thread.id === current.threadId);
+		const working = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
 		cancelRestore();
 		const passage = retry ? undefined : current.pendingPassage;
 		const quote = passage ? serializeCitation({ version: 1, chatId, messageId: passage.sourceMessageId, text: passage.text,
@@ -373,15 +378,27 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		revision.current++;
 		dispatch({ type: "start", threadId: current.threadId, question });
 		try {
-			const existing = threadsRef.current.some((thread) => thread.id === current.threadId);
-			const working = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
+			const refused = kindAdmission?.beginPost();
 			const response = await fetch(`/api/chats/${chatId}/side-chats`, {
 				method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
 				body: JSON.stringify({ ...(existing ? { threadId: current.threadId } : { anchor: {
 					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
 				} }), text, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}) }),
 			});
-			if (!response.ok) { await consume(response, current.threadId, current.segmentId, token); return false; }
+			if (!response.ok) {
+				const reason = refused && response.status === 409 ? await sessionKindRefusal(response) : null;
+				if (refused && reason !== null) {
+					await response.body?.cancel().catch(() => {});
+					if (currentConnection(token)) {
+						request.onDetach = undefined;
+						uncertain.current.delete(operation);
+						restoreDraft();
+						dispatch({ type: "refused", threadId: current.threadId });
+					}
+					refused(reason);
+				} else await consume(response, current.threadId, current.segmentId, token);
+				return false;
+			}
 			// The successful response is durable; the optimistic card stays
 			// visible until the stream/list supplies the same request ID.
 			if (currentConnection(token)) {
@@ -403,7 +420,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 			}
 			return false;
 		}
-	}, [chatId, cancelRestore, consume, currentConnection, detach, dispatch, refresh, threadKey]);
+	}, [chatId, cancelRestore, consume, currentConnection, detach, dispatch, refresh, threadKey, kindAdmission]);
 	const stop = useCallback(() => {
 		const current = stateRef.current;
 		if (current) void fetch(`/api/chats/${chatId}/side-chats/${current.threadId}/stop`, { method: "POST" }).catch(() => {});

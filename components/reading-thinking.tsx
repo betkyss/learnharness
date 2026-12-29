@@ -92,6 +92,7 @@ export function ReadingThinkingField({
 	return (
 		<div
 			data-testid="reading-thinking-field"
+			data-lh-flash-box=""
 			data-mobile-pill="true"
 			data-recording={dictationActive ? "true" : undefined}
 			className={cn("pointer-events-auto mb-2", dockFieldFrame)}

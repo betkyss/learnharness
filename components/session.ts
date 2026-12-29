@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useSyncExternalSto
 import { retainQuestionDraft } from "./question-draft-storage";
 import { pendingQuestionOf } from "@/src/core";
 import type { ChatInput, LhMessage, QuestionAnswerData } from "@/src/core";
+import type { SessionKindAdmission } from "./session-kind-admission";
 import { SessionModel, type SessionRecordSnapshot, type SessionState } from "@/components/session-core";
 
 const subscribeHydration = () => () => {};
@@ -39,6 +40,8 @@ export interface UseChatSessionOptions {
 	initialError?: string;
 	/** Reattach on mount: a turn is running server-side with no live view. */
 	initiallyInFlight?: boolean;
+	pluginRecordBoundPractice?: boolean;
+	kindAdmission?: SessionKindAdmission;
 	/** The effective conversation model reported by the model picker. */
 	selectedModel?: string;
 }
@@ -51,6 +54,8 @@ export function useChatSession({
 	initialTailLimit,
 	initialError,
 	initiallyInFlight,
+	pluginRecordBoundPractice,
+	kindAdmission,
 	selectedModel,
 }: UseChatSessionOptions) {
 	// The model is per-mount (chatId-keyed component); onChange forces the
@@ -64,6 +69,8 @@ export function useChatSession({
 			initialOmittedViewGroups,
 			initialTailLimit,
 			initialError,
+			pluginRecordBoundPractice,
+			kindAdmission,
 			maxStreamRecoveries: 3,
 			recoveryBackoffMs: [400, 1200, 2500],
 		});
@@ -164,7 +171,7 @@ export function useChatSession({
 		[model],
 	);
 	const dismissProblem = useCallback(
-		(problemCallId: string) => void model.dismissProblem(problemCallId),
+		(...args: Parameters<SessionModel["dismissProblem"]>) => void model.dismissProblem(...args),
 		[model],
 	);
 	const questionDraft = useCallback((questionKey: string) => draftsReady ? model.questionDraft(questionKey) : undefined, [model, draftsReady]);

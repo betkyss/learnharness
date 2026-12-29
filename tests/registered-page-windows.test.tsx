@@ -20,8 +20,8 @@ function Page({ view, session }: { view: string; session?: boolean }) {
 	const body = useRef<HTMLDivElement>(null), frame = useRef<HTMLDivElement>(null), region = useRef<HTMLElement>(null);
 	const targetRef = useRef<ReturnType<typeof usePageSurfaceBoundary>>(undefined);
 	const target = usePageSurfaceBoundary({ active: true, viewKey: view, panelView: session ? ["session", view] : ["plugin-view", "fixture", view], bodyRef: body, frameRef: frame, panelRef: region,
-		readSessionPanel: () => ({ surface: "session", kind: "teaching", sessionId: view, surfaceTarget: targetRef.current!, view: {
-			kind: "teaching", sessionId: view, title: "Fixture", messages: [], transcript: [], status: "ready", reconciliation: "ready", busy: false,
+		readSessionPanel: () => ({ surface: "session", kind: "teaching", sessionKindId: "teach", sessionId: view, surfaceTarget: targetRef.current!, view: {
+			kind: "teaching", sessionKindId: "teach", sessionId: view, title: "Fixture", messages: [], transcript: [], status: "ready", reconciliation: "ready", busy: false,
 			compacting: false, phase: "teach", contextTokens: null, queuedSteers: [], composer: { text: "" }, input: { type: "unavailable", expanded: false, revealed: false },
 		} }) });
 	targetRef.current = target;
@@ -80,6 +80,7 @@ it("mobile registered floats use one exact page opening, remember placement and 
 		await act(async () => { stale = f.float.open(); f.float.open(target); });
 		assert.equal(f.mounts.length, 1);
 		const first = f.mounts[0]!;
+		assert.equal(first.input.closest("[data-plugin-shortcut-view]")?.getAttribute("data-plugin-shortcut-view"), "shared", "floating placement");
 		assert.equal(first.context.surfaceTarget, target);
 		assert.equal(first.context.surface, "plugin-view");
 		assert.deepEqual(layout().floating?.map(entry => entry.id), [floatingId]);
@@ -132,6 +133,7 @@ it("mobile pin commits only after a successful move, coexists with the old panel
 		assert.deepEqual(layout().entries.map(e => e.id), [panelId, floatingId]);
 		assert.equal(layout().floating, undefined);
 		assert.ok(first.input.closest("[data-right-panel]") === panel().region, "successful pin moves the existing field into the panel");
+		assert.equal(first.input.closest("[data-plugin-shortcut-view]")?.getAttribute("data-plugin-shortcut-view"), "shared", "pinned placement");
 		assert.equal(first.input.value, "live");
 		await f.click(get("[data-right-panel-unpin]"));
 		assert.equal(f.writes.length, writes + 2);
@@ -165,6 +167,7 @@ it("mobile pin commits only after a successful move, coexists with the old panel
 		assert.equal(panel().region.hidden, false);
 		await f.click(get("[data-right-panel-unpin]"));
 		assert.ok(get("[data-plugin-session-surface]").contains(f.mounts.find(mount => mount.id === "cover")!.input));
+		assert.equal(get("[data-plugin-session-surface]").getAttribute("data-plugin-shortcut-view"), "cover");
 		assert.deepEqual(layout().entries.map(e => e.id), [panelId, floatingId]);
 		await f.enter("second"); await act(async () => { f.float.open(); });
 		await f.enter();

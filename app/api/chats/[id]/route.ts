@@ -1,4 +1,4 @@
-import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver, projectNativePoseMessages, sideChats } from "@/src/server";
+import { chatRecordTarget, classifyChatSessionKind, compactionInFlight, deleteChatSession, getChat, getPluginHost, isTurnRunning, sessionCoverage, sessionCoverageOf, sessionCost, sessionKindStatus, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, pluginProblemAvailabilityOf, projectChatClientMessages, projectNativePoseMessages, sideChats } from "@/src/server";
 import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, derivePlanStatusesLh, firstTeachingStepByNode, projectView, pendingPluginQuestionOf, activeProblemOf, sanitizeMessagesForClient, serializePlanStatuses, sessionCacheHitRate, sliceChatTailForClient } from "@/src/core";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -13,7 +13,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	}
 	if (view === "coverage") {
 		const chat = stores.chatStore.getChat(id);
-		return chat ? Response.json({ coverage: sessionCoverage(id, chat) })
+		return chat ? Response.json({ coverage: await sessionCoverage(id, chat) })
 			: Response.json({ error: "Not found" }, { status: 404 });
 	}
 	if (view === "settings") {
@@ -35,35 +35,35 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	}
 	let chat = stores.chatStore.getChat(id);
 	if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
-	chat = (await reconcilePluginQuestionCompatibility(stores.chatStore, id, chat)) ?? null;
+	chat = await reconcilePluginQuestionCompatibility(stores.chatStore, id, chat);
 	if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
-	let questionResolver: QuestionTypeResolver | undefined;
-	if (pendingPluginQuestionOf(projectNativePoseMessages(chat))) {
-		try { questionResolver = await getPluginQuestionTypeResolver(); } catch { /* unavailable fallback */ }
-		// No awaited plugin startup may separate this read from the response projection.
-		chat = stores.chatStore.getChat(id);
+	let host: Awaited<ReturnType<typeof getPluginHost>> | null = null;
+	const initialMessages = projectNativePoseMessages(chat);
+	if ((chat.kind !== undefined && chat.kind !== "teach" && chat.kind !== "practice") || pendingPluginQuestionOf(initialMessages) || activeProblemOf(initialMessages)?.pluginProblem) {
+		try { host = await getPluginHost(); } catch { /* unavailable fallback */ }
+		// After startup, use one synchronous snapshot for status and projection.
+		chat = getChat(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
 	}
-	let problemResolver: ProblemTypeResolver | undefined;
-	if (activeProblemOf(projectNativePoseMessages(chat))?.pluginProblem) {
-		try { problemResolver = (await getPluginHost()).resolveProblemType; } catch { /* unavailable fallback */ }
-		chat = stores.chatStore.getChat(id);
-		if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
-	}
-	const projected = { ...chat, messages: projectNativePoseMessages(chat), ...(chat.sideChats ? { sideChats: sideChats.projectThreads(chat) } : {}) };
+	const session = classifyChatSessionKind(chat, host);
+	const native = session.status === "native";
+	const liveHost = session.status === "unavailable" ? null : host;
+	const { messages, dismissOnly } = projectChatClientMessages(chat);
+	const projected = { ...chat, messages, ...(chat.sideChats ? { sideChats: sideChats.projectThreads(chat) } : {}) };
 	const tailParam = searchParams.get("tail");
 	const tailParsed = tailParam !== null ? Number.parseInt(tailParam, 10) : NaN;
+	// Keep plugin history intact: the selected-practice projection can need
+	// a pose/attempt before the cut and plugins can read the saved native data.
 	const tailSlice = Number.isFinite(tailParsed) && tailParsed > 0
-		? sliceChatTailForClient(projected.messages, Math.min(tailParsed, 2000))
+		? sliceChatTailForClient(messages, native ? Math.min(tailParsed, 2000) : Infinity)
 		: null;
-	const responseMessages = sanitizeMessagesForClient(
-		tailSlice ? tailSlice.messages : projected.messages,
-		tailSlice?.truncated ? { compactHistoricalToolDetails: true } : undefined,
-	);
+	const responseMessages = native
+		? sanitizeMessagesForClient(tailSlice?.messages ?? messages, tailSlice?.truncated ? { compactHistoricalToolDetails: true } : undefined)
+		: messages;
 	// Omit binary snapshot pools and unused extraction logs from chat reads;
 	// on `?tail=N` also replace the verbose `turns` array with aggregated pricing
 	// summary fields (StatsBar lazily pulls `?view=stats` for per-turn details).
-	const { imageSnapshots: _imageSnapshots, extractions: _extractions, turns: rawTurns, antigravityResume: _nativeSession, ...record } = projected;
+	const { imageSnapshots: _imageSnapshots, extractions: _extractions, turns: rawTurns, sessionKindBinding: _sessionKindBinding, antigravityResume: _nativeSession, ...record } = projected;
 	const fullPricing = sessionCost(chat);
 	const pricing = tailSlice
 		? {
@@ -88,14 +88,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 					planStatuses: tailSlice.truncated && chat.tree ? serializePlanStatuses(derivePlanStatusesLh(chat.tree, chat.messages)) : null,
 				}
 			: {}),
-		pluginQuestionAvailability: pluginQuestionAvailabilityOf(projected, questionResolver),
-		pluginProblemAvailability: pluginProblemAvailabilityOf(projected, problemResolver),
+		pluginQuestionAvailability: pluginQuestionAvailabilityOf(projected, dismissOnly ? undefined : liveHost?.resolveQuestionType),
+		pluginProblemAvailability: pluginProblemAvailabilityOf(projected, liveHost?.resolveProblemType),
 		pricing,
 		turnInFlight: isTurnRunning(id),
 		// Also reaches idle views that missed the failing turn's stream.
 		turnError: turnFailure(id),
 		compacting: compactionInFlight(id),
-		coverage: sessionCoverage(id, chat),
+		coverage: sessionCoverageOf(chat, chatRecordTarget(chat, session, host)),
+		...(session.status !== "native" ? { sessionKind: sessionKindStatus(session) } : {}),
 	});
 }
 
@@ -119,32 +120,33 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 /**
- * DELETE /api/chats/[id]?mode=preserve-graph|delete-nodes — session deletion
+ * DELETE /api/chats/[id]?mode=preserve|purge — session deletion
  * (wave 6, owner rulings 2026-09-22/23). The mode is REQUIRED and explicit:
  * no default, because the two differ in destructiveness —
  *
- *   preserve-graph  the session record, its jobs, and its extraction
+ *   preserve        the session record, its jobs, and its extraction
  *                   bookkeeping (coverage/checkpoint rows) die; the graph
  *                   keeps every contribution the session merged.
- *   delete-nodes    "this session never happened": every ledger trace of
+ *   purge           "this session never happened": every ledger trace of
  *                   the session goes too — provenance, link lines,
  *                   events, mappings — and orphaned nodes die entirely
  *                   (shared nodes survive automatically, their other
- *                   sessions' content intact).
+ *                   sessions' content intact). A session whose record
+ *                   is a plugin record also calls that record's
+ *                   purge(chatId, signal) after clearing its coverage.
  *
- * Gates are the server orchestration's (server/chats.ts deleteChatSession):
- * 409 while a turn or background job is running, 503 while the session's
- * extraction is winding down after its abort — both retryable. The
- * response carries what was removed plus the new graphRevision (the
- * version stamp the UI polls to refetch clusters/layout).
+ * 409 for conflicting work/reservations or an unavailable purge; 503 if
+ * extraction cannot wind down after cancellation. A purge can fail after
+ * invalidating coverage. The response reports the effects reached and
+ * whether the source remains; success includes the new graphRevision.
  */
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
 	const mode = new URL(req.url).searchParams.get("mode");
-	if (mode !== "preserve-graph" && mode !== "delete-nodes") {
+	if (mode !== "preserve" && mode !== "purge") {
 		return Response.json(
 			{
-				error: 'mode is required and must be "preserve-graph" or "delete-nodes"',
+				error: 'mode is required and must be "preserve" or "purge"',
 				code: "bad_mode",
 			},
 			{ status: 400 },
@@ -156,8 +158,9 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 			{
 				error: outcome.error,
 				code: outcome.code,
-				...("jobIds" in outcome ? { jobIds: outcome.jobIds } : {}),
-		},
+				...(outcome.jobIds ? { jobIds: outcome.jobIds } : {}),
+				...(outcome.report ? { report: outcome.report } : {}),
+			},
 			{ status: outcome.status },
 		);
 	}
@@ -167,6 +170,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 		stats: outcome.stats,
 		jobsRemoved: outcome.jobsRemoved,
 		graphRevision: outcome.graphRevision,
+		report: outcome.report,
 	});
 }
 

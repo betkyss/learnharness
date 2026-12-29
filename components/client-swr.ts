@@ -314,7 +314,7 @@ export interface CachedChatTail {
 	dockReserve?: number;
 	id: string;
 	title?: string;
-	kind?: "teach" | "practice";
+	kind?: ChatListItem["kind"];
 	messages: LhMessage[];
 	totalMessages?: number;
 	omittedViewGroups?: number;

@@ -1,5 +1,6 @@
 "use client";
 
+import { mouseFocusedControl } from "../enter-submits";
 import { OverlayScrollArea } from "@/components/overlay-scroll";
 import { composingQuestionKey } from "@/components/plugin-question-keys";
 import { TranscriptChevron, TranscriptSummary, TranscriptWorkingLabel } from "@/components/transcript-entry";
@@ -110,6 +111,7 @@ function toolTraceKey(event: KeyboardEvent<HTMLDetailsElement>, hasReadImage: bo
 	const controls = [summary, ...details.querySelectorAll("button")];
 	const index = controls.findIndex(control => control === event.target);
 	if (index < 0) return;
+	if (event.key === "Enter" && mouseFocusedControl(event.nativeEvent)) return;
 	if (event.key === "Enter" || event.key === " ") {
 		event.stopPropagation(); // Keep native READ activation inside this disclosure.
 		return;

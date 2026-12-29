@@ -217,6 +217,7 @@ export function PracticeDock({ viewReader, problemCallId, draftKey, imageDraft, 
 				return (
 					<div
 						data-testid="practice-thinking-field"
+						data-lh-flash-box=""
 						data-mobile-pill="true"
 						data-recording={dictationActive ? "true" : undefined}
 						className={cn("m-2", dockFieldFrame)}
